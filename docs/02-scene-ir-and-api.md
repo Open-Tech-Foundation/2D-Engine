@@ -15,7 +15,8 @@ otf-2d-engine/
 ├── otf-2d-engine-raster/      Stages 3–6: flatten, bin, strips, fine raster
 ├── otf-2d-engine-cpu/         CPU backend (assembles the above)
 ├── otf-2d-engine-cache/       Damage tracking, tile cache, glyph cache (Doc 03)
-├── otf-2d-engine-text/        OPTIONAL: shaping, fallback, bidi
+├── otf-2d-engine-draw/        OPTIONAL front-end: drawing steps as data → Scene (Doc 01 §1.1)
+├── otf-2d-engine-canvas/      OPTIONAL front-end, later: Canvas 2D calls → Scene
 ├── otf-2d-engine-gpu/         POST-V1: wgpu backend
 └── otf-2d-engine/      Facade: re-exports the common path
 ```
@@ -24,7 +25,8 @@ otf-2d-engine/
 
 - `otf-2d-engine-scene` depends on `otf-2d-engine-geom` + `otf-2d-engine-color`. Nothing else.
 - `otf-2d-engine-raster` never depends on `otf-2d-engine-cache`. Caching wraps rasterization; it is not woven through it. This enforces Doc 01 P5.
-- `otf-2d-engine-text` depends on `otf-2d-engine-scene` but **nothing depends on `otf-2d-engine-text`**. It is a leaf.
+- Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves.
+- Shaping, bidi and font fallback come from the sibling project `otf-fonts`, not from a crate here (D-59).
 - No crate in the v1 set depends on `wgpu`, `winit`, or any windowing crate.
 
 ### External dependencies (v1)
@@ -36,7 +38,8 @@ Keep this list short and defend additions.
 | `bytemuck` | POD casts for arena buffers | Avoids unsafe transmutes |
 | `smallvec` | Small stack-allocated vecs | Hot-path allocation avoidance |
 | `rustc-hash` | Fast non-cryptographic hashing | Cache keys |
-| `skrifa` *(or equivalent)* | Font outline extraction | Do not write a font parser |
+| `otf-fonts-core` | Font loading and outline extraction | Sibling OTF project over Fontations (`skrifa`, `read-fonts`); do not write a font parser. Closes Q-03 |
+| `otf-fonts-shape`, `otf-fonts-layout` | Shaping and text boxes | **Front-end crates only**; never a core dependency |
 | `libm` *(optional)* | `no_std` float math | Embedded/wasm targets |
 
 Explicitly **not** taken as dependencies in v1: `kurbo`, `peniko`, `lyon`, `tiny-skia`. Geometry types are ours, because they are the public API surface and must be stable independent of upstream churn.
@@ -367,10 +370,10 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 | `Glyph` | **core** | The draw primitive |
 | `GlyphRun` | **core** | Batch sharing font, size, transform, paint |
 | `GlyphOptions` | **core** | Affects outline extraction, not shaping |
-| `TextStyle` | `-text` | Shaping policy: family, features, language |
+| `TextStyle` | `otf-fonts` | Shaping policy: family, features, language |
 | `TextLayout` | **consumer** | Line breaking interleaves with box layout |
 
-`Font` is the arguable one, since both core and `-text` need it. The split: core owns a minimal handle plus outline access; `-text` extends it with shaping tables and metrics. Both reference the same underlying font data — core does not duplicate parsing.
+`Font` is the arguable one, since both core and the shaper need it. The split: core owns a minimal handle plus outline access, backed by `otf-fonts-core`; `otf-fonts` adds shaping tables and metrics on the same font. Both reference the same underlying font data — core does not duplicate parsing.
 
 ```rust
 // core
@@ -409,29 +412,22 @@ Three reasons, in order of importance:
 
 3. **Dependency weight.** A consumer drawing charts should not compile a Unicode shaping stack, a bidi implementation, and system font enumeration.
 
-### `otf-2d-engine-text`
+### Shaping: `otf-fonts`
 
-The optional crate, for consumers that don't want to build a text stack:
+Consumers that don't want to build a text stack use `otf-fonts`, a sibling
+project (D-59). It used to be planned here as `otf-2d-engine-text`; it moved out
+because PDF creation, PDF text extraction and Pixels need fonts without needing a
+renderer.
 
-```rust
-// otf-2d-engine-text
-pub struct Shaper { /* ... */ }
+Responsibilities: script/bidi itemization, font fallback chains, shaping
+(HarfRust), cluster mapping for cursor positioning, measurement before committing
+to line boxes. Its shaped runs map one-to-one onto `SceneBuilder::draw_glyphs`
+(glyph id, x, y).
 
-impl Shaper {
-    pub fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedRuns;
-}
-
-pub struct ShapedRuns { /* ... */ }
-
-impl ShapedRuns {
-    /// Measure before committing to line boxes.
-    pub fn advance(&self) -> f32;
-    /// Produce runs ready for SceneBuilder::draw_glyphs.
-    pub fn runs(&self) -> impl Iterator<Item = ShapedRun<'_>>;
-}
-```
-
-Responsibilities: script/bidi itemization, font fallback chains, shaping, cluster mapping for cursor positioning. **Not** line breaking or paragraph layout — that stays with the consumer, because it interleaves with box layout.
+`otf-fonts` also offers plain paragraph layout (width-based wrapping, alignment,
+ellipsis). That does not contradict reason 1 above: it is for consumers with no
+box model of their own, such as `otf-2d-engine-draw`'s text box. A browser or UI
+toolkit still breaks lines itself.
 
 ---
 
@@ -588,7 +584,7 @@ impl Pixmap {
 | `otf-2d-engine-scene` | Stable at 1.0 for the builder API; the encoding format is internal and may change freely |
 | `otf-2d-engine-raster`, `otf-2d-engine-cpu` | Semver, but internals explicitly unstable |
 | `otf-2d-engine-cache` | Unstable through v1 |
-| `otf-2d-engine-text` | Independent versioning |
+| `otf-2d-engine-draw`, `otf-2d-engine-canvas` | Independent versioning |
 
 **The encoding format is not public API.** Consumers build scenes through `SceneBuilder` and never touch buffers directly. This preserves freedom to change layout for SIMD or caching without a major version.
 

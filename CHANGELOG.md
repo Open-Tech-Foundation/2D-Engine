@@ -422,3 +422,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `std` on for `-geom` and `-color`; building any one of those crates on its
   own — which is what `cargo bench -p otf-2d-engine-bench` does — hit the
   "needs float math" `compile_error!`.
+
+### Changed
+
+- Docs: 2D-Engine is the ecosystem's generic drawing home. Higher-level drawing
+  APIs are optional front-end crates in this repository: `otf-2d-engine-draw`
+  (drawing steps as data → scene, TF.1) and later `otf-2d-engine-canvas` (the
+  Canvas 2D adapter, TF.2) — Doc 01 §1.1, D-58. Shaping, bidi, fallback and font
+  matching move to the sibling project `otf-fonts`, which replaces the planned
+  `otf-2d-engine-text` (D-59, removed in TF.0); this closes Q-03. PDF and SVG
+  renderers live in their format's project (D-60), and milestone MD plans the
+  engine features they need: soft masks, non-separable blend modes, isolated
+  and knockout groups, pattern paints, mesh gradients. New open questions:
+  Q-09 (SVG renderer's home), Q-10 (PDF backend writes through otf-pdf), Q-11
+  (CMYK and overprint).

@@ -198,7 +198,7 @@ Nearest and bilinear sampling.
 ## M4 — Text → **v1.0**
 
 ### T4.1 Outline extraction
-Via `skrifa` (Q-03). Do not write a font parser.
+Via `otf-fonts-core`, which wraps `skrifa` (Q-03, closed). Do not write a font parser.
 
 ### T4.2 Glyph rasterization to A8 atlas
 Coverage only. Colour applied at blit time from the paint.
@@ -255,12 +255,13 @@ Random mutation sequences; incremental render compared against full re-render ev
 ### T6.3 Separable blend modes
 ### T6.4 Blur and drop shadow
 ### T6.5 Conic and sweep gradients
-### T6.6 `otf-2d-engine-text`: shaping, fallback, bidi
+### T6.6 Shaped text from `otf-fonts`
+Shaping, fallback and bidi are `otf-fonts`' work (its phase F2), not a crate here (D-59). This task checks that what it produces renders correctly.
 
 **Done when**
 - Node cache hit rate ≥80% on a real consumer trace
 - Encode time scales with changed nodes, not total nodes *(assert across trace with 1 vs 100 mutated nodes)*
-- `otf-2d-engine-text` shapes Latin, Tamil, Devanagari, Arabic, CJK correctly against reference output
+- Glyph runs shaped by `otf-fonts` for Latin, Tamil, Devanagari, Arabic and CJK render correctly against reference output
 
 > **Conditional:** T6.1 returns nothing unless a consumer supplies stable `NodeId`s. Verify before implementing; if no consumer does, skip and report.
 
@@ -304,6 +305,63 @@ Blur, filters, and unrepresentable blend modes rasterized per-subtree and embedd
 - `VectorFallback::Error` reports every unrepresentable construct rather than silently degrading
 - `VectorFallback::Rasterize` produces correct output at the requested DPI
 - `VectorStats::fallbacks` is populated accurately
+
+---
+
+## MF — Front-end crates
+
+**Schedule against consumer demand; ES-Runtime is the first consumer.** Like MV, these build on the public API only and touch no rasterizer or caching code. See Doc 01 §1.1.
+
+### TF.0 Remove `otf-2d-engine-text`
+Shaping moved to `otf-fonts` (D-59).
+
+**Done when**
+- The workspace builds and `ci/check.sh` passes without the crate
+- `ci/invariants.sh` and the facade no longer name it
+- Doc 02 §1 matches `Cargo.toml`
+
+### TF.1 `otf-2d-engine-draw`
+Drawing steps as plain data → one `Scene`. Shapes, images and paints may start after M3; the text box needs M4 and `otf-fonts` F3.
+
+**Done when**
+- Every step type has golden cases, including radius, gradient, opacity, rotation and blend
+- A step list renders byte-identical to the same scene built by hand with `SceneBuilder`
+- Text box goldens: wrapping, max lines with ellipsis, alignment, RTL, Tamil, and font fallback inside one box
+- Invalid steps (NaN, negative sizes, empty text box width) are build errors, never panics (I-8)
+- Steps are plain data: `Clone`, `PartialEq`, `Send + Sync`
+
+### TF.2 `otf-2d-engine-canvas`
+The Canvas 2D adapter. After TF.1 and M4; reuses TF.1's helpers. Canvas state lives in the adapter; the scenes it emits are immutable (Doc 01 §1.1).
+
+**Done when**
+- A recorded subset of the WPT Canvas 2D tests passes, with the pass rate tracked as a gate
+- Reference charts from Chart.js render within the parity tolerance of a browser rendering
+- `save`/`restore` and transform state never leak into the scene encoding *(grep gate: no state types in `-scene`)*
+
+---
+
+## MD — Document-renderer support
+
+**Schedule against consumer demand: `otf-pdf-render` (PDF repository) and the SVG renderer (Q-09).** These are engine features that PDF and SVG rendering need and that no earlier task provides. Each is reached through `SceneBuilder`; none adds a stateful API.
+
+### TD.1 Soft masks
+Luminosity and alpha masks from a subtree (PDF `SMask`, SVG `<mask>`).
+
+### TD.2 Non-separable blend modes
+Hue, saturation, colour, luminosity. After T6.3.
+
+### TD.3 Isolated and knockout groups
+PDF transparency group semantics on the layer stack.
+
+### TD.4 Pattern paints
+Deferred in Doc 02 §4; needed by PDF tiling patterns and SVG `<pattern>`.
+
+### TD.5 Mesh gradients
+PDF shading types 4–7. Deferred in Doc 02 §4.
+
+**Done when** (each task) golden cases match a reference renderer within the parity tolerance: pdfium or poppler for PDF constructs, resvg for SVG ones.
+
+Not engine features unless Q-11 decides otherwise: CMYK, spot colours and overprint. `otf-pdf-render` converts them before building scenes.
 
 ---
 
@@ -387,6 +445,9 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-55 | A closed subpath becomes two contours, an open one a single contour closed by its caps | It is the same construction either way — the left side of the path as it runs, and the left side of it run backwards — and reversing an Euler spiral is exact (`k0` negates, `k1` does not, and `I` is even in `k0`), so there is one code path for both sides and no second offset routine. The pair is filled non-zero, which is the only rule that describes it |
 | D-56 | Strokes are expanded in path coordinates and transformed on the way out | A stroke is the shape a pen sweeps along the path, so the pen is carried by the transform with everything else: a path scaled twice over is stroked twice as thick, and one scaled unevenly is stroked by an ellipse. It is what SVG and CSS mean by a stroke, and it falls out of expanding before transforming rather than after |
 | D-57 | A cubic whose two ends are the same point is halved, not dropped | It has no chord for a spiral to be fitted to, and the old code read that as nothing to draw — but a cubic that closes on itself is a loop, and the loop is the shape. Halving finds the two halves that do have chords. Found by a stroked lemniscate coming out as a dot; it was dropping filled loops too |
+| D-58 | Higher-level drawing APIs are optional front-end crates in this repository (`otf-2d-engine-draw`, `otf-2d-engine-canvas`), built on the public `SceneBuilder` | 2D-Engine is the ecosystem's generic drawing home. Front-ends give consumers convenience without moving the core boundary (R4); the core never depends on them, and I-3 holds because the Canvas adapter keeps its own state. Signed off 2026-12-01 |
+| D-59 | Shaping, bidi, fallback and font matching come from the sibling project `otf-fonts`, which replaces the planned `otf-2d-engine-text` | PDF creation, PDF text extraction and Pixels need fonts without a renderer; a crate here would force them to depend on 2D-Engine. One font stack, over Fontations and HarfRust, serves every project |
+| D-60 | Renderers for document formats (PDF, SVG) live in their format's project and build scenes through the public API | They need that format's parser and hostile-input handling. 2D-Engine depending on otf-pdf, or carrying an XML/CSS parser, would break Doc 01 §1. What they need from the engine is milestone MD |
 
 ---
 
@@ -398,9 +459,12 @@ Human decisions. **Stop and ask** if a task requires one that is unresolved.
 |---|---|---|
 | Q-01 | Tile strip height and wide-tile width | T2.1 — start 4/256, must remain parameters |
 | ~~Q-02~~ | ~~x86-64 SIMD baseline: SSE4.2 or AVX2~~ | **Closed:** AVX2, runtime-dispatched, with the T2.3 scalar path as the fallback. T2.4 asks for one target; I-5 makes every extra SIMD path an extra bit-identity obligation. SSE4.2 may be added in M8 |
-| Q-03 | `skrifa` or own font parsing | T4.1 — recommend `skrifa` |
+| ~~Q-03~~ | ~~`skrifa` or own font parsing~~ | **Closed:** `skrifa`, through `otf-fonts-core` (D-59) |
 | Q-04 | Vertical subpixel glyph buckets | T4.3 — 4× cache cost, measure first |
 | ~~Q-05~~ | ~~Which consumer supplies scene traces~~ | **Closed:** `Web-App-Framework`. Confirm the recording harness lands during M4 |
 | ~~Q-06~~ | ~~Licence~~ | **Closed:** MIT or Apache-2.0, matching org convention. Pick one at T0.1 |
 | ~~Q-07~~ | ~~Public or internal~~ | **Closed:** public. Doc 02 §8 stability policy is a public commitment |
 | ~~Q-08~~ | ~~Is wasm a target, and when~~ | **Closed:** not in v1; M8 as already planned. D-16's caller-supplied pool already covers single-threaded wasm, and SIMD128 is a compile-time feature rather than runtime dispatch, so nothing is retrofitted by deferring |
+| Q-09 | SVG renderer's home: its own project (`otf-svg`), or a crate in this repository (`otf-2d-engine-svg`)? | MD scheduling — recommend its own project, per D-60 |
+| Q-10 | Does TV.4's PDF backend write through otf-pdf instead of its own writer? | TV.4 — recommend yes: one PDF writer in the ecosystem (Doc 01 §6) |
+| Q-11 | CMYK, spot colours and overprint: engine features, or converted in `otf-pdf-render`? | MD — recommend converting in `otf-pdf-render` |

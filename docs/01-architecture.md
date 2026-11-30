@@ -20,6 +20,7 @@ It converts a declarative scene description into pixels. It does not decide *wha
 - Rendering into a caller-provided buffer or surface
 - **Vector output** (PDF, SVG) from the same scene, with partial fidelity — see §6
 - **Unit-aware scenes** — logical, pixel, point, or millimetre — see Doc 02 §2
+- **Optional front-end crates** that turn a drawing description into a scene — see §1.1
 
 ### Explicitly out of scope
 
@@ -27,14 +28,49 @@ It converts a declarative scene description into pixels. It does not decide *wha
 |---|---|
 | HTML/CSS parsing | Consumer |
 | Layout (flexbox, grid, line breaking) | Consumer |
-| Text shaping | `otf-2d-engine-text` (separate crate) |
+| Text shaping, bidi, font fallback | `otf-fonts` (sibling project) |
 | Widgets, event handling, hit testing | Consumer |
 | Windowing, event loop, input | Consumer |
 | Animation and timing | Consumer |
 | Accessibility | Consumer |
-| Font enumeration and matching | `otf-2d-engine-text` |
+| Font enumeration and matching | `otf-fonts` |
+| Reading document formats (PDF, SVG) into scenes | The format's own project — §1.1 |
+| Decoding and encoding image files | Consumer (Pixels in this ecosystem) |
 
 2D-Engine never owns a window, never opens a file, never blocks, and never spawns a thread the caller didn't authorise.
+
+### 1.1 Front-end crates
+
+2D-Engine is the ecosystem's generic home for drawing. Higher-level drawing APIs
+are **optional crates in this repository** that turn a drawing description into
+a `Scene` through the public `SceneBuilder` API. The core never depends on them.
+
+| Crate | Turns … into a scene | Plan |
+|---|---|---|
+| `otf-2d-engine-draw` | A list of drawing steps as plain data: rect (with radius), ellipse, line, path, text box (wrapping, max lines, ellipsis), image, with fill, stroke, gradient, opacity, rotation and blend per step | TF.1 |
+| `otf-2d-engine-canvas` | Canvas 2D calls, stateful as the web API defines them | TF.2 |
+
+Rules:
+
+- A front-end depends on `otf-2d-engine-scene` and, when it draws text, on
+  `otf-fonts`. Nothing in the core depends on a front-end.
+- Front-ends keep §1's boundary: no files, no image decoding or encoding, no
+  threads. Images arrive as `ImageRef`s from the caller's registry.
+- **I-3 binds the core, not the Canvas adapter.** Canvas 2D is stateful by
+  definition. `otf-2d-engine-canvas` holds that state itself and emits fully
+  specified draws, so the scene stays immutable (P1).
+- The draw crate's text box is plain width-based wrapping from
+  `otf-fonts-layout`. Consumers with a box model — a browser, a UI toolkit — still
+  lay out text themselves and hand over glyph runs (Doc 02 §6).
+- **Document formats are not front-ends here.** A renderer for a file format
+  needs that format's parser, so it lives in the format's project and builds
+  scenes through the public API: PDF in `otf-pdf-render` (PDF repository), SVG
+  per Q-09. 2D-Engine never depends on them. What they need from the engine is
+  planned in milestone MD.
+
+In the ecosystem: Pixels draws `otf-2d-engine-draw` scenes over images, tile by
+tile (its `draw` feature); ES-Runtime exposes them through `runtime:images`, and
+later Canvas through `otf-2d-engine-canvas`.
 
 ---
 
@@ -224,6 +260,8 @@ Two trait tiers, sketched in Doc 02 §7:
 
 Neither trait abstracts over device or file creation — a GPU backend needs a `wgpu::Device`, a PDF backend needs a sink. Construction is backend-specific; rendering is generic.
 
+**One PDF writer in the ecosystem.** otf-pdf already writes PDF (objects, compression, deterministic saves) and will embed fonts through `otf-fonts` subsetting. The PDF backend should emit content through otf-pdf rather than grow a second writer — Q-10.
+
 **Vector fidelity is partial by nature.** Blur, image filters, and blend modes with no target equivalent are rasterized into an embedded image for that subtree. Analytic AA is meaningless on the vector path — the consuming renderer supplies its own. Skia and Cairo handle this the same way.
 
 **Parity policy:** backends guarantee *visual* equivalence within a stated tolerance, **not** bit-identical output. Pixel-exact CPU/GPU parity is unsolved industry-wide and pursuing it forfeits most of the GPU's advantage. The conformance suite asserts perceptual difference below threshold, not equality.
@@ -268,6 +306,6 @@ Each of these exists in older renderers for reasons that no longer hold. Excludi
 
 **R3 — Cache correctness.** The incrementality work (Doc 03) is where subtle, intermittent, hard-to-reproduce bugs live. Mitigation: P5 invariant — every cache disableable, CI asserts identical output.
 
-**R4 — Scope creep via consumers.** Consumers will ask for layout, hit testing, and text convenience APIs. Every one of them breaks §1. Mitigation: this document is the boundary; changes to §1 require explicit sign-off.
+**R4 — Scope creep via consumers.** Consumers will ask for layout, hit testing, and text convenience APIs. Every one of them breaks §1. Mitigation: this document is the boundary; changes to §1 require explicit sign-off. Convenience APIs that are worth having go into front-end crates (§1.1), which use the public API like any consumer; the core boundary does not move.
 
 **R5 — Rasterizer performance shortfall.** A first-attempt rasterizer may land slower than mature alternatives. Mitigation: benchmark against a known harness from P1 onward, not at the end. Set a target (within 2× of the reference at P3, within 1.2× at P7) and track it per-commit.

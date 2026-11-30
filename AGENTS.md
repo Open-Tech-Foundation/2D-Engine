@@ -98,7 +98,7 @@ Do not add these back. Each was removed deliberately (Doc 01 §8). If a task see
 
 Stop, do not improvise, when:
 
-- A task requires resolving an open question (Q-01…Q-08 in Doc 04)
+- A task requires resolving an open question (Q-01…Q-11 in Doc 04)
 - A task appears to require violating an invariant or a logged decision
 - A spec is internally contradictory or contradicts another spec
 - A performance gate cannot be met without a design change
