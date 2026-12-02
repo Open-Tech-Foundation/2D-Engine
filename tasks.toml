@@ -31,7 +31,7 @@ run = "cargo test --workspace --lib --bins --tests --examples"
 run = "cargo test --workspace --doc"
 
 # The exhaustive and soak suites, marked #[ignore] so they never run by
-# accident (Doc 03 §8). Nightly in CI; minutes, in release.
+# accident (Doc 03 §8). Local; minutes, in release.
 [tasks."test:exhaustive"]
 run = "cargo test --workspace --release -- --ignored"
 
@@ -51,8 +51,7 @@ run = "./ci/invariants.sh"
 run = "rustup target add thumbv7em-none-eabi && cargo build --target thumbv7em-none-eabi --no-default-features --features libm -p otf-2d-engine-geom -p otf-2d-engine-color -p otf-2d-engine-scene -p otf-2d-engine-raster"
 
 # Doc 01 §5 / D-12: the rasterizer must build for aarch64 as well as x86-64.
-# CI runs the tests natively on an aarch64 runner instead; this is the quick
-# local check.
+# Local.
 [tasks.cross]
 run = "rustup target add aarch64-unknown-linux-gnu && cargo check --workspace --target aarch64-unknown-linux-gnu"
 
@@ -62,8 +61,8 @@ run = "rustup target add aarch64-unknown-linux-gnu && cargo check --workspace --
 run = "rustup toolchain install 1.98.1 --profile minimal && cargo +1.98.1 check --workspace"
 
 # TP.1 / D-78: the crates published at 0.x, in one invocation so `-scene`
-# builds against `-geom` and `-color` as packaged. Uploads nothing.
-# --allow-dirty so it runs before a commit.
+# builds against `-geom` and `-color` as packaged. Uploads nothing. Local,
+# before a release; --allow-dirty so it runs before a commit.
 [tasks.package]
 run = "cargo publish --dry-run --allow-dirty -p otf-2d-engine-geom -p otf-2d-engine-color -p otf-2d-engine-scene"
 
@@ -79,7 +78,7 @@ run = "cargo bench -p otf-2d-engine-bench"
 env = { OTF_BLESS_BENCH = "1" }
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
-# `msrv` and `no_std` install a toolchain or target and run as their own CI
-# jobs, as does the aarch64 test run; `bench` is local only.
+# `no_std` and `msrv` install a target or toolchain and run as their own CI
+# jobs. `cross`, `package`, `test:exhaustive` and `bench` are local.
 [tasks.ci]
-deps = ["fmt", "clippy", "invariants", "test", "test:doc", "doc", "package"]
+deps = ["fmt", "clippy", "invariants", "test", "test:doc", "doc"]

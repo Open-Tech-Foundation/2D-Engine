@@ -13,9 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (D-82). `tasks.toml` holds every command — `fmt`, `clippy`, `invariants`,
   `test`, `test:doc`, `doc`, `package`, `no_std`, `msrv`, `cross`,
   `test:exhaustive`, `bench`, `bench:bless` — and `tsr ci` is what a pull
-  request must pass. The workflow has one job per concern (tests natively on
-  x86-64 and aarch64, lint, docs, `no_std`, MSRV, package, nightly exhaustive),
-  each installing what its task needs and calling it. The benchmark job is
+  request must pass. The workflow has the siblings' jobs — test, lint (fmt,
+  clippy, invariants), docs, MSRV — plus `no_std`, which Doc 02 §1 requires
+  and nothing else checks. `cross`, `package`, `test:exhaustive` and `bench`
+  are local tasks. The benchmark job is
   gone: it compared a shared runner against a baseline recorded on another
   machine. Benchmarks are a local gate before each commit that can change
   speed. `ci/check.sh` is replaced by the task file; `ci/invariants.sh` stays,

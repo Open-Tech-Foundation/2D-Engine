@@ -180,7 +180,7 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 ## Develop
 
 ```sh
-tsr ci            # what a pull request must pass: fmt, clippy, invariants, tests, doctests, docs, package
+tsr ci            # what a pull request must pass: fmt, clippy, invariants, tests, doctests, docs
 tsr no_std        # geometry, colour, scene and raster on a target with no std
 tsr msrv          # Rust 1.98.1
 tsr bench         # benchmarks, local only: fails any more than 5% slower than the baseline
