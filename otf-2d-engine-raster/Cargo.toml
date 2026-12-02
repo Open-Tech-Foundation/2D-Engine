@@ -15,7 +15,6 @@ otf-2d-engine-geom.workspace = true
 otf-2d-engine-color.workspace = true
 otf-2d-engine-scene.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
-smallvec = { workspace = true, features = ["union", "const_generics"] }
 
 [dev-dependencies]
 otf-2d-engine-testing.workspace = true

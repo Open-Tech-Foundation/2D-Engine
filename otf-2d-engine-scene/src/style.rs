@@ -4,7 +4,6 @@
 
 use otf_2d_engine_color::{Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::Point;
-use smallvec::SmallVec;
 
 use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
 
@@ -295,6 +294,88 @@ pub enum Cap {
     Square = 2,
 }
 
+/// Dash lengths, held inline up to [`DashPattern::INLINE`] and on the heap
+/// beyond.
+///
+/// Patterns are nearly always two or four lengths, and a front-end such as a
+/// Canvas 2D adapter builds one per call, so the common case allocates
+/// nothing. Reads as a slice.
+#[derive(Clone)]
+pub struct DashPattern(Lengths);
+
+#[derive(Clone)]
+enum Lengths {
+    Inline {
+        len: u8,
+        values: [f32; DashPattern::INLINE],
+    },
+    Heap(alloc::vec::Vec<f32>),
+}
+
+impl DashPattern {
+    /// Lengths held without allocating.
+    pub const INLINE: usize = 4;
+
+    /// Copies `lengths`.
+    pub fn from_slice(lengths: &[f32]) -> DashPattern {
+        if lengths.len() <= Self::INLINE {
+            let mut values = [0.0; Self::INLINE];
+            values[..lengths.len()].copy_from_slice(lengths);
+            DashPattern(Lengths::Inline {
+                len: lengths.len() as u8,
+                values,
+            })
+        } else {
+            DashPattern(Lengths::Heap(lengths.to_vec()))
+        }
+    }
+
+    /// The lengths.
+    pub fn as_slice(&self) -> &[f32] {
+        match &self.0 {
+            Lengths::Inline { len, values } => &values[..*len as usize],
+            Lengths::Heap(values) => values,
+        }
+    }
+
+    /// Whether the lengths are held on the heap.
+    pub fn spilled(&self) -> bool {
+        matches!(self.0, Lengths::Heap(_))
+    }
+}
+
+impl Default for DashPattern {
+    fn default() -> DashPattern {
+        DashPattern::from_slice(&[])
+    }
+}
+
+impl core::ops::Deref for DashPattern {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        self.as_slice()
+    }
+}
+
+impl From<&[f32]> for DashPattern {
+    fn from(lengths: &[f32]) -> DashPattern {
+        DashPattern::from_slice(lengths)
+    }
+}
+
+impl PartialEq for DashPattern {
+    fn eq(&self, other: &DashPattern) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl core::fmt::Debug for DashPattern {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
 /// A dash pattern.
 ///
 /// Dashing is a path-to-path transform applied in stage 3 before offset
@@ -302,7 +383,7 @@ pub enum Cap {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dash {
     /// Alternating on and off lengths. An odd-length pattern repeats to even.
-    pub pattern: SmallVec<[f32; 4]>,
+    pub pattern: DashPattern,
     /// How far into the pattern the first subpath starts.
     pub offset: f32,
 }
@@ -310,7 +391,7 @@ pub struct Dash {
 impl Dash {
     pub fn new(pattern: &[f32], offset: f32) -> Self {
         Self {
-            pattern: SmallVec::from_slice(pattern),
+            pattern: DashPattern::from_slice(pattern),
             offset,
         }
     }

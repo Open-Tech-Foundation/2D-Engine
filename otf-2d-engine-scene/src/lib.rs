@@ -40,8 +40,9 @@ pub use resolve::{
 pub use scene::{Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
-    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, Glyph, GlyphOptions, Hinting,
-    Join, OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    Cap, ColorStop, ContentTag, Dash, DashPattern, DrawOptions, Extend, FillRule, Glyph,
+    GlyphOptions, Hinting, Join, OverprintMode, Paint, PaintColor, Sampling, SourceText,
+    StrokeStyle,
 };
 pub use unit::SceneUnit;
 pub use vector::{
