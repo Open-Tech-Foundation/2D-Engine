@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc a7eecddc506325f26311a8f181693d389ba76c04b4af1d0c6e2e0d605bee6b3d # shrinks to m = Affine([-959.9468733242494, -393.6735276948661, 710.3995055057894, 291.609666570286, 0.0, 0.0])
+cc 693233c2855b5066a46e1e3974fbb1413616611be477cf755ceb0cdc067b1473 # shrinks to m = Affine([671.1006526694737, -646.4184657944842, -836.1212356586035, 805.3928813739317, 0.0, 0.0])

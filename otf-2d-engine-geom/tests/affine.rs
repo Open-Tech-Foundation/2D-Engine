@@ -36,14 +36,19 @@ fn largest_singular_value(m: Affine) -> f64 {
     ((trace + disc) * 0.5).max(0.0).sqrt()
 }
 
+/// `|det| / σ_max`, since `σ_min · σ_max = |det|`.
+///
+/// Not `√((trace − disc) / 2)`: for a nearly singular matrix that subtracts
+/// two numbers of order `|m|²` to get one of order `σ_min²`, and loses the
+/// digits being measured — it was off by 9e-9 on a matrix whose true
+/// `σ_min` the engine had to 5e-14 (the saved regression case).
 fn smallest_singular_value(m: Affine) -> f64 {
     let [a, b, c, d, _, _] = m.as_coefficients();
-    let p = a * a + b * b;
-    let q = c * c + d * d;
-    let r = a * c + b * d;
-    let trace = p + q;
-    let disc = ((p - q) * (p - q) + 4.0 * r * r).max(0.0).sqrt();
-    ((trace - disc) * 0.5).max(0.0).sqrt()
+    let largest = largest_singular_value(m);
+    if largest == 0.0 {
+        return 0.0;
+    }
+    (a * d - b * c).abs() / largest
 }
 
 fn assert_close(actual: f64, expected: f64, tolerance: f64, what: &str) {

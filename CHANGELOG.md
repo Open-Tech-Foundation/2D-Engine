@@ -215,6 +215,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `min_scale` property test computed its reference as
+  `√((trace − disc)/2)`, which cancels catastrophically for nearly singular
+  matrices; a random case found it 9e-9 off where the engine was right to
+  5e-14. The reference is now `|det| / σ_max`; the tolerance is unchanged
+  and the case is saved as a proptest regression.
+
 - Stage 6 collapses a constant-coverage span wider than 96 pixels into a
   byte-to-byte map, so the transfer functions leave the per-pixel loop
   entirely. Both kernels take this branch and build the same map, so it is a
