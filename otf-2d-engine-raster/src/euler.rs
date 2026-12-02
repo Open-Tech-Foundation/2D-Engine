@@ -447,6 +447,36 @@ impl EulerSeg {
         Point::new(point.x - offset * tangent.y, point.y + offset * tangent.x)
     }
 
+    /// The part of this spiral between arc-length fractions `s0` and `s1`.
+    ///
+    /// Exact, and no fit: a piece of an Euler spiral is an Euler spiral, its
+    /// curvature still linear in arc length. Rescaled to the piece's own unit
+    /// length, the curvature at its middle is the total turn `k0` and the
+    /// slope is `k1` scaled by the square of the fraction taken. The chord
+    /// comes from evaluating the ends, so the piece starts and ends exactly
+    /// where the parent says it does. Dashing (T3.3) cuts the centre line
+    /// with this.
+    pub fn subsegment(&self, s0: f64, s1: f64) -> EulerSeg {
+        let p0 = self.eval(s0);
+        let p1 = self.eval(s1);
+        let fraction = s1 - s0;
+        let middle = 0.5 * (s0 + s1) - 0.5;
+        let k0 = (self.params.k0 + self.params.k1 * middle) * fraction;
+        let k1 = self.params.k1 * fraction * fraction;
+        let (re, im) = integ_euler(k0, k1);
+        EulerSeg {
+            p0,
+            chord: Vec2::new(p1.x - p0.x, p1.y - p0.y),
+            params: EulerParams {
+                k0,
+                k1,
+                theta_c: -atan2(im, re),
+                ch: sqrt(re * re + im * im),
+            },
+            arc_len: self.arc_len * fraction,
+        }
+    }
+
     /// The same spiral walked the other way.
     ///
     /// Exact, and no second fit: reversing sends `u` to `−u`, which negates
@@ -769,6 +799,46 @@ mod tests {
             im += weight * theta.sin();
         }
         (re * width / 3.0, im * width / 3.0)
+    }
+
+    #[test]
+    fn a_subsegment_is_the_same_curve_over_the_same_stretch() {
+        // Spirals across the shapes the flattener produces: straight, arcs
+        // both ways, and curvature that changes sign.
+        let shapes = [
+            (0.0, 0.0),
+            (0.4, 0.4),
+            (-0.6, -0.6),
+            (0.8, -0.3),
+            (-0.2, 0.9),
+        ];
+        let cuts = [
+            (0.0, 1.0),
+            (0.0, 0.3),
+            (0.25, 0.75),
+            (0.6, 1.0),
+            (0.41, 0.42),
+        ];
+        let mut worst = 0.0f64;
+        for &(th0, th1) in &shapes {
+            let seg = EulerSeg::new(Point::new(3.0, -2.0), Point::new(103.0, 17.0), th0, th1);
+            for &(s0, s1) in &cuts {
+                let piece = seg.subsegment(s0, s1);
+                assert!((piece.arc_len - seg.arc_len * (s1 - s0)).abs() < 1e-12);
+                for step in 0..=20 {
+                    let t = step as f64 / 20.0;
+                    let expected = seg.eval(s0 + t * (s1 - s0));
+                    let actual = piece.eval(t);
+                    worst = worst.max((expected.x - actual.x).hypot(expected.y - actual.y));
+                    let (a, b) = (seg.tangent(s0 + t * (s1 - s0)), piece.tangent(t));
+                    assert!(
+                        (a.x - b.x).hypot(a.y - b.y) < 1e-9,
+                        "tangent drifted at {t} of {s0}..{s1} on ({th0}, {th1})"
+                    );
+                }
+            }
+        }
+        assert!(worst < 1e-9, "a subsegment strayed {worst} from its parent");
     }
 
     #[test]

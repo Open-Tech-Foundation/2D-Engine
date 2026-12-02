@@ -6,21 +6,22 @@
 //! outline wound the wrong way, a cap left off, an offset on the wrong side.
 
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
-use otf_2d_engine_raster::{Flattener, Segment, StrokeSpec};
+use otf_2d_engine_raster::{DashSpec, Flattener, MAX_DASH_VERTICES, Segment, StrokeSpec};
 use otf_2d_engine_scene::{Cap, Join};
 
 const TOLERANCE: f64 = 0.01;
 
-fn spec(width: f64, join: Join, cap: Cap) -> StrokeSpec {
+fn spec(width: f64, join: Join, cap: Cap) -> StrokeSpec<'static> {
     StrokeSpec {
         width,
         join,
         start_cap: cap,
         end_cap: cap,
+        dash: None,
     }
 }
 
-fn butt(width: f64) -> StrokeSpec {
+fn butt(width: f64) -> StrokeSpec<'static> {
     spec(width, Join::Bevel, Cap::Butt)
 }
 
@@ -385,5 +386,271 @@ fn a_rotation_leaves_the_area_alone() {
     assert!(
         close_enough(turned, plain, 2e-3),
         "a rotated stroke enclosed {turned} against {plain}"
+    );
+}
+
+// ---------------------------------------------------------------- dashing
+
+fn dashed<'a>(width: f64, join: Join, cap: Cap, pattern: &'a [f32], offset: f64) -> StrokeSpec<'a> {
+    StrokeSpec {
+        dash: Some(DashSpec { pattern, offset }),
+        ..spec(width, join, cap)
+    }
+}
+
+/// Whether the outline paints `point`, under the non-zero rule.
+fn covers(segments: &[Segment], point: Point) -> bool {
+    segments.iter().map(|s| crossing(s, point)).sum::<i32>() != 0
+}
+
+/// Asserts which stretches of a horizontal line at `y = 0` are painted, by
+/// probing the middle of each.
+fn assert_runs(segments: &[Segment], on: &[(f64, f64)], off: &[(f64, f64)]) {
+    for &(from, to) in on {
+        let probe = Point::new(0.5 * (from + to), 0.0);
+        assert!(covers(segments, probe), "{from}..{to} should be a dash");
+    }
+    for &(from, to) in off {
+        let probe = Point::new(0.5 * (from + to), 0.0);
+        assert!(!covers(segments, probe), "{from}..{to} should be a gap");
+    }
+}
+
+#[test]
+fn a_dashed_line_paints_only_its_dashes() {
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let segments = outline(
+        &path,
+        &dashed(4.0, Join::Bevel, Cap::Butt, &[10.0, 5.0], 0.0),
+    );
+    // Dashes start at 0, 15, 30, … 90: seven of them, ten long.
+    let measured = area(&segments).abs();
+    assert!(
+        close_enough(measured, 7.0 * 10.0 * 4.0, 1e-9),
+        "enclosed {measured}"
+    );
+    assert_runs(
+        &segments,
+        &[(0.0, 10.0), (15.0, 25.0), (90.0, 100.0)],
+        &[(10.0, 15.0), (85.0, 90.0)],
+    );
+}
+
+#[test]
+fn an_odd_pattern_repeats_to_even() {
+    // [10] is [10, 10]: on, off, on, … — not one endless dash.
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let segments = outline(&path, &dashed(4.0, Join::Bevel, Cap::Butt, &[10.0], 0.0));
+    let measured = area(&segments).abs();
+    assert!(
+        close_enough(measured, 5.0 * 10.0 * 4.0, 1e-9),
+        "enclosed {measured}"
+    );
+    assert_runs(
+        &segments,
+        &[(0.0, 10.0), (20.0, 30.0)],
+        &[(10.0, 20.0), (90.0, 100.0)],
+    );
+}
+
+#[test]
+fn the_offset_shifts_the_pattern_and_wraps_either_way() {
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let pattern = [10.0f32, 10.0];
+    // Five into the pattern: the first dash is half gone.
+    let ahead = outline(&path, &dashed(4.0, Join::Bevel, Cap::Butt, &pattern, 5.0));
+    assert_runs(
+        &ahead,
+        &[(0.0, 5.0), (15.0, 25.0), (95.0, 100.0)],
+        &[(5.0, 15.0)],
+    );
+    // Minus five is fifteen into a period of twenty: a gap, then dashes.
+    let behind = outline(&path, &dashed(4.0, Join::Bevel, Cap::Butt, &pattern, -5.0));
+    assert_runs(
+        &behind,
+        &[(5.0, 15.0), (85.0, 95.0)],
+        &[(0.0, 5.0), (15.0, 25.0)],
+    );
+    // Whole periods change nothing.
+    let wrapped = outline(
+        &path,
+        &dashed(4.0, Join::Bevel, Cap::Butt, &pattern, 5.0 + 20.0 * 7.0),
+    );
+    assert!(close_enough(area(&wrapped), area(&ahead), 1e-9));
+}
+
+#[test]
+fn every_subpath_starts_the_pattern_afresh() {
+    let mut builder = PathBuilder::new();
+    builder.move_to(Point::new(0.0, 0.0));
+    builder.line_to(Point::new(15.0, 0.0));
+    builder.move_to(Point::new(100.0, 0.0));
+    builder.line_to(Point::new(115.0, 0.0));
+    let segments = outline(
+        &builder.build(),
+        &dashed(4.0, Join::Bevel, Cap::Butt, &[10.0, 10.0], 0.0),
+    );
+    // Both subpaths open with a dash, though the first ended five into a gap.
+    assert_runs(
+        &segments,
+        &[(0.0, 10.0), (100.0, 110.0)],
+        &[(10.0, 15.0), (110.0, 115.0)],
+    );
+}
+
+#[test]
+fn dashes_are_measured_along_a_curve() {
+    let path = PathBuilder::new()
+        .circle(Point::new(0.0, 0.0), 50.0)
+        .build();
+    let segments = outline(
+        &path,
+        &dashed(2.0, Join::Bevel, Cap::Butt, &[10.0, 10.0], 0.0),
+    );
+    // A circumference of 314.16 holds sixteen dashes of ten, the last ending
+    // at 310; a band along an arc encloses its width times its length.
+    let measured = area(&segments).abs();
+    assert!(
+        close_enough(measured, 16.0 * 10.0 * 2.0, 1e-3),
+        "enclosed {measured}"
+    );
+}
+
+#[test]
+fn zero_length_dashes_are_dots_under_round_caps_and_nothing_under_butt() {
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let pattern = [0.0f32, 20.0];
+    // Dots at 0, 20, 40, 60, 80 and 100 — the last on the very end.
+    let round = outline(&path, &dashed(4.0, Join::Round, Cap::Round, &pattern, 0.0));
+    let measured = area(&round).abs();
+    let expected = 6.0 * core::f64::consts::PI * 4.0;
+    // Each disc is inscribed, short by the bound every flattened circle is.
+    let bound = 6.0 * (2.0 / 3.0) * core::f64::consts::TAU * 2.0 * TOLERANCE;
+    assert!(
+        (expected - measured) >= 0.0 && (expected - measured) <= bound,
+        "six discs enclosed {measured}, wanted {expected} within {bound}"
+    );
+    let butt = outline(&path, &dashed(4.0, Join::Bevel, Cap::Butt, &pattern, 0.0));
+    assert!(
+        area(&butt).abs() < 1e-9,
+        "butt-capped dots painted {}",
+        area(&butt)
+    );
+}
+
+#[test]
+fn a_zero_length_dash_turns_its_square_cap_with_the_path() {
+    let diagonal = line(Point::new(0.0, 0.0), Point::new(100.0, 100.0));
+    let segments = outline(
+        &diagonal,
+        &dashed(4.0, Join::Bevel, Cap::Square, &[0.0, 1000.0], 0.0),
+    );
+    let measured = area(&segments).abs();
+    assert!(
+        close_enough(measured, 16.0, 1e-6),
+        "one square enclosed {measured}"
+    );
+    // The corners land on `f32` coordinates off the axes, hence 1e-6.
+    // A square turned 45° reaches 2√2 along the axes; one left square to the
+    // axes would stop at 2.
+    assert!(
+        covers(&segments, Point::new(2.5, 0.0)),
+        "the square is not turned with the path"
+    );
+}
+
+#[test]
+fn a_closed_dash_through_the_start_is_joined_not_capped() {
+    // A square from the origin, 400 round, pattern 30 on and 20 off entered
+    // ten in: the last dash runs 390..400 and on into the first, 0..20, so the
+    // corner at the start is a miter, not two butt ends.
+    let mut builder = PathBuilder::new();
+    builder.move_to(Point::new(0.0, 0.0));
+    builder.line_to(Point::new(100.0, 0.0));
+    builder.line_to(Point::new(100.0, 100.0));
+    builder.line_to(Point::new(0.0, 100.0));
+    builder.close();
+    let path = builder.build();
+    let style = dashed(
+        4.0,
+        Join::Miter { limit: 4.0 },
+        Cap::Butt,
+        &[30.0, 20.0],
+        10.0,
+    );
+    let segments = outline(&path, &style);
+    assert!(
+        covers(&segments, Point::new(-1.5, -1.5)),
+        "the corner at the start is capped instead of joined"
+    );
+    // The pattern does not wrap past the end: 20..40 is still a gap.
+    assert!(!covers(&segments, Point::new(30.0, 0.0)));
+}
+
+#[test]
+fn a_closed_path_the_pattern_never_breaks_is_the_solid_ring() {
+    let path = PathBuilder::new()
+        .circle(Point::new(0.0, 0.0), 30.0)
+        .build();
+    let solid = area(&outline(&path, &spec(6.0, Join::Round, Cap::Butt))).abs();
+    let dashed_ring = area(&outline(
+        &path,
+        &dashed(6.0, Join::Round, Cap::Butt, &[1000.0, 5.0], 0.0),
+    ))
+    .abs();
+    assert!(
+        close_enough(dashed_ring, solid, 1e-6),
+        "one dash round a circle enclosed {dashed_ring}, the solid ring {solid}"
+    );
+}
+
+#[test]
+fn a_pattern_that_cannot_dash_strokes_solid() {
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let solid = outline(&path, &butt(4.0));
+    for pattern in [
+        &[][..],
+        &[0.0, 0.0],
+        &[10.0, -1.0],
+        &[10.0, f32::NAN],
+        &[f32::INFINITY, 1.0],
+    ] {
+        let segments = outline(&path, &dashed(4.0, Join::Bevel, Cap::Butt, pattern, 0.0));
+        assert_eq!(segments, solid, "{pattern:?} did not stroke solid");
+    }
+    let segments = outline(
+        &path,
+        &dashed(4.0, Join::Bevel, Cap::Butt, &[10.0, 5.0], f64::NAN),
+    );
+    assert_eq!(segments, solid, "a NaN offset did not stroke solid");
+}
+
+#[test]
+fn dashes_are_measured_in_path_units_and_scale_with_the_transform() {
+    let path = line(Point::new(0.0, 0.0), Point::new(100.0, 0.0));
+    let style = dashed(4.0, Join::Bevel, Cap::Butt, &[10.0, 10.0], 0.0);
+    let segments = outline_at(&path, &style, Affine::scale(2.0));
+    assert_runs(&segments, &[(0.0, 20.0), (40.0, 60.0)], &[(20.0, 40.0)]);
+}
+
+#[test]
+fn a_pattern_too_fine_to_afford_strokes_solid_and_stays_bounded() {
+    // A million one-unit dashes with thousand-wide round caps would be
+    // gigabytes of outline (D-69). It strokes solid instead.
+    let path = line(Point::new(0.0, 0.0), Point::new(1e6, 0.0));
+    let style = dashed(1000.0, Join::Round, Cap::Round, &[1.0, 1.0], 0.0);
+    let segments = outline(&path, &style);
+    let solid = outline(&path, &spec(1000.0, Join::Round, Cap::Round));
+    assert_eq!(segments, solid);
+    // And a pattern just inside the budget stays inside it.
+    let path = line(Point::new(0.0, 0.0), Point::new(1e4, 0.0));
+    let segments = outline(
+        &path,
+        &dashed(10.0, Join::Round, Cap::Round, &[1.0, 1.0], 0.0),
+    );
+    assert!(
+        segments.len() <= MAX_DASH_VERTICES,
+        "{} segments from a budget of {MAX_DASH_VERTICES}",
+        segments.len()
     );
 }

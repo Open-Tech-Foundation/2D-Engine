@@ -1,4 +1,5 @@
-//! The golden-image corpus for solid fills (T2.6).
+//! The golden-image corpus for solid fills (T2.6), strokes (T3.2) and dashes
+//! (T3.3).
 //!
 //! Cases are registered explicitly — no macro registry, no link-time
 //! collection — so the corpus is a list you can read. Each renders twice, with
@@ -12,7 +13,7 @@
 mod support;
 
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, RectRadii, Vec2};
-use otf_2d_engine_scene::{Cap, FillRule, Join, SceneBuilder, StrokeStyle};
+use otf_2d_engine_scene::{Cap, Dash, FillRule, Join, SceneBuilder, StrokeStyle};
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
 
@@ -343,6 +344,74 @@ fn suite() -> GoldenSuite {
                 .build();
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &path);
             let _ = sb.stroke(&StrokeStyle::new(6.0), Affine::IDENTITY, &ink(), &path);
+        };
+
+        // ---- Dashes (T3.3) ----
+        dash_caps (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // The same pattern under each cap: butt dashes are their length,
+            // round and square ones grow half a width at each end.
+            for (index, cap) in [Cap::Butt, Cap::Round, Cap::Square].into_iter().enumerate() {
+                let y = 24.0 + index as f64 * 24.0;
+                let mut b = PathBuilder::new();
+                b.move_to(Point::new(10.0, y));
+                b.line_to(Point::new(86.0, y));
+                let _ = sb.stroke(
+                    &StrokeStyle::new(8.0).with_caps(cap).with_dash(Dash::new(&[12.0, 10.0], 0.0)),
+                    Affine::IDENTITY, &ink(), &b.build());
+            }
+        };
+        dash_along_curves (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Measured along the curve, across a corner, with an odd pattern
+            // that repeats to even and an offset into it.
+            let mut b = PathBuilder::new();
+            b.move_to(Point::new(12.0, 80.0));
+            b.curve_to(Point::new(12.0, 10.0), Point::new(60.0, 10.0), Point::new(60.0, 46.0));
+            b.line_to(Point::new(86.0, 16.0));
+            let _ = sb.stroke(
+                &StrokeStyle::new(6.0)
+                    .with_join(Join::Round)
+                    .with_caps(Cap::Round)
+                    .with_dash(Dash::new(&[14.0, 6.0, 3.0], 4.0)),
+                Affine::IDENTITY, &ink(), &b.build());
+        };
+        dash_closed_through_the_start (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // The last dash runs through the top-left corner into the first,
+            // so that corner is a miter like the others, not two butt ends.
+            let mut b = PathBuilder::new();
+            b.move_to(Point::new(20.0, 20.0));
+            b.line_to(Point::new(76.0, 20.0));
+            b.line_to(Point::new(76.0, 76.0));
+            b.line_to(Point::new(20.0, 76.0));
+            b.close();
+            let _ = sb.stroke(
+                &StrokeStyle::new(8.0)
+                    .with_join(Join::Miter { limit: 4.0 })
+                    .with_dash(Dash::new(&[30.0, 14.0], 12.0)),
+                Affine::IDENTITY, &ink(), &b.build());
+        };
+        dash_dots (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Zero-length dashes: discs under a round cap, squares turned to
+            // the path under a square cap, round a circle.
+            let ring = PathBuilder::new().circle(Point::new(48.0, 48.0), 32.0).build();
+            let _ = sb.stroke(
+                &StrokeStyle::new(7.0).with_caps(Cap::Round).with_dash(Dash::new(&[0.0, 12.0], 0.0)),
+                Affine::IDENTITY, &ink(), &ring);
+            let inner = PathBuilder::new().circle(Point::new(48.0, 48.0), 16.0).build();
+            let _ = sb.stroke(
+                &StrokeStyle::new(6.0).with_caps(Cap::Square).with_dash(Dash::new(&[0.0, 12.5], 0.0)),
+                Affine::IDENTITY, &accent(), &inner);
+        };
+        dash_under_a_transform (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Dashes are measured in path units, so the transform stretches
+            // them along with the stroke.
+            let mut b = PathBuilder::new();
+            b.move_to(Point::new(4.0, 6.0));
+            b.line_to(Point::new(40.0, 6.0));
+            b.move_to(Point::new(4.0, 20.0));
+            b.line_to(Point::new(40.0, 32.0));
+            let _ = sb.stroke(
+                &StrokeStyle::new(3.0).with_dash(Dash::new(&[6.0, 3.0], 0.0)),
+                Affine::new([2.2, 0.0, 0.0, 2.2, 4.0, 6.0]), &ink(), &b.build());
         };
     }
 

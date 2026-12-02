@@ -12,7 +12,7 @@
 //! person can read.
 
 use otf_2d_engine_geom::{Affine, PathBuilder, Point};
-use otf_2d_engine_raster::{Flattener, StrokeSpec};
+use otf_2d_engine_raster::{DashSpec, Flattener, StrokeSpec};
 use otf_2d_engine_scene::{Cap, Join};
 use proptest::prelude::*;
 
@@ -78,6 +78,32 @@ fn width() -> impl Strategy<Value = f64> {
     ]
 }
 
+/// One dash length: ordinary, zero, tiny, huge, negative and not a number.
+fn dash_length() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        4 => 0.5f32..40.0,
+        1 => Just(0.0f32),
+        1 => Just(1e-6f32),
+        1 => Just(1e9f32),
+        1 => Just(-3.0f32),
+        1 => Just(f32::NAN),
+        1 => Just(f32::INFINITY),
+    ]
+}
+
+/// A pattern of zero to five lengths, or none, with an offset that may be
+/// negative, many periods long, or not finite.
+fn dash() -> impl Strategy<Value = Option<(Vec<f32>, f64)>> {
+    prop_oneof![
+        1 => Just(None),
+        3 => (
+            prop::collection::vec(dash_length(), 0..6),
+            prop_oneof![-500.0f64..500.0, Just(1e12), Just(f64::NAN)],
+        )
+            .prop_map(Some),
+    ]
+}
+
 fn transform() -> impl Strategy<Value = Affine> {
     prop_oneof![
         4 => Just(Affine::IDENTITY),
@@ -128,6 +154,7 @@ proptest! {
         end_cap in cap(),
         transform in transform(),
         tolerance in prop_oneof![Just(0.25f64), 1e-3f64..4.0, Just(0.0), Just(f64::NAN)],
+        dash in dash(),
     ) {
         let (raw_verbs, points) = build(&verbs);
         let spec = StrokeSpec {
@@ -135,6 +162,10 @@ proptest! {
             join,
             start_cap,
             end_cap,
+            dash: dash.as_ref().map(|(pattern, offset)| DashSpec {
+                pattern,
+                offset: *offset,
+            }),
         };
         let mut flattener = Flattener::new();
         flattener.add_stroke(&raw_verbs, &points, transform, tolerance, &spec);

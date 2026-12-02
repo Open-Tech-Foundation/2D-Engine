@@ -148,10 +148,14 @@ impl Dash {
         }
     }
 
-    /// True when the pattern would draw nothing or draw everything, in which
-    /// case stage 3 can skip dashing entirely.
+    /// True when the pattern cannot dash, so the stroke is drawn solid and
+    /// the scene stores no pattern: it is empty, a length is negative, or
+    /// nothing has length. SVG and Canvas 2D both stroke such a pattern solid.
+    /// Non-finite lengths never get this far — the builder rejects them.
     pub fn is_degenerate(&self) -> bool {
-        self.pattern.is_empty() || self.pattern.iter().all(|&v| v <= 0.0)
+        self.pattern.is_empty()
+            || self.pattern.iter().any(|&v| v < 0.0)
+            || self.pattern.iter().map(|&v| v as f64).sum::<f64>() <= 0.0
     }
 }
 

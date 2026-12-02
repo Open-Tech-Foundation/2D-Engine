@@ -100,6 +100,15 @@ check T3.2 'strokes are expanded as offset curves, not polylines' \
     '\bpolyline\b' \
     "${RASTER[@]}"
 
+# Doc 01 §4 / T3.3 — dashing is a path transform in stage 3. Binning, strips
+# and the fine raster never learn that dashes exist.
+check T3.3 'dashing happens in stage 3, never in stages 4-6' \
+    '[Dd]ash' \
+    otf-2d-engine-raster/src/binning.rs \
+    otf-2d-engine-raster/src/strips.rs \
+    otf-2d-engine-raster/src/fine \
+    otf-2d-engine-raster/src/pixels.rs
+
 # Doc 01 §6 / T1.5 — stage 2 feeds the vector seam, so its output must stay
 # resolution-independent. Flattening and its tolerance belong to stage 3.
 check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \

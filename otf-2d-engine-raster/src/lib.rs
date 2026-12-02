@@ -31,5 +31,5 @@ pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
 pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color};
 pub use segment::Segment;
 pub use strips::{Strip, StripKind, StripStats, Striper, Strips};
-pub use stroke::StrokeSpec;
+pub use stroke::{DashSpec, MAX_DASH_VERTICES, StrokeSpec};
 pub use threads::{ChunkTask, SerialPool, ThreadPool};

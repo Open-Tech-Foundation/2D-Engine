@@ -408,6 +408,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffers went into `Flattener` in front of the fields a fill reads on every
   point it emits, and pushing them along cost 3% of a frame that never strokes
   anything. They live at the end now.
+- **T3.3** — Dashing, as a path-to-path transform in stage 3 before offset
+  expansion. The stroker cuts the centre line it has already fitted with
+  Euler spirals by arc length — exact, because a piece of an Euler spiral is
+  another one (`EulerSeg::subsegment`, checked against its parent to 1e-9) —
+  and strokes each dash as an open subpath with its own caps and joins.
+  Semantics follow SVG and Canvas 2D: an odd pattern repeats to even, the
+  offset wraps either way, the pattern restarts at every subpath, a
+  zero-length dash is a dot under round or square caps (the square turned to
+  the path) and nothing under butt, and an unusable pattern strokes solid. On
+  a closed subpath the dash through the start is one dash, joined rather than
+  capped, and a ring the pattern never breaks is stroked as the ring. Output
+  is bounded (D-69): a subpath whose dashes would exceed `MAX_DASH_VERTICES`
+  is stroked solid — the fuzzer found a legal pattern asking for 8 GB under the
+  first, element-count bound. `DashSpec` joins `StrokeSpec`; the scene's
+  `Dash::is_degenerate` now agrees with stage 3 on what strokes solid.
+  **Twelve unit tests** check dash lengths, odd patterns, offsets, restarts,
+  curves, dots, closed joining, solid fallbacks, transforms and the budget by
+  area and point probes; the **stroke fuzz target** now draws patterns too —
+  zero, tiny, huge, negative and non-finite lengths, wild offsets — and peaks
+  at 105 MB over 3000 cases. **Five golden cases** (`dash_*`) cover caps,
+  curves, joining through the start, dots and a transform. A
+  **`ci/invariants.sh` gate** keeps the word out of binning, strips and the
+  fine raster. **`stroke/dashed_ribbons_1080p`** benchmarks it: 26.1 ms
+  against 23.4 ms for the same ribbons solid.
 
 ### Changed
 

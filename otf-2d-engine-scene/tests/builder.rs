@@ -470,3 +470,41 @@ fn encoding_a_frame_through_the_builder_allocates_nothing() {
     assert_eq!(scene.content_hash(), hash);
     assert_valid(&scene);
 }
+
+#[test]
+fn a_pattern_that_cannot_dash_is_stored_as_none() {
+    // Empty, a negative length, nothing with length: SVG and Canvas 2D stroke
+    // all of these solid, so the scene keeps no pattern for them.
+    let solid: [&[f32]; 4] = [&[], &[10.0, -1.0], &[0.0, 0.0], &[0.0]];
+    let mut scene = Scene::new();
+    let mut sb = SceneBuilder::new(&mut scene);
+    for pattern in solid {
+        sb.stroke(
+            &StrokeStyle::new(1.0).with_dash(Dash::new(pattern, 3.0)),
+            Affine::IDENTITY,
+            &black(),
+            &square(),
+        )
+        .unwrap();
+    }
+    // A pattern with a zero-length dash is still a pattern: dots.
+    sb.stroke(
+        &StrokeStyle::new(1.0).with_dash(Dash::new(&[0.0, 5.0], 2.5)),
+        Affine::IDENTITY,
+        &black(),
+        &square(),
+    )
+    .unwrap();
+    sb.finish().unwrap();
+    let strokes = scene.strokes();
+    assert_eq!(strokes.len(), 5);
+    for desc in &strokes[..4] {
+        assert!(
+            scene.stroke_dash(desc).is_empty(),
+            "{desc:?} kept a pattern"
+        );
+    }
+    assert_eq!(scene.stroke_dash(&strokes[4]), &[0.0, 5.0]);
+    assert_eq!(strokes[4].dash_offset, 2.5);
+    assert_valid(&scene);
+}

@@ -24,8 +24,8 @@
 //! # Tolerance is in device space
 //!
 //! The caller states the error in device pixels. Flattening happens in the
-//! path's own coordinates — that is where stroke expansion and dashing will
-//! also happen in T3.2 and T3.3 — so the tolerance is divided by
+//! path's own coordinates — that is where stroke expansion (T3.2) and dashing
+//! (T3.3) happen too — so the tolerance is divided by
 //! [`Affine::max_scale`], the most any direction can be stretched by. A path
 //! scaled 10× gets more segments and one scaled 0.1× gets fewer, without the
 //! caller doing anything (Doc 01 §4).

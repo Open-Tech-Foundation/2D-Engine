@@ -6,7 +6,7 @@ use core::fmt;
 use otf_2d_engine_color::{Color, ColorSpace};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_raster::{
-    Binner, DEFAULT_TOLERANCE, FineTables, Flattener, Segment, Simd, SolidPaint, Striper,
+    Binner, DEFAULT_TOLERANCE, DashSpec, FineTables, Flattener, Segment, Simd, SolidPaint, Striper,
     StrokeSpec, SurfaceSize, TargetMut, ThreadPool, TileGeometry, clip_segments,
     render_solid_paint,
 };
@@ -245,7 +245,7 @@ impl CpuRenderer {
                     view.raw_points(),
                     draw.transform,
                     params.tolerance,
-                    &stroke_spec(desc),
+                    &stroke_spec(desc, resolved.scene().stroke_dash(desc)),
                 ),
             }
 
@@ -304,7 +304,7 @@ impl CpuRenderer {
 /// The scene stores the discriminants flat, so this is where they become the
 /// types again; an unknown one is a round join, which is the shape that is
 /// never wrong for any corner.
-fn stroke_spec(desc: &StrokeDesc) -> StrokeSpec {
+fn stroke_spec<'a>(desc: &StrokeDesc, dash: &'a [f32]) -> StrokeSpec<'a> {
     StrokeSpec {
         width: desc.width as f64,
         join: match desc.join {
@@ -316,6 +316,12 @@ fn stroke_spec(desc: &StrokeDesc) -> StrokeSpec {
         },
         start_cap: cap_from(desc.start_cap),
         end_cap: cap_from(desc.end_cap),
+        // The scene stores no pattern for a solid stroke, so an empty one is
+        // the only way to say so.
+        dash: (!dash.is_empty()).then_some(DashSpec {
+            pattern: dash,
+            offset: desc.dash_offset as f64,
+        }),
     }
 }
 

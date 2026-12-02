@@ -1,4 +1,4 @@
-//! Stroke-expansion benchmarks (T3.2).
+//! Stroke-expansion benchmarks (T3.2) and dashing (T3.3).
 //!
 //! Stroking is stage 3 doing several times the work a fill asks of it: two
 //! parallel curves to fit and flatten instead of one centre line, a join at
@@ -12,7 +12,7 @@ use criterion::Criterion;
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
-use otf_2d_engine_scene::{Cap, Join, Paint, Scene, SceneBuilder, StrokeStyle};
+use otf_2d_engine_scene::{Cap, Dash, Join, Paint, Scene, SceneBuilder, StrokeStyle};
 
 use crate::Registry;
 
@@ -78,6 +78,17 @@ fn rings() -> Scene {
 
 /// Curves with caps and round joins, which is what a drawing tool emits.
 fn ribbons() -> Scene {
+    scene_of(ribbon_paths(None))
+}
+
+/// The ribbons again, dashed: every dash is a subpath of its own with two
+/// caps, so this is the cost of cutting the centre line and of all the extra
+/// ends.
+fn dashed_ribbons() -> Scene {
+    scene_of(ribbon_paths(Some(Dash::new(&[14.0, 9.0], 0.0))))
+}
+
+fn ribbon_paths(dash: Option<Dash>) -> Vec<(Path, StrokeStyle)> {
     let mut paths = Vec::new();
     for index in 0..48 {
         let phase = index as f64 * 0.37;
@@ -95,14 +106,13 @@ fn ribbons() -> Scene {
                 Point::new(x + 74.0, top + sway * 0.5),
             );
         }
-        paths.push((
-            builder.build(),
-            StrokeStyle::new(7.0)
-                .with_join(Join::Round)
-                .with_caps(Cap::Round),
-        ));
+        let mut style = StrokeStyle::new(7.0)
+            .with_join(Join::Round)
+            .with_caps(Cap::Round);
+        style.dash = dash.clone();
+        paths.push((builder.build(), style));
     }
-    scene_of(paths)
+    paths
 }
 
 /// Registers the group.
@@ -110,10 +120,11 @@ pub fn register(criterion: &mut Criterion, registry: &mut Registry) {
     /// A named scene constructor.
     type Case = (&'static str, fn() -> Scene);
 
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
         ("polylines_1080p", polylines),
         ("rings_1080p", rings),
         ("ribbons_1080p", ribbons),
+        ("dashed_ribbons_1080p", dashed_ribbons),
     ];
 
     let mut group = criterion.benchmark_group("stroke");

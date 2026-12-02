@@ -40,6 +40,17 @@
 //! Three approximations stack up, and each is given its share of the
 //! tolerance: the centre-line fit takes [`CENTRE_SHARE`], the parallel-curve
 //! fit takes what it measures, and the chords get the rest.
+//!
+//! # Dashing (T3.3)
+//!
+//! A dash pattern cuts the centre line, not the outline: it is a path-to-path
+//! transform that runs here, after the centre line has been fitted and before
+//! any of it is offset (Doc 01 §4). Nothing past stage 3 knows dashes exist.
+//! Arc length is what a pattern measures, and the centre line is already a run
+//! of Euler spirals, whose arc length is exact and a piece of which is another
+//! Euler spiral — so cutting at a length is [`EulerSeg::subsegment`] and no
+//! refit. Each dash is then stroked as an open subpath of its own, caps and
+//! joins included.
 
 use alloc::vec::Vec;
 
@@ -59,20 +70,61 @@ use crate::math::{abs, atan2, ceil, cos, sin};
 /// offset unchanged and has to be paid for once, here.
 const CENTRE_SHARE: f64 = 0.25;
 
+/// Outline vertices the dashes of one subpath may cost before the subpath is
+/// stroked solid instead (D-69).
+///
+/// A solid stroke's outline grows with the path; a dashed one grows with the
+/// number of dashes, and that is set by the pattern, not the path — a short
+/// line with a fine pattern and a wide round cap asks for gigabytes. So the
+/// cost is estimated before cutting, from the dash count and what each dash's
+/// two caps cost at this width and tolerance, and a subpath over the budget is
+/// stroked solid: 4M vertices is around 64 MB of segments, and a pattern that
+/// fine is finer than the result can show, so solid is what it looks like
+/// anyway. The bound is what keeps one draw from failing a scene that encoded
+/// without error (I-8).
+pub const MAX_DASH_VERTICES: usize = 1 << 22;
+
 /// How a path is stroked, in the terms stage 3 works in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StrokeSpec {
+pub struct StrokeSpec<'a> {
     /// Full width, in path units.
     pub width: f64,
     pub join: Join,
     pub start_cap: Cap,
     pub end_cap: Cap,
+    /// `None` strokes solid.
+    pub dash: Option<DashSpec<'a>>,
 }
 
-impl StrokeSpec {
+impl StrokeSpec<'_> {
     /// True when the stroke would paint nothing at all.
     pub fn is_degenerate(&self) -> bool {
         !self.width.is_finite() || self.width <= 0.0
+    }
+}
+
+/// A dash pattern, in path units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DashSpec<'a> {
+    /// Alternating on and off lengths, starting with on. An odd count repeats
+    /// once to make it even, as SVG and Canvas 2D both define.
+    pub pattern: &'a [f32],
+    /// How far into the pattern each subpath starts. Negative and past the
+    /// period both wrap.
+    pub offset: f64,
+}
+
+impl DashSpec<'_> {
+    /// True when the pattern cannot dash, so the stroke is drawn solid: it is
+    /// empty, a length is negative or not finite, or nothing has length.
+    ///
+    /// Solid rather than nothing, because that is what SVG and Canvas 2D both
+    /// do with a pattern they reject.
+    pub fn is_solid(&self) -> bool {
+        self.pattern.is_empty()
+            || self.pattern.iter().any(|&v| !v.is_finite() || v < 0.0)
+            || self.pattern.iter().map(|&v| v as f64).sum::<f64>() <= 0.0
+            || !self.offset.is_finite()
     }
 }
 
@@ -100,13 +152,24 @@ pub(crate) struct Stroker {
     fitted: Vec<Spiral>,
     /// One closed contour, held back until it is known to be one.
     buffer: Vec<Vertex>,
+    /// The dash pattern in force, made even, empty when stroking solid.
+    pattern: Vec<f64>,
+    /// Where each subpath enters the pattern: element and length left in it.
+    dash_start: (usize, f64),
+    /// Spare storage for a subpath's centre line while it is being dashed.
+    spare: Vec<EulerSeg>,
+    /// The first dash of a closed subpath, held back in case the last dash
+    /// runs into it through the start.
+    first_dash: Vec<EulerSeg>,
 }
 
 impl Stroker {
     pub(crate) fn memory_usage(&self) -> usize {
-        self.centre.capacity() * core::mem::size_of::<EulerSeg>()
+        (self.centre.capacity() + self.spare.capacity() + self.first_dash.capacity())
+            * core::mem::size_of::<EulerSeg>()
             + (self.run.capacity() + self.fitted.capacity()) * core::mem::size_of::<Spiral>()
             + self.buffer.capacity() * core::mem::size_of::<Vertex>()
+            + self.pattern.capacity() * core::mem::size_of::<f64>()
     }
 
     /// Expands `verbs`/`points` into the outline of its stroke, in path
@@ -122,6 +185,7 @@ impl Stroker {
         if spec.is_degenerate() {
             return;
         }
+        self.prepare_dash(spec.dash.as_ref());
         let centre_tolerance = tolerance * CENTRE_SHARE / MAX_FIT_SHARE;
         let mut cursor = 0usize;
         let point = |at: usize| -> Option<Point> {
@@ -219,6 +283,38 @@ impl Stroker {
         }
     }
 
+    /// Loads the dash pattern and where subpaths enter it, or clears it for a
+    /// solid stroke.
+    fn prepare_dash(&mut self, dash: Option<&DashSpec<'_>>) {
+        self.pattern.clear();
+        let Some(dash) = dash.filter(|d| !d.is_solid()) else {
+            return;
+        };
+        self.pattern.extend(dash.pattern.iter().map(|&v| v as f64));
+        if !self.pattern.len().is_multiple_of(2) {
+            self.pattern.extend_from_within(..);
+        }
+        let period: f64 = self.pattern.iter().sum();
+        // `%` keeps the sign of the dividend, so a negative offset needs the
+        // period added back; rounding can then land exactly on it. The offset
+        // is finite (`is_solid` says so), so this is never NaN.
+        let mut into = dash.offset % period;
+        if into < 0.0 {
+            into += period;
+        }
+        if into >= period {
+            into = 0.0;
+        }
+        let mut index = 0;
+        // Past every element the offset covers. A zero-length element at the
+        // very start is not passed — it is a dot at the start of the subpath.
+        while into > 0.0 && into >= self.pattern[index] {
+            into -= self.pattern[index];
+            index = (index + 1) % self.pattern.len();
+        }
+        self.dash_start = (index, self.pattern[index] - into);
+    }
+
     /// Expands whatever centre line has been collected, then clears it.
     fn finish_subpath(
         &mut self,
@@ -228,14 +324,149 @@ impl Stroker {
         tolerance: f64,
         emit: &mut impl FnMut(Vertex),
     ) {
-        if self.centre.is_empty() {
+        if !self.pattern.is_empty() {
+            self.dash_subpath(closed, start, spec, tolerance, emit);
+        } else if self.centre.is_empty() {
             // A subpath with no length still paints, if the caps say so: the
             // stroke of a point is what the two caps enclose between them.
-            dot(start, 0.5 * spec.width, spec, tolerance, emit);
+            dot(
+                start,
+                Vec2::new(1.0, 0.0),
+                0.5 * spec.width,
+                spec,
+                tolerance,
+                emit,
+            );
         } else {
             self.expand_subpath(closed, spec, tolerance, emit);
         }
         self.centre.clear();
+    }
+
+    /// Cuts the collected centre line into dashes and strokes each one as an
+    /// open subpath.
+    ///
+    /// The pattern restarts at every subpath, as SVG and Canvas 2D define. On a
+    /// closed subpath the dash that ends at the start and the one that leaves
+    /// it are one dash, joined rather than capped there; and a closed subpath
+    /// the pattern never turns off on is stroked as the ring it is.
+    fn dash_subpath(
+        &mut self,
+        closed: bool,
+        start: Point,
+        spec: &StrokeSpec,
+        tolerance: f64,
+        emit: &mut impl FnMut(Vertex),
+    ) {
+        let (mut index, mut remaining) = self.dash_start;
+        let radius = 0.5 * spec.width;
+        if self.centre.is_empty() {
+            if index.is_multiple_of(2) {
+                dot(start, Vec2::new(1.0, 0.0), radius, spec, tolerance, emit);
+            }
+            return;
+        }
+        let length: f64 = self.centre.iter().map(|seg| seg.arc_len).sum();
+        let period: f64 = self.pattern.iter().sum();
+        let elements = length / period * self.pattern.len() as f64;
+        let budget = tolerance * (1.0 - CENTRE_SHARE);
+        // NaN — a tolerance that is not a number — is over budget too.
+        let cost = dash_vertices(elements, radius, budget, spec);
+        if cost.is_nan() || cost > MAX_DASH_VERTICES as f64 {
+            self.expand_subpath(closed, spec, tolerance, emit);
+            return;
+        }
+
+        // The subpath moves to `path`; `centre` collects one dash at a time,
+        // which is what `expand_subpath` strokes.
+        let path = core::mem::take(&mut self.centre);
+        self.centre = core::mem::take(&mut self.spare);
+        self.centre.clear();
+        self.first_dash.clear();
+        // Whether the dash being collected is the one that left the start.
+        let mut from_start = index.is_multiple_of(2);
+
+        let mut end_element = |stroker: &mut Stroker,
+                               index: &mut usize,
+                               remaining: &mut f64,
+                               from_start: &mut bool,
+                               at: Point,
+                               forward: Vec2| {
+            if index.is_multiple_of(2) {
+                if stroker.centre.is_empty() {
+                    // A dash of no length: the caps alone, square to the path.
+                    dot(at, forward, radius, spec, tolerance, emit);
+                } else if *from_start && closed {
+                    core::mem::swap(&mut stroker.centre, &mut stroker.first_dash);
+                } else {
+                    stroker.expand_subpath(false, spec, tolerance, emit);
+                }
+                stroker.centre.clear();
+                *from_start = false;
+            }
+            *index = (*index + 1) % stroker.pattern.len();
+            *remaining = stroker.pattern[*index];
+        };
+
+        for seg in &path {
+            let length = seg.arc_len;
+            let mut position = 0.0;
+            while position < length {
+                if remaining <= 0.0 {
+                    let s = position / length;
+                    end_element(
+                        self,
+                        &mut index,
+                        &mut remaining,
+                        &mut from_start,
+                        seg.eval(s),
+                        seg.tangent(s),
+                    );
+                    continue;
+                }
+                let step = remaining.min(length - position);
+                if index.is_multiple_of(2) {
+                    let piece = seg.subsegment(position / length, (position + step) / length);
+                    if piece.chord.x != 0.0 || piece.chord.y != 0.0 {
+                        self.centre.push(piece);
+                    }
+                }
+                position += step;
+                remaining -= step;
+            }
+        }
+
+        // Elements that run out exactly at the end of the subpath end there.
+        let last = path[path.len() - 1];
+        let (end, forward) = (last.eval(1.0), last.tangent(1.0));
+        let mut settled = 0;
+        while remaining <= 0.0 && settled < self.pattern.len() {
+            end_element(
+                self,
+                &mut index,
+                &mut remaining,
+                &mut from_start,
+                end,
+                forward,
+            );
+            settled += 1;
+        }
+
+        if from_start && closed {
+            // The pattern never turned off: the whole ring is one dash.
+            self.expand_subpath(true, spec, tolerance, emit);
+        } else {
+            if closed {
+                // The last dash runs on through the start into the first.
+                self.centre.extend_from_slice(&self.first_dash);
+            }
+            if !self.centre.is_empty() {
+                self.expand_subpath(false, spec, tolerance, emit);
+            }
+        }
+
+        self.centre.clear();
+        self.spare = core::mem::replace(&mut self.centre, path);
     }
 
     /// Expands one subpath's centre line, already collected in `centre`, and
@@ -410,6 +641,26 @@ impl Stroker {
         }
         any
     }
+}
+
+/// Roughly how many outline vertices cutting a subpath into `elements`
+/// pattern elements adds: per dash, its two caps and the four corners that
+/// bound its sides.
+///
+/// A round cap is a half circle placed by the chord density stage 3 uses
+/// everywhere — `√(r/8·tolerance)` chords per radian, at least one — so its
+/// cost is that over `π`. Not finite when the tolerance is not positive, which
+/// the caller reads as over budget.
+fn dash_vertices(elements: f64, radius: f64, budget: f64, spec: &StrokeSpec) -> f64 {
+    let dashes = 0.5 * elements + 1.0;
+    let cap = |style: Cap| match style {
+        Cap::Butt => 1.0,
+        Cap::Square => 3.0,
+        Cap::Round => {
+            core::f64::consts::PI * crate::math::sqrt(radius / (8.0 * budget)).max(1.0) + 2.0
+        }
+    };
+    dashes * (cap(spec.start_cap) + cap(spec.end_cap) + 4.0)
 }
 
 /// Whether the parallel curve over `[from, to]` is part of the stroke's
@@ -667,22 +918,30 @@ fn turn_beyond(seg: &EulerSeg, a: f64, b: f64, th0: f64) -> bool {
 }
 
 /// The stroke of a subpath with no length: what the two caps enclose between
-/// them, around a point with no direction of its own.
+/// them, around a point.
 ///
 /// Round caps make a disc, square caps a square, and butt caps nothing at all
 /// — which is what every other renderer does, because a butt cap has no width
 /// to give.
-fn dot(at: Point, radius: f64, spec: &StrokeSpec, tolerance: f64, emit: &mut impl FnMut(Vertex)) {
+fn dot(
+    at: Point,
+    forward: Vec2,
+    radius: f64,
+    spec: &StrokeSpec,
+    tolerance: f64,
+    emit: &mut impl FnMut(Vertex),
+) {
     if !radius.is_finite() || radius <= 0.0 {
         return;
     }
-    // The path has no tangent, so one is chosen; every cap shape here is
-    // symmetric enough that the choice cannot be seen.
-    let forward = Vec2::new(1.0, 0.0);
+    // A subpath of no length has no tangent and is handed one; every cap
+    // shape is symmetric enough that the choice cannot be seen. A dash of no
+    // length does have one — the path's, where the dash sits — and a square
+    // cap there is a square turned to it.
     match (spec.start_cap, spec.end_cap) {
         (Cap::Butt, Cap::Butt) => {}
         (start, end) => {
-            let left = Point::new(at.x, at.y + radius);
+            let left = Point::new(at.x - radius * forward.y, at.y + radius * forward.x);
             emit(Vertex::Start(left));
             cap(at, forward, radius, end, tolerance, emit);
             cap(
