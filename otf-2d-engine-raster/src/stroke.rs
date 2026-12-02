@@ -14,7 +14,7 @@
 //! flattener chose for the *centre* line and which the outer edge magnifies by
 //! `1 + r·κ`. And overlapping quadrilaterals count their winding twice, so a
 //! path that crosses itself, or bends tighter than its own half-width, fills
-//! the overlap as though it were two strokes. `ci/invariants.sh` greps for the
+//! the overlap as though it were two strokes. `scripts/check-invariants.sh` greps for the
 //! word.
 //!
 //! # What this does instead

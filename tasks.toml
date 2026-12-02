@@ -43,7 +43,7 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 
 # The invariant gates of docs/00-rules.md: greps that must find nothing.
 [tasks.invariants]
-run = "./ci/invariants.sh"
+run = "./scripts/check-invariants.sh"
 
 # Doc 02 §1: geometry, colour, scene and the rasterizer build without `std`,
 # checked on a target that has no `std` at all, so a stray `use std::` fails.
@@ -77,8 +77,13 @@ run = "cargo bench -p otf-2d-engine-bench"
 run = "cargo bench -p otf-2d-engine-bench"
 env = { OTF_BLESS_BENCH = "1" }
 
+# Every published crate ships a README with no relative links, so no
+# crates.io page is blank or broken.
+[tasks.readmes]
+run = "./scripts/check-package-readmes.sh"
+
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
 # `no_std` and `msrv` install a target or toolchain and run as their own CI
 # jobs. `cross`, `package`, `test:exhaustive` and `bench` are local.
 [tasks.ci]
-deps = ["fmt", "clippy", "invariants", "test", "test:doc", "doc"]
+deps = ["fmt", "clippy", "invariants", "readmes", "test", "test:doc", "doc"]

@@ -361,7 +361,7 @@ Shaping moved to `otf-fonts` (D-59).
 
 **Done when**
 - The workspace builds and `tsr ci` passes without the crate
-- `ci/invariants.sh` and the facade no longer name it
+- `scripts/check-invariants.sh` (then `ci/invariants.sh`) and the facade no longer name it
 - Doc 02 §1 matches `Cargo.toml`
 
 ### TF.1 `otf-2d-engine-draw`

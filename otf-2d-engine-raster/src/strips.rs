@@ -11,7 +11,7 @@
 //! Coverage is the exact signed area a shape covers in each pixel, accumulated
 //! from the geometry (Doc 01 §4, §8). Supersampling costs N× the work for
 //! worse quality on near-horizontal edges, which is precisely the case UI text
-//! and hairlines are made of. A grep gate in `ci/invariants.sh` fails the build
+//! and hairlines are made of. A grep gate in `scripts/check-invariants.sh` fails the build
 //! if a supersampling path appears here.
 //!
 //! # How the accumulation works

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# ci/invariants.sh — mechanical gates for the hard invariants in docs/00-rules.md.
+# scripts/check-invariants.sh — mechanical gates for the hard invariants in docs/00-rules.md.
 #
 # Each rule is a pattern that must NOT appear in the given paths. A line may
 # opt out by ending with a marker comment, e.g.

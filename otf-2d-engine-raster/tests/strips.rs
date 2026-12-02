@@ -3,7 +3,7 @@
 //! Two properties from the plan: a full-surface opaque rect produces solid
 //! runs rather than per-pixel alpha, and coverage equals the exact analytic
 //! area for axis-aligned and 45° edges within 1/255. The third — that no
-//! supersampling path exists — is a grep gate in `ci/invariants.sh`.
+//! supersampling path exists — is a grep gate in `scripts/check-invariants.sh`.
 
 use otf_2d_engine_raster::{
     Binner, Segment, StripKind, Striper, Strips, SurfaceSize, TileGeometry,

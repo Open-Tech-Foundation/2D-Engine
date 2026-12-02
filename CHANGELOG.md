@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   machine. Benchmarks are a local gate before each commit that can change
   speed. `ci/check.sh` is replaced by the task file; `ci/invariants.sh` stays,
   run by `tsr invariants`.
+- Helper scripts live in `scripts/`, as in the sibling projects:
+  `ci/invariants.sh` is now `scripts/check-invariants.sh`, and
+  `scripts/check-package-readmes.sh` (`tsr readmes`, in `tsr ci` and the lint
+  job) checks that every published crate ships a README with no relative
+  links, which break on crates.io.
 
 - The root README is rewritten in the sibling projects' layout: what the
   engine is for, a runnable example (a doctest in `otf-2d-engine-cpu`), how it
