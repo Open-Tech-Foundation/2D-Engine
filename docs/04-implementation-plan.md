@@ -90,7 +90,7 @@ Doc 01 §4. Transform/clip collapse, culling, flat draw list output.
 - Draws fully outside the target are absent from output
 - **Output is resolution-independent**: curves are still curves, no flattening tolerance applied *(assert `ResolvedScene` contains cubic/quad segments, not only lines)*. This is what the vector seam depends on — see Doc 01 §6
 
-**M1 gate:** T1.1–T1.5 all green. The IR is now frozen for arena layout. Changing it after this point invalidates M2+.
+**M1 gate:** T1.1–T1.5 all green. The IR is now frozen for arena layout. Changing it after this point invalidates M2+. The one planned exception is D-77: the vector-interface additions (TV.6–TV.8), made before M3 builds further on the format.
 
 ---
 
@@ -269,7 +269,7 @@ Shaping, fallback and bidi are `otf-fonts`' work (its phase F2), not a crate her
 
 ## MV — Vector output interface
 
-**May run any time after M3.** Independent of M5/M6 — it attaches at the stage-2 seam and touches no caching or rasterizer code, except TV.5, which renders through the existing raster path. Schedule against `otf-pdf` and `otf-svg` demand.
+**TV.1, TV.2 and TV.6–TV.8 run now, after M1 and before T3.6 (D-77);** they change the scene format, so the sooner they land the less is built on the old one. **TV.5 waits for M3**, since it renders through the full raster path. Independent of M5/M6 — the milestone attaches at the stage-2 seam and touches no caching or rasterizer code.
 
 2D-Engine writes no vector format (D-61). This milestone gives outside projects a public, stable way to read a scene, and a way to rasterize the parts their format cannot express. SVG output is `otf-svg`'s work; PDF output is `otf-pdf`'s.
 
@@ -314,10 +314,11 @@ PDF output lives in `otf-pdf` (closes Q-10).
 - Reset-and-re-encode with source text allocates nothing (I-9)
 - The builder fuzz target covers source text
 
-### TV.7 Print colours
-`Cmyk`, `ProcessColor`, `PaintColor`, `SceneBuilder::spot`, the `print_colors` buffer, `CmykConversion` — Doc 02 §4, D-64, D-67.
+### TV.7 Print colours and overprint
+`Cmyk`, `ProcessColor`, `PaintColor`, `SceneBuilder::spot`, the `print_colors` buffer, `CmykConversion` — Doc 02 §4, D-64, D-67. `DrawOptions`, `OverprintMode` and the `*_with` draw methods — Doc 02 §5, D-76.
 
 **Done when**
+- Overprint reads back per draw as set, `None` by default, on fills, strokes and glyph runs; a scene with and without overprint rasterizes byte-identically
 - CMYK values, spot names, tints and alternates read back through the interface bit-exact, in solids and gradient stops
 - A spot renders byte-identically to its alternate drawn as a plain colour
 - CMYK golden cases match the naive conversion; a caller table that encodes the naive formula renders byte-identically to no table, and an identity-shaped table is honoured over the default
@@ -335,6 +336,19 @@ PDF output lives in `otf-pdf` (closes Q-10).
 - Dropping the builder with tags open closes them and `finish()` reports it (D-25)
 - A scene with and without tags rasterizes byte-identically *(golden)*
 - Changing only tags or source text changes no tile hash — checked once T5.1 exists (D-66)
+
+---
+
+## MP — Publishing
+
+### TP.1 Publish geom, color and scene at 0.1.0
+After TV.8 (D-78). Package metadata, a README per crate, a `release.toml` for the org `release` tool, version 0.1.0 across the workspace.
+
+**Done when**
+- `cargo publish --dry-run` passes for `otf-2d-engine-geom`, then `-color`, then `-scene`, each packaging only what it needs (no tests, benches or goldens)
+- Every published crate has a README, a description, keywords and categories; `cargo doc` for each is warning-free
+- The crates not being published carry `publish = false`
+- The maintainer runs the release; nothing is published by an agent
 
 ---
 
@@ -391,7 +405,7 @@ PDF shading types 4–7. Deferred in Doc 02 §4.
 
 **Done when** (each task) golden cases match a reference renderer within the parity tolerance: pdfium or poppler for PDF constructs, resvg for SVG ones.
 
-CMYK and spot colours are carried by the scene and converted when rasterizing (TV.7, D-64). Overprint is open (Q-11).
+CMYK and spot colours are carried by the scene and converted when rasterizing (TV.7, D-64). Overprint is carried per draw and ignored when rasterizing (D-76); simulating it is Q-11.
 
 ---
 
@@ -493,6 +507,10 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-73 | A path clip is a coverage mask filled non-zero, applied to each draw under it | The scene's `push_layer` carries no clip rule, and non-zero is the default of SVG, Canvas 2D and PDF's `W`; an even-odd clip (PDF `W*`, SVG `clip-rule`) needs a rule on the API and is not in it yet. Masks are rasterized by stages 3–5 like any fill, so a clip edge antialiases exactly as a filled edge does, and nested clips multiply. Applied per draw, overlapping draws can show a faint seam along an antialiased clip edge (each is clipped separately); clipping a layer as a whole, after its draws composite, is T3.7's |
 | D-74 | `ResolvedClip` keeps `exact` — the rect clips alone — beside `rect`, which also intersects mask bounds | A mask's bounds are a box around its path, and the path's extreme edge lies on that box: cutting geometry there and applying the mask too halves the edge's coverage twice. A masked draw and its mask paths are cut to `exact`, and to the mask bounds only on whole pixels, where a cut changes no coverage, so every edge applies once. Checked: a rectangle drawn as a path clip matches the same rect clip to the byte |
 | D-75 | `CpuRenderer` holds its `CoverageMask` behind a `Box` | The D-70 effect again: inline, the mask's 64 bytes cost `fill/rounded_rects_1080p` 7.5% (39.2 → 42.1 ms, reproduced, same machine), though unclipped draws never touch it; boxed, 39.2 ms. Cold, rarely used state in the renderer goes behind a pointer until the layout sensitivity is understood |
+| D-76 | Overprint is per-draw scene data: `DrawOptions::overprint: Option<OverprintMode>` on fills, strokes and glyph runs, `Standard` (PDF `OPM 0`) or `Nonzero` (`OPM 1`). Carried through resolve and the read interface, ignored by every rasterizer | Overprint is graphics state in PDF, not a colour property, so it sits on the draw — one flag suffices because a draw is either a fill or a stroke, PDF's `op` or `OP`. I-3 rules out builder state, so it arrives as an argument: `fill_with`, `stroke_with` and `draw_glyphs_with` take `DrawOptions`, and the plain methods pass the default. Stored in the draw tag's flag bits; no record changes. Simulating it when rasterizing stays Q-11. Signed off 2026-12-02 |
+| D-77 | TV.1, TV.2 and TV.6–TV.8 run now, after M1 and before T3.6; TV.5 waits for M3 | They change the scene format, which M2 onward builds on, and need nothing past M1 — the earlier they land, the less is built on the old format. `otf-pdf` needs them for searchable text, print and tagged PDF. Signed off 2026-12-02 |
+| D-78 | `otf-2d-engine-geom`, `-color` and `-scene` are published to crates.io at 0.1.0 (TP.1), after TV.8, through the org `release` tool; the rest stay unpublished until 1.0 | `otf-pdf` depends on them to read scenes. 0.x makes no stability promise yet (Doc 02 §8 binds at 1.0), and publishing after TV.6–TV.8 means the first published format already has source text, print colours and tags. The maintainer runs the release; publishing is not an agent step. Signed off 2026-12-02 |
+| D-79 | `rust-version` is 1.98.1, the org-wide MSRV (PDF D36) | One MSRV across the ecosystem so no project breaks another's MSRV build; 1.93 was below what `otf-pdf` builds with anyway. Raised together with the other projects |
 
 ---
 
@@ -512,5 +530,5 @@ Human decisions. **Stop and ask** if a task requires one that is unresolved.
 | ~~Q-08~~ | ~~Is wasm a target, and when~~ | **Closed:** not in v1; M8 as already planned. D-16's caller-supplied pool already covers single-threaded wasm, and SIMD128 is a compile-time feature rather than runtime dispatch, so nothing is retrofitted by deferring |
 | ~~Q-09~~ | ~~SVG renderer's home~~ | **Closed:** its own project, `otf-svg`, for both reading and writing SVG (D-60, D-61) |
 | ~~Q-10~~ | ~~Does TV.4's PDF backend write through otf-pdf?~~ | **Closed:** PDF output lives in `otf-pdf`; TV.4 is removed (D-61) |
-| Q-11 | Overprint: engine feature, or simulated in `otf-pdf-render`? CMYK and spot are settled by D-64 | MD — recommend simulating in `otf-pdf-render` until a print consumer needs it |
+| Q-11 | Simulating overprint when rasterizing: engine feature, or done in `otf-pdf-render`? Carrying it is settled by D-76, CMYK and spot by D-64 | MD — recommend simulating in `otf-pdf-render` until a print consumer needs it |
 | ~~Q-12~~ | ~~How the raster path converts CMYK to RGB~~ | **Closed** (D-67): the naive formula into sRGB by default; an optional caller-supplied 4-D lookup table on `RenderParams` overrides it |

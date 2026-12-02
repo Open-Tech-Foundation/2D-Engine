@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plan:** overprint is carried per draw as `DrawOptions::overprint` and
+  ignored by rasterizers (D-76, TV.7; Q-11 now covers only simulating it).
+  TV.1, TV.2 and TV.6–TV.8 move ahead of T3.6, since they change the scene
+  format (D-77). New TP.1 publishes `-geom`, `-color` and `-scene` at 0.1.0
+  once TV.8 lands, released by the maintainer (D-78).
+
 - **T0.1** — Cargo workspace skeleton with the crate layout from Doc 02 §1:
   `otf-2d-engine-geom`, `-color`, `-scene`, `-raster`, `-cpu`, `-cache`,
   `-text`, and the `otf-2d-engine` facade. Dependency edges enforce the rules
@@ -477,6 +483,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boxed in the renderer (D-75): inline, it slowed unclipped fills by 7.5%.
 
 ### Changed
+
+- MSRV raised from 1.93 to 1.98.1, the org-wide `rust-version` (D-79).
 
 - `Flattener` holds its `Stroker` behind a `Box` (D-70). Fills never touch
   the stroker, but held inline its size reached them: adding 88 bytes to it —

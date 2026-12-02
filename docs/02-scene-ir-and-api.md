@@ -307,7 +307,7 @@ pub struct CmykConversion<'t> { pub grid: u8, pub space: ColorSpace, pub table: 
 ```
 - **DeviceN** (several named colorants at once) is not in this set; add it only when a writer needs it.
 - **Images** stay in the caller's registry, so a writer embeds the caller's original pixels; nothing here converts them.
-- **Overprint** is Q-11.
+- **Overprint** is per-draw (D-76), not a colour property — see `DrawOptions` in §5. It is carried to vector writers and ignored by the raster path; simulating it is Q-11.
 
 ---
 
@@ -339,6 +339,14 @@ impl<'a> SceneBuilder<'a> {
         path:      &Path,
     ) -> Result<(), EncodeError>;
 
+    /// The same with per-draw options (D-76). `fill` passes the default.
+    pub fn fill_with(&mut self, rule: FillRule, transform: Affine, paint: &Paint,
+                     path: &Path, options: &DrawOptions) -> Result<(), EncodeError>;
+
+    pub fn stroke_with(&mut self, style: &StrokeStyle, transform: Affine,
+                       paint: &Paint, path: &Path,
+                       options: &DrawOptions) -> Result<(), EncodeError>;
+
     // ---- Text ----
 
     /// Glyph runs only. 2D-Engine does not accept strings — see §6.
@@ -353,6 +361,9 @@ impl<'a> SceneBuilder<'a> {
         /// What the run was shaped from, for vector writers — §6.
         text:      Option<SourceText<'_>>,
     ) -> Result<(), EncodeError>;
+
+    pub fn draw_glyphs_with(&mut self, /* the same arguments */
+                            draw: &DrawOptions) -> Result<(), EncodeError>;
 
     // ---- Images ----
 
@@ -417,6 +428,24 @@ pub enum EncodeError {
 ```
 
 Validation happens at encode time. A `Scene` that encoded without error is guaranteed rasterizable — no mid-render failure, no partial output, no panic. This matters because consumers encode on a worker thread where a panic is expensive.
+
+### Draw options
+
+```rust
+/// Per-draw attributes beyond geometry and paint. Arguments, not builder
+/// state (I-3). `#[non_exhaustive]`, built with `DrawOptions::default()`.
+pub struct DrawOptions {
+    /// Carried to vector writers, ignored when rasterizing (D-76, Q-11).
+    pub overprint: Option<OverprintMode>,
+}
+
+pub enum OverprintMode {
+    /// PDF `OPM 0`: every colorant of the paint knocks out what is beneath.
+    Standard,
+    /// PDF `OPM 1`: a zero CMYK component leaves what is beneath it.
+    Nonzero,
+}
+```
 
 ### Content tags
 
@@ -650,10 +679,10 @@ impl<'a> ResolvedScene<'a> {
 
 #[non_exhaustive]
 pub enum DrawItem<'a> {
-    Fill   { rule: FillRule, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    /// The stroke as a style, not its expanded outline.
-    Stroke { style: StrokeView<'a>, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    Glyphs { run: GlyphRunView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
+    Fill   { rule: FillRule, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
+    /// The stroke as a style — dashes included — not its expanded outline.
+    Stroke { style: StrokeView<'a>, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
+    Glyphs { run: GlyphRunView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
@@ -664,6 +693,7 @@ pub enum DrawItem<'a> {
 
 - `PathView` yields `PathEl`s with cubics and quads intact.
 - `ClipView` yields the clip paths in effect, outermost first, each with its transform; a rectangular clip is reported as a rect.
+- `StrokeView` gives width, join, caps, and the dash pattern and offset as given.
 - `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
 - Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).
 - Adding a `DrawItem` variant is a minor change (`#[non_exhaustive]`); changing one is major.
@@ -738,7 +768,9 @@ impl Pixmap {
 
 **The encoding format is not public API.** Consumers build scenes through `SceneBuilder` and never touch buffers directly. This preserves freedom to change layout for SIMD or caching without a major version.
 
-**MSRV policy:** track stable minus two releases. MSRV bumps are minor, not major.
+**MSRV policy:** the org-wide `rust-version` (1.98.1, D-79), raised together with the other projects. MSRV bumps are minor, not major.
+
+**Publishing:** `-geom`, `-color` and `-scene` are on crates.io at 0.x (D-78) so `otf-pdf` can depend on them; 0.x carries no stability promise, and the table above binds from 1.0.
 
 ---
 
