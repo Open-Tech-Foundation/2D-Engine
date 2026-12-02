@@ -37,6 +37,6 @@ pub use scene::{PathView, Scene, SceneMemory, color_from_record, color_space_fro
 pub use serialize::SceneDecodeError;
 pub use style::{
     Cap, ColorStop, Dash, Extend, FillRule, Glyph, GlyphOptions, Hinting, Join, Paint, Sampling,
-    StrokeStyle,
+    SourceText, StrokeStyle,
 };
 pub use unit::SceneUnit;

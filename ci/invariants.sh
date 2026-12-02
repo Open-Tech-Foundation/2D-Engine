@@ -109,6 +109,13 @@ check T3.3 'dashing happens in stage 3, never in stages 4-6' \
     otf-2d-engine-raster/src/fine \
     otf-2d-engine-raster/src/pixels.rs
 
+# D-63 / TV.6 — source text is carried for vector writers. The raster path
+# never reads it, so a run renders the same with text or without.
+check TV.6 'the raster path never reads glyph-run source text' \
+    '\b(run_text|text_data|cluster_data|SourceText)\b' \
+    otf-2d-engine-raster/src \
+    otf-2d-engine-cpu/src
+
 # Doc 01 §6 / T1.5 — stage 2 feeds the vector seam, so its output must stay
 # resolution-independent. Flattening and its tolerance belong to stage 3.
 check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \

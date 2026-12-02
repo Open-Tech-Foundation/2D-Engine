@@ -351,6 +351,7 @@ fn text_and_images_are_never_culled_before_their_extents_are_known() {
             &black(),
             &[otf_2d_engine_scene::Glyph::new(1, 0.0, 0.0)],
             otf_2d_engine_scene::GlyphOptions::default(),
+            None,
         )
         .expect("glyphs");
         sb.draw_image(

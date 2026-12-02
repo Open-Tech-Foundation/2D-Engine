@@ -29,7 +29,9 @@ use crate::records::{
     JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathDesc, RunRec,
     ShapeKind, StrokeDesc, TransformRec,
 };
-use crate::style::{ColorStop, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, StrokeStyle};
+use crate::style::{
+    ColorStop, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, SourceText, StrokeStyle,
+};
 use crate::unit::SceneUnit;
 
 /// How far back interning looks for an identical entry.
@@ -82,6 +84,13 @@ pub struct Scene {
     pub(crate) node_hashes: Vec<u64>,
     /// Node identities and extents, parallel to `node_hashes`. Reserved.
     pub(crate) node_descs: Vec<NodeDesc>,
+    /// UTF-8 carried for vector writers and never read by the raster path:
+    /// glyph-run source text (D-63), and from TV.7–TV.8 spot names and tag
+    /// strings. Runs are delimited by the records that point into it.
+    pub(crate) text: Vec<u8>,
+    /// Glyph → source-text cluster byte offsets, one per glyph of a run that
+    /// has them (D-63).
+    pub(crate) clusters: Vec<u32>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
 }
@@ -105,6 +114,8 @@ pub struct SceneMemory {
     pub variation_runs: usize,
     pub layers: usize,
     pub nodes: usize,
+    pub text: usize,
+    pub clusters: usize,
 }
 
 impl SceneMemory {
@@ -126,6 +137,8 @@ impl SceneMemory {
             + self.variation_runs
             + self.layers
             + self.nodes
+            + self.text
+            + self.clusters
     }
 }
 
@@ -183,6 +196,8 @@ impl Scene {
         self.layers.clear();
         self.node_hashes.clear();
         self.node_descs.clear();
+        self.text.clear();
+        self.clusters.clear();
         // `unit` deliberately survives: it is a property of the surface, not
         // of the frame.
     }
@@ -215,6 +230,8 @@ impl Scene {
             variation_runs: bytes(&self.variation_runs),
             layers: bytes(&self.layers),
             nodes: bytes(&self.node_hashes) + bytes(&self.node_descs),
+            text: bytes(&self.text),
+            clusters: bytes(&self.clusters),
         }
     }
 
@@ -366,6 +383,39 @@ impl Scene {
         self.glyphs.get(start..end).unwrap_or(&[])
     }
 
+    /// The source text of a run, if it carries any (D-63).
+    pub fn run_text(&self, desc: &GlyphRunDesc) -> Option<SourceText<'_>> {
+        if desc.text_offset == NO_REF {
+            return None;
+        }
+        let start = desc.text_offset as usize;
+        let bytes = self
+            .text
+            .get(start..start.checked_add(desc.text_len as usize)?)?;
+        // Encoded from a `&str` and re-checked on decode, so this holds; a
+        // failure would mean a hand-built record, which reads as no text.
+        let text = core::str::from_utf8(bytes).ok()?;
+        let start = desc.cluster_offset as usize;
+        let clusters = self
+            .clusters
+            .get(start..start.checked_add(desc.cluster_len as usize)?)?;
+        Some(SourceText { text, clusters })
+    }
+
+    /// The raw text buffer. Not public API (Doc 02 §8).
+    #[doc(hidden)]
+    #[inline]
+    pub fn text_data(&self) -> &[u8] {
+        &self.text
+    }
+
+    /// The raw cluster buffer. Not public API (Doc 02 §8).
+    #[doc(hidden)]
+    #[inline]
+    pub fn cluster_data(&self) -> &[u32] {
+        &self.clusters
+    }
+
     /// The variation coordinates of a run.
     pub fn run_variations(&self, desc: &GlyphRunDesc) -> &[f32] {
         let start = desc.variations_offset as usize;
@@ -405,6 +455,8 @@ impl Scene {
         hasher.write(bytemuck::cast_slice(&self.layers));
         hasher.write(bytemuck::cast_slice(&self.node_hashes));
         hasher.write(bytemuck::cast_slice(&self.node_descs));
+        hasher.write(&self.text);
+        hasher.write(bytemuck::cast_slice(&self.clusters));
         hasher.finish()
     }
 }
@@ -754,6 +806,7 @@ impl Scene {
         size: f32,
         glyphs: &[Glyph],
         options: &GlyphOptions,
+        source: Option<SourceText<'_>>,
     ) -> GlyphRunRef {
         let glyph_offset = self.glyphs.len() as u32;
         self.glyphs.extend(glyphs.iter().map(|g| GlyphRec {
@@ -767,6 +820,21 @@ impl Scene {
             .and_then(|i| self.variation_runs.get(i))
             .copied()
             .unwrap_or_default();
+        let (text_offset, text_len, cluster_offset, cluster_len) = match source {
+            Some(source) => {
+                let text_offset = self.text.len() as u32;
+                self.text.extend_from_slice(source.text.as_bytes());
+                let cluster_offset = self.clusters.len() as u32;
+                self.clusters.extend_from_slice(source.clusters);
+                (
+                    text_offset,
+                    source.text.len() as u32,
+                    cluster_offset,
+                    source.clusters.len() as u32,
+                )
+            }
+            None => (NO_REF, 0, 0, 0),
+        };
         self.glyph_runs.push(GlyphRunDesc {
             font: font.index(),
             size,
@@ -777,6 +845,10 @@ impl Scene {
             synthetic_bold: options.synthetic_bold,
             synthetic_skew: options.synthetic_skew,
             hinting: options.hinting as u32,
+            text_offset,
+            text_len,
+            cluster_offset,
+            cluster_len,
             reserved: 0,
         });
         GlyphRunRef::new((self.glyph_runs.len() - 1) as u32)

@@ -14,7 +14,8 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
 use otf_2d_engine_scene::{
     ColorStop, Dash, EncodeError, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Join,
-    NO_REF, NodeId, Paint, Sampling, Scene, SceneBuilder, StopsRef, StrokeStyle, VariationsRef,
+    NO_REF, NodeId, Paint, Sampling, Scene, SceneBuilder, SourceText, StopsRef, StrokeStyle,
+    VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -39,6 +40,9 @@ enum Op {
         size: f32,
         glyphs: Vec<(u32, f32, f32)>,
         variations: u32,
+        /// Source text and cluster offsets, often deliberately wrong: offsets
+        /// past the end, inside a multi-byte character, the wrong count.
+        text: Option<(String, Vec<u32>)>,
     },
     Image {
         alpha: f32,
@@ -178,6 +182,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             size,
             glyphs,
             variations,
+            text,
         } => {
             let glyphs: Vec<Glyph> = glyphs
                 .iter()
@@ -193,6 +198,8 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
                     variations: VariationsRef::new(*variations),
                     ..GlyphOptions::default()
                 },
+                text.as_ref()
+                    .map(|(text, clusters)| SourceText::with_clusters(text, clusters)),
             )
         }
         Op::Image { alpha, transform } => sb.draw_image(
@@ -305,12 +312,19 @@ fn arb_op() -> impl Strategy<Value = Op> {
         (
             arb_f32(),
             prop::collection::vec((any::<u32>(), arb_f32(), arb_f32()), 0..6),
-            0u32..4
+            0u32..4,
+            // Multi-byte scripts on purpose: Tamil, Devanagari and Arabic are
+            // where a cluster offset can land inside a character.
+            prop::option::of((
+                "[a-zதமிழ்हिंदीعربي]{0,8}",
+                prop::collection::vec(0u32..24, 0..6)
+            ))
         )
-            .prop_map(|(size, glyphs, variations)| Op::Glyphs {
+            .prop_map(|(size, glyphs, variations, text)| Op::Glyphs {
                 size,
                 glyphs,
-                variations
+                variations,
+                text
             }),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
         (arb_f32(), arb_affine(), prop::option::of(arb_path())).prop_map(

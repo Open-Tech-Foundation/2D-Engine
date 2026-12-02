@@ -481,10 +481,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off-surface clips, thread and SIMD independence, and **a second clipped
   frame allocating nothing**. **Three golden cases** (`clip_*`). The mask is
   boxed in the renderer (D-75): inline, it slowed unclipped fills by 7.5%.
+- **TV.6** — Glyph runs carry the text they were shaped from, so a PDF made
+  from a scene has searchable, copyable text (D-63). `draw_glyphs` takes
+  `Option<SourceText>`: the text plus one cluster byte offset per glyph, as
+  `otf-fonts` shaping emits them (offsets may run backwards, for RTL), or
+  none, mapping the run to the text whole. `Scene::run_text` reads it back.
+  `InvalidSourceText` rejects a cluster count that is neither zero nor the
+  glyph count and any offset at or past the end of the text or inside a
+  UTF-8 sequence; decoding rejects the same, and non-UTF-8 text. New arena
+  buffers `text` and `clusters`; `GlyphRunDesc` grows to 56 bytes and the
+  serialised format to version 2 (19 buffers). The raster path never reads
+  it — a **`ci/invariants.sh` gate** keeps it that way. **Tests:** Tamil,
+  Arabic (RTL) and Devanagari round trips through the builder and the byte
+  format, empty text, every rejection, decode corruption, the scene hash,
+  **re-encoding with text allocating nothing**, the **builder fuzz target**
+  drawing random multi-byte text and offsets, and a render with and without
+  text producing the same bytes and statistics (glyphs draw from M4, when
+  the same test starts covering them).
 
 ### Changed
 
 - MSRV raised from 1.93 to 1.98.1, the org-wide `rust-version` (D-79).
+- Benchmark baseline re-recorded on the current machine after the repository
+  moved to a spinning disk (commit f3ced43, with the A/B in its message);
+  the old baseline failed `rounded_rects` for unchanged code.
 
 - `Flattener` holds its `Stroker` behind a `Box` (D-70). Fills never touch
   the stroker, but held inline its size reached them: adding 88 bytes to it —

@@ -239,7 +239,7 @@ pub const JOIN_MITER: u32 = 0;
 pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
-/// One glyph run. 40 bytes.
+/// One glyph run. 56 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
 #[repr(C)]
 pub struct GlyphRunDesc {
@@ -257,6 +257,16 @@ pub struct GlyphRunDesc {
     pub synthetic_skew: f32,
     /// A [`crate::Hinting`] discriminant. Always `0` in v1 (D-05).
     pub hinting: u32,
+    /// Offset into `text` of the source text, or `NO_REF` when the run
+    /// carries none (D-63). Never read by the raster path.
+    pub text_offset: u32,
+    /// Source text length in bytes.
+    pub text_len: u32,
+    /// Offset into `clusters`: one byte offset into the text per glyph, or
+    /// none at all (`cluster_len == 0`) when the run maps to its text whole.
+    pub cluster_offset: u32,
+    pub cluster_len: u32,
+    /// Reserved. Keeps the record a multiple of eight bytes.
     pub reserved: u32,
 }
 
@@ -327,7 +337,7 @@ mod tests {
         assert_eq!(size_of::<ColorStopRec>(), 24);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
-        assert_eq!(size_of::<GlyphRunDesc>(), 40);
+        assert_eq!(size_of::<GlyphRunDesc>(), 56);
         assert_eq!(size_of::<GlyphRec>(), 12);
         assert_eq!(size_of::<LayerDesc>(), 24);
         assert_eq!(size_of::<NodeDesc>(), 24);

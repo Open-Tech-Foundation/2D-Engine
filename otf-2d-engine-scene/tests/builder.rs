@@ -105,6 +105,7 @@ fn a_glyph_run_carries_its_variations() {
             variations,
             ..GlyphOptions::default()
         },
+        None,
     )
     .expect("glyphs");
     sb.finish().expect("balanced");
@@ -356,7 +357,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
             Affine::IDENTITY,
             &black(),
             &[],
-            options
+            options,
+            None
         ),
         Err(EncodeError::InvalidGlyphRun),
         "empty run"
@@ -368,7 +370,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
             Affine::IDENTITY,
             &black(),
             &glyph,
-            options
+            options,
+            None
         ),
         Err(EncodeError::InvalidGlyphRun),
         "zero size"
@@ -380,7 +383,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
             Affine::IDENTITY,
             &black(),
             &glyph,
-            options
+            options,
+            None
         ),
         Err(EncodeError::InvalidGlyphRun),
         "non-finite size"
@@ -392,7 +396,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
             Affine::IDENTITY,
             &black(),
             &[Glyph::new(1, f32::INFINITY, 0.0)],
-            options
+            options,
+            None
         ),
         Err(EncodeError::InvalidGlyphRun),
         "non-finite position"
@@ -407,7 +412,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
             GlyphOptions {
                 synthetic_skew: f32::NAN,
                 ..options
-            }
+            },
+            None
         ),
         Err(EncodeError::InvalidGlyphRun),
         "non-finite skew"

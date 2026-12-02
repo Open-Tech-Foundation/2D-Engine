@@ -227,6 +227,38 @@ impl Glyph {
     }
 }
 
+/// The text a glyph run was shaped from (Doc 02 §6, D-63).
+///
+/// Carried to vector writers so a PDF made from the scene has searchable,
+/// copyable text — the glyph ids alone cannot say which characters they
+/// show, least of all in scripts where one glyph stands for several
+/// characters or several glyphs for one (Tamil, Devanagari, Arabic). The
+/// engine never shapes, measures or reads it, and the raster path ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SourceText<'t> {
+    pub text: &'t str,
+    /// The byte offset into `text` of each glyph's cluster, one per glyph,
+    /// as the shaper emits it — `otf-fonts` does. Offsets need not increase:
+    /// right-to-left runs list theirs backwards. Empty means the whole run
+    /// maps to the whole text, as PDF `ActualText` does.
+    pub clusters: &'t [u32],
+}
+
+impl<'t> SourceText<'t> {
+    /// Text whose run maps to it whole, with no per-glyph clusters.
+    pub const fn whole(text: &'t str) -> Self {
+        Self {
+            text,
+            clusters: &[],
+        }
+    }
+
+    /// Text with one cluster offset per glyph.
+    pub const fn with_clusters(text: &'t str, clusters: &'t [u32]) -> Self {
+        Self { text, clusters }
+    }
+}
+
 /// Outline hinting. v1 supports `None` only (D-05): hinting was removed
 /// because HiDPI is universal and the interpreter is a large legacy surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

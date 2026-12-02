@@ -29,7 +29,7 @@ use otf_2d_engine_geom::{Affine, Path};
 use crate::handles::{FontRef, ImageRef, NO_REF, NodeHash, NodeId, StopsRef, VariationsRef};
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, Dash, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, StrokeStyle,
+    ColorStop, Dash, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -89,6 +89,10 @@ pub enum EncodeError {
     /// A glyph run was empty, too long, or carried a non-finite size or
     /// position.
     InvalidGlyphRun,
+    /// A glyph run's source text has a cluster count that is neither zero nor
+    /// the glyph count, or an offset past the text or inside a UTF-8
+    /// sequence (D-63).
+    InvalidSourceText,
 }
 
 impl fmt::Display for EncodeError {
@@ -99,6 +103,9 @@ impl fmt::Display for EncodeError {
             Self::LayerDepthExceeded { max } => write!(f, "layer nesting exceeds {max}"),
             Self::PathTooLarge { limit } => write!(f, "path exceeds the limit of {limit} elements"),
             Self::InvalidGlyphRun => write!(f, "glyph run is empty or malformed"),
+            Self::InvalidSourceText => {
+                write!(f, "source text clusters do not match the run or the text")
+            }
         }
     }
 }
@@ -268,7 +275,9 @@ impl<'a> SceneBuilder<'a> {
     /// Draws a shaped glyph run.
     ///
     /// 2D-Engine takes glyph indices and positions, never strings: shaping is
-    /// the consumer's job (Doc 02 §6).
+    /// the consumer's job (Doc 02 §6). `text` is what the run was shaped
+    /// from, carried for vector writers and never drawn (D-63).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_glyphs(
         &mut self,
         font: FontRef,
@@ -277,6 +286,7 @@ impl<'a> SceneBuilder<'a> {
         paint: &Paint,
         glyphs: &[Glyph],
         options: GlyphOptions,
+        text: Option<SourceText<'_>>,
     ) -> Result<(), EncodeError> {
         check_transform(transform)?;
         check_paint(paint)?;
@@ -284,10 +294,19 @@ impl<'a> SceneBuilder<'a> {
         if self.scene.glyphs().len().saturating_add(glyphs.len()) > u32::MAX as usize {
             return Err(EncodeError::InvalidGlyphRun);
         }
+        if let Some(source) = text {
+            if !source_text_is_valid(source.text, source.clusters, glyphs.len()) {
+                return Err(EncodeError::InvalidSourceText);
+            }
+            check_room(self.scene.text_data().len(), source.text.len())?;
+            check_room(self.scene.cluster_data().len(), source.clusters.len())?;
+        }
 
         let transform = self.scene.encode_transform(transform);
         let paint = self.scene.encode_paint(paint);
-        let run = self.scene.encode_glyph_run(font, size, glyphs, &options);
+        let run = self
+            .scene
+            .encode_glyph_run(font, size, glyphs, &options, text);
         self.scene.encode_glyphs(run, transform, paint);
         Ok(())
     }
@@ -501,6 +520,19 @@ fn check_glyph_run(size: f32, glyphs: &[Glyph], options: &GlyphOptions) -> Resul
         return Err(EncodeError::InvalidGlyphRun);
     }
     Ok(())
+}
+
+/// True when `clusters` can describe a run of `glyphs` glyphs over `text`:
+/// none at all, or one per glyph, each the start of a character in the text.
+pub(crate) fn source_text_is_valid(text: &str, clusters: &[u32], glyphs: usize) -> bool {
+    if !clusters.is_empty() && clusters.len() != glyphs {
+        return false;
+    }
+    clusters.iter().all(|&offset| {
+        let offset = offset as usize;
+        // Strictly inside: an offset at the end names no character.
+        offset < text.len() && text.is_char_boundary(offset)
+    })
 }
 
 /// An open node. Derefs to the builder that created it, and closes the node

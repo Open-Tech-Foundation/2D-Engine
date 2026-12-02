@@ -58,6 +58,10 @@ fn sample_scene() -> Scene {
             variations,
             ..GlyphOptions::default()
         },
+        Some(otf_2d_engine_scene::SourceText::with_clusters(
+            "ab",
+            &[0, 1],
+        )),
     );
     scene.encode_glyphs(run, transform, solid);
     scene.encode_pop_layer(layer);

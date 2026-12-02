@@ -37,14 +37,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 17;
+const BUFFER_COUNT: usize = 19;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -222,6 +222,8 @@ impl Scene {
             self.layers.len() as u64,
             self.node_hashes.len() as u64,
             self.node_descs.len() as u64,
+            self.text.len() as u64,
+            self.clusters.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -245,6 +247,8 @@ impl Scene {
         push_buffer(out, start, &self.layers);
         push_buffer(out, start, &self.node_hashes);
         push_buffer(out, start, &self.node_descs);
+        push_buffer(out, start, &self.text);
+        push_buffer(out, start, &self.clusters);
     }
 }
 
@@ -378,6 +382,8 @@ impl Scene {
             layers: reader.buffer(counts[14])?,
             node_hashes: reader.buffer(counts[15])?,
             node_descs: reader.buffer(counts[16])?,
+            text: reader.buffer(counts[17])?,
+            clusters: reader.buffer(counts[18])?,
             unit,
         };
         scene.validate()?;
@@ -446,6 +452,23 @@ impl Scene {
                 )
             {
                 return dangling("glyph_runs", i);
+            }
+            if run.text_offset != NO_REF {
+                if !spans(run.text_offset, run.text_len, self.text.len())
+                    || !spans(run.cluster_offset, run.cluster_len, self.clusters.len())
+                {
+                    return dangling("glyph_runs", i);
+                }
+                let start = run.text_offset as usize;
+                let bytes = &self.text[start..start + run.text_len as usize];
+                let Ok(text) = core::str::from_utf8(bytes) else {
+                    return unknown("glyph_runs", i);
+                };
+                let start = run.cluster_offset as usize;
+                let clusters = &self.clusters[start..start + run.cluster_len as usize];
+                if !crate::builder::source_text_is_valid(text, clusters, run.glyph_len as usize) {
+                    return dangling("glyph_runs", i);
+                }
             }
         }
 

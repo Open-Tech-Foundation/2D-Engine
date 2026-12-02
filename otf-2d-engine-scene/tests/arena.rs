@@ -23,7 +23,7 @@ static_assertions::assert_impl_all!(Scene: Send, Sync);
 /// Header length, mirrored from `serialize.rs`. Duplicated on purpose: the
 /// tests patch fixed offsets, so a header change should break them loudly
 /// rather than silently relocate what they are patching.
-const HEADER_LEN: usize = 24 + 17 * 8;
+const HEADER_LEN: usize = 24 + 19 * 8;
 
 // ---------------------------------------------------------------- fixtures
 
@@ -121,6 +121,7 @@ impl Fixture {
             18.0,
             &self.glyphs,
             &options,
+            None,
         );
         scene.encode_glyphs(run, root, solid);
         scene.encode_pop_layer(layer);
@@ -275,7 +276,7 @@ fn the_arena_layout_is_frozen() {
     };
 
     let memory = scene.memory_usage();
-    assert_eq!(HEADER_LEN, 160, "17 buffers, 24-byte prologue");
+    assert_eq!(HEADER_LEN, 176, "19 buffers, 24-byte prologue");
     assert_eq!(count(0), scene.tags().len(), "0: tags");
     assert_eq!(count(1), scene.path_data().len(), "1: path_data");
     assert_eq!(count(2), scene.path_verbs().len(), "2: path_verbs");
