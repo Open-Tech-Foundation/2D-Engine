@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# ci/invariants.sh — mechanical gates for the hard invariants in AGENTS.md.
+# ci/invariants.sh — mechanical gates for the hard invariants in docs/00-rules.md.
 #
 # Each rule is a pattern that must NOT appear in the given paths. A line may
 # opt out by ending with a marker comment, e.g.
@@ -86,7 +86,7 @@ check T2.2 'no supersampling path; antialiasing is analytic' \
     '\b(supersampl|super_sampl|msaa|ssaa|SampleGrid)' \
     "${RASTER[@]}"
 
-# AGENTS.md I-5 / T2.4 — the scalar and SIMD paths must be bit-identical.
+# docs/00-rules.md I-5 / T2.4 — the scalar and SIMD paths must be bit-identical.
 # Fused multiply-add and reciprocal estimates are the two things that silently
 # make one path disagree with the other: FMA keeps an intermediate at higher
 # precision than the scalar mul-then-add, and rcp/rsqrt are approximations

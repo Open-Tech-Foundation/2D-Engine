@@ -94,7 +94,7 @@ step_cross() {
     done
 }
 
-# AGENTS.md: benchmarks run on every commit, compared against the tracked
+# docs/00-rules.md: benchmarks run on every commit, compared against the tracked
 # baseline. A regression beyond threshold fails the build.
 step_bench() {
     if [ "${OTF_SKIP_BENCH:-0}" = 1 ]; then skip "bench (OTF_SKIP_BENCH=1)"; return 0; fi
@@ -111,7 +111,7 @@ step_msrv() {
     cargo "+$v" check --workspace --all-targets
 }
 
-# Invariant gates from AGENTS.md. Each is a grep that must find nothing.
+# Invariant gates from docs/00-rules.md. Each is a grep that must find nothing.
 #
 # Format: <invariant>|<message>|<pattern>|<path glob...>
 step_invariants() {

@@ -6,7 +6,7 @@ nanoseconds plus the per-stage timings taken from `RenderStats::stage_timings`
 (Doc 01 §3 order: encode, resolve, flatten, bin, strips, fine, compose).
 
 A run slower than the baseline by more than `OTF_BENCH_THRESHOLD` (default
-1.05, i.e. 5%) exits non-zero. Per `AGENTS.md`, raising the threshold to make a
+1.05, i.e. 5%) exits non-zero. Per `docs/00-rules.md`, raising the threshold to make a
 run pass is not an option. Re-record the baseline only when the change is
 intended:
 

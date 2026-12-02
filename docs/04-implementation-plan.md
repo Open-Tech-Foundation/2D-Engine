@@ -2,7 +2,7 @@
 
 **For:** autonomous coding agent
 **Depends on:** Docs 01–03
-**Read `AGENTS.md` before starting any task.**
+**Read `docs/00-rules.md` before starting any task.**
 
 No time estimates. No staffing. Work is ordered task units with machine-verifiable completion criteria. A task is done when its checks pass, not when it looks finished.
 

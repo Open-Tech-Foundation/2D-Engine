@@ -440,6 +440,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Q-12); tags also carry alternate text and language (D-68). Q-11 narrows to
   overprint. Doc 01 §1.2 lists the sibling projects: `otf-fonts`,
   `otf-pixels`, `otf-pdf`, `otf-svg`, `otf-compress`.
+- `AGENTS.md` is now the Open Tech Foundation template, with a short project
+  section. The engine's own rules — invariants I-1…I-10, removed by design,
+  working rules, when to stop and ask — move unchanged to `docs/00-rules.md`,
+  and code comments, CI scripts and harness messages point there.
 - Docs: 2D-Engine is the ecosystem's generic drawing home. Higher-level drawing
   APIs are optional front-end crates in this repository: `otf-2d-engine-draw`
   (drawing steps as data → scene, TF.1) and later `otf-2d-engine-canvas` (the

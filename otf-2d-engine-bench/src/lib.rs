@@ -3,7 +3,7 @@
 //! Criterion measures; this crate remembers. Every benchmark registers its
 //! Criterion identifier here so the run can locate Criterion's own estimate
 //! files afterwards and fold them into the tracked JSON baseline that
-//! `AGENTS.md` makes a per-commit gate.
+//! `docs/00-rules.md` makes a per-commit gate.
 #![forbid(unsafe_code)]
 
 pub mod fill;

@@ -3,7 +3,7 @@
 //! `cargo bench` runs every registered benchmark, writes
 //! `target/bench-results.json`, and compares it against the tracked
 //! `benchmarks/baseline.json`. A regression beyond the threshold exits
-//! non-zero. `AGENTS.md` forbids raising the threshold to make that pass; the
+//! non-zero. `docs/00-rules.md` forbids raising the threshold to make that pass; the
 //! way to clear a regression is to make it not be one, or to re-record the
 //! baseline deliberately with `OTF_BLESS_BENCH=1` and say why in the commit.
 //!
@@ -60,7 +60,7 @@ fn report(registry: &Registry) -> Result<ExitCode, String> {
             "\n\
              ============================================================\n\
              RE-RECORDED {} with {} benchmark(s).\n\
-             AGENTS.md: a baseline is re-recorded deliberately, with the\n\
+             docs/00-rules.md: a baseline is re-recorded deliberately, with the\n\
              reason in the commit message. It is not a way to clear a\n\
              regression.\n\
              ============================================================",

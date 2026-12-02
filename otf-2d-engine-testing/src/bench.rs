@@ -2,7 +2,7 @@
 //!
 //! Criterion provides the statistics; this module provides the *memory*. A run
 //! writes a machine-readable result file, and that file is compared against a
-//! baseline tracked in git. `AGENTS.md` makes a regression beyond threshold a
+//! baseline tracked in git. `docs/00-rules.md` makes a regression beyond threshold a
 //! build failure, and explicitly forbids raising the threshold to pass — so
 //! the threshold lives here, in code, not in a runner's flags.
 //!

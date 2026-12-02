@@ -28,7 +28,7 @@
 //! # Updating a reference
 //!
 //! `OTF_BLESS=1 cargo test -p otf-2d-engine-testing` rewrites references.
-//! Per `AGENTS.md`, doing so requires an explicit note in the commit message
+//! Per `docs/00-rules.md`, doing so requires an explicit note in the commit message
 //! explaining why the new output is correct. The harness prints a banner
 //! saying so, loudly, every time it blesses anything.
 
@@ -263,7 +263,7 @@ impl GoldenSuite {
                 "\n\
                  ============================================================\n\
                  {} golden reference(s) were REWRITTEN.\n\
-                 AGENTS.md: updating a reference image requires an explicit\n\
+                 docs/00-rules.md: updating a reference image requires an explicit\n\
                  note in the commit message explaining why the new output is\n\
                  correct. Never bless to make a test pass.\n\
                  ============================================================",
