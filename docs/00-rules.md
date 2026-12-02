@@ -75,7 +75,7 @@ Do not add these back. Each was removed deliberately (Doc 01 §8). If a task see
 
 **One task per change.** Except T2.3 + T2.4 (scalar + SIMD), which must land together.
 
-**Benchmarks run on every commit.** A regression beyond threshold against the tracked JSON baseline fails the build. Do not raise the threshold to pass.
+**Benchmarks run locally, before every commit that can change rendering speed** (D-82). `tsr bench` compares against `benchmarks/baseline.json`; a benchmark more than 5% slower blocks the commit. Measure on a quiet machine, from the NVMe copy of the repository, and A/B against the previous commit when the result is close — other jobs on the machine move these numbers by more than the threshold. CI never runs them: a shared runner measures the runner, not the code. Re-record the baseline (`tsr bench:bless`) only with a reason in the commit message, and update the numbers quoted in the README with it. Do not raise the threshold to pass.
 
 **Reserved fields stay.** `NodeId` and `NodeHash` exist in the IR from T1.3 but are unused until M6. Do not remove them as dead code — they cannot be added later without invalidating the arena layout.
 

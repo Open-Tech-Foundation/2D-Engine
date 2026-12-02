@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CI runs `tsr` tasks, like the sibling projects, and no benchmarks**
+  (D-82). `tasks.toml` holds every command — `fmt`, `clippy`, `invariants`,
+  `test`, `test:doc`, `doc`, `package`, `no_std`, `msrv`, `cross`,
+  `test:exhaustive`, `bench`, `bench:bless` — and `tsr ci` is what a pull
+  request must pass. The workflow has one job per concern (tests natively on
+  x86-64 and aarch64, lint, docs, `no_std`, MSRV, package, nightly exhaustive),
+  each installing what its task needs and calling it. The benchmark job is
+  gone: it compared a shared runner against a baseline recorded on another
+  machine. Benchmarks are a local gate before each commit that can change
+  speed. `ci/check.sh` is replaced by the task file; `ci/invariants.sh` stays,
+  run by `tsr invariants`.
+
 - The root README is rewritten in the sibling projects' layout: what the
   engine is for, a runnable example (a doctest in `otf-2d-engine-cpu`), how it
   compares with tiny-skia and vello_cpu, honest speed numbers, what it draws

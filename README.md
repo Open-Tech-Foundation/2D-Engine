@@ -180,14 +180,17 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 ## Develop
 
 ```sh
-./ci/check.sh                 # fmt, clippy, build, tests, docs, no_std, cross, MSRV, package, bench, invariants
-./ci/check.sh test clippy     # a subset
-OTF_SKIP_BENCH=1 ./ci/check.sh
-OTF_BLESS_BENCH=1 cargo bench -p otf-2d-engine-bench   # re-record the baseline, with a reason in the commit
+tsr ci            # what a pull request must pass: fmt, clippy, invariants, tests, doctests, docs, package
+tsr no_std        # geometry, colour, scene and raster on a target with no std
+tsr msrv          # Rust 1.98.1
+tsr bench         # benchmarks, local only: fails any more than 5% slower than the baseline
+tsr bench:bless   # re-record the baseline, with a reason in the commit
 ```
 
-Golden images live under `otf-2d-engine-cpu/tests/`; the bench gate fails any
-benchmark more than 5% slower than `benchmarks/baseline.json`.
+Tasks are defined in `tasks.toml` and run with [tsr](https://tsr.opentechf.org).
+Golden images live under `otf-2d-engine-cpu/tests/golden/`. Benchmarks never
+run in CI, where shared runners make the numbers noise; run them on a quiet
+machine and update the numbers here when the baseline moves.
 
 ## License
 

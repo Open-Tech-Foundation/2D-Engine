@@ -32,7 +32,7 @@ cargo tree -p otf-2d-engine-raster | grep -qv otf-2d-engine-cache
 ### T0.2 CI gates
 Build matrix (x86-64, aarch64), clippy with `-D warnings`, `cargo fmt --check`, MSRV check, `no_std` check for `otf-2d-engine-geom`/`otf-2d-engine-color`/`otf-2d-engine-scene`.
 
-**Done when** `./ci/check.sh` exits 0.
+**Done when** `tsr ci`, `tsr no_std` and `tsr msrv` exit 0 (`ci/check.sh` until D-82).
 
 ### T0.3 Golden-image harness
 Test runner that renders a scene twice — `bypass_caches: true` and `false` — and asserts byte equality, then compares against a stored reference PNG.
@@ -360,7 +360,7 @@ After TV.8 (D-78). Package metadata, a README per crate, a `release.toml` for th
 Shaping moved to `otf-fonts` (D-59).
 
 **Done when**
-- The workspace builds and `ci/check.sh` passes without the crate
+- The workspace builds and `tsr ci` passes without the crate
 - `ci/invariants.sh` and the facade no longer name it
 - Doc 02 §1 matches `Cargo.toml`
 
@@ -513,6 +513,7 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-79 | `rust-version` is 1.98.1, the org-wide MSRV (PDF D36) | One MSRV across the ecosystem so no project breaks another's MSRV build; 1.93 was below what `otf-pdf` builds with anyway. Raised together with the other projects |
 | D-80 | Content tags are `BeginTag`/`EndTag` entries in the draw stream with their strings in `content_tags`; stage 2 lists them in `ResolvedScene::tags()` apart from the draws; the builder bounds nesting at `MAX_TAG_DEPTH` = 256 | In the stream, tags keep their exact place among draws and layers, which is what a writer's structure tree needs. Apart from the resolved draws, the rasterizer's loop never sees one, so tags cost no raster work (D-66) and a CI gate can enforce that it never reads them. A fixed bound keeps the builder allocation-free (I-9), as `MAX_LAYER_DEPTH` does for layers. `CpuRenderer` boxes its `Resolver`, since the added tag lists, held inline, cost small fills 3% (as D-75) |
 | D-81 | `RasterBackend` attaches after stage 2, not stage 4: `rasterize(resolved, target, params)`, plus `capabilities()` and `memory_usage()`. A generic `Renderer<B>` in `otf-2d-engine-raster` owns stage 2 and runs it before the backend; `RenderParams`, `RenderStats`, `RenderError` and `Pipeline` move there as the types every backend shares, and `CpuRenderer` is `Renderer<CpuBackend>` | The CPU backend runs stages 3–6 per draw, so no frame-wide `TileBins` exists to hand over; inventing one now would restructure the pipeline under TV.1's "goldens unchanged" check. Frame-level binning is due anyway — threaded dispatch per draw costs more than it saves on many-draw scenes, and M5's tile cache needs whole-frame bins — and the seam moves to stage 4 with it. The alias keeps every caller compiling |
+| D-82 | Benchmarks run locally only; CI runs the checks that are the same on any machine, as `tsr` tasks from `tasks.toml` like the sibling projects | The baseline is recorded on a known machine, and a shared CI runner differs in CPU and neighbours, so a timing gate there failed or passed by the runner, not by the code. Locally the gate still blocks a regression, measured on a quiet machine with an A/B when close. One task file means what CI runs and what a contributor runs cannot drift; it replaces `ci/check.sh` |
 
 ---
 

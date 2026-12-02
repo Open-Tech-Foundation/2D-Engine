@@ -1,68 +1,112 @@
 name: CI
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   schedule:
-    # Nightly, for the exhaustive and soak tests marked #[ignore].
+    # Nightly, for the exhaustive and soak suites marked #[ignore] (Doc 03 §8).
     - cron: '0 3 * * *'
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
+# Every command lives in tasks.toml and runs as `tsr <task>`, so what CI does
+# and what a contributor does cannot drift. The jobs here only set up what a
+# task needs: toolchains, targets and caches. `RUSTFLAGS: -D warnings` is set
+# by tasks.toml for every task.
+#
+# Benchmarks never run here: shared runners make timings noise, and the
+# baseline is recorded on a known machine. `tsr bench` is local only
+# (docs/00-rules.md).
 jobs:
-  check:
-    name: check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  test:
+    name: test (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
-        # Doc 01 §5: x86-64 and aarch64 are both first-class raster targets.
+        # Doc 01 §5 / D-12: x86-64 and aarch64 are both first-class raster
+        # targets, so the golden corpus runs natively on each.
         os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Read MSRV
-        id: msrv
-        run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | sed 's/[^0-9.]//g')" >> "$GITHUB_OUTPUT"
-      - name: Install toolchains
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup toolchain install '${{ steps.msrv.outputs.version }}' --profile minimal
-          rustup target add thumbv7em-none-eabi
-      - name: Install cross target
-        if: matrix.os == 'ubuntu-latest'
-        run: rustup target add aarch64-unknown-linux-gnu
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: ci/check.sh
-        env:
-          # The aarch64 runner is already native; cross-checking it is redundant.
-          OTF_SKIP_CROSS: ${{ matrix.os == 'ubuntu-latest' && '0' || '1' }}
-          # Shared CI runners are too noisy for a timing gate; benchmarks run
-          # on the dedicated job below.
-          OTF_SKIP_BENCH: '1'
-        run: ./ci/check.sh
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr test
+      - run: tsr test:doc
 
-  bench:
-    name: benchmarks
+  lint:
+    name: fmt, clippy and invariants
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Compare against the tracked baseline
-        run: ./ci/check.sh bench
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr fmt
+      - run: tsr clippy
+      - run: tsr invariants
+
+  docs:
+    name: docs
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr doc
+
+  no_std:
+    name: no_std
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      # The task adds the target itself, so it runs the same way locally.
+      - run: tsr no_std
+
+  msrv:
+    name: msrv (1.98.1)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      # The task installs 1.98.1 itself, so it runs the same way locally.
+      - run: tsr msrv
+
+  package:
+    name: package (crates.io dry run)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr package
 
   exhaustive:
     name: exhaustive tests
-    # Doc 03 §8 schedules the exhaustive and soak suites nightly rather than
-    # per-commit; they are marked #[ignore] so they never run by accident.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --release -- --ignored
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr test:exhaustive
