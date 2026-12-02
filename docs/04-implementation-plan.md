@@ -422,7 +422,7 @@ CMYK and spot colours are carried by the scene and converted when rasterizing (T
 
 ## M8 — Hardening
 
-Ongoing, no gate. HDR, wide gamut completeness, wasm SIMD, `no_std` targets, image decode, conformance expansion, fuzzing at scale, API stabilisation to 1.0.
+Ongoing, no gate. HDR, wide gamut completeness, wasm SIMD, image decode, conformance expansion, fuzzing at scale, API stabilisation to 1.0.
 
 ---
 

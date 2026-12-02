@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `std`: each consumer in the organisation runs on an operating system, and
   `wasm32` has `std` too. The `std` and `libm` features are gone, geometry and
   colour call `f64`'s maths directly, the rasterizer's `math` module is a thin
-  set of free functions over it, and the `no_std` CI job and task are removed.
+  set of free functions over it, and the `no_std` CI job and task are removed,
+  and the plan no longer lists `no_std` targets as future work.
   Pixels, statistics and the 407 tests are unchanged.
 - **`rustc-hash`** (D-83). `Scene::content_hash` uses our own FxHash
   (`hash.rs`, rustc's original word mix), with tests for determinism, order,
