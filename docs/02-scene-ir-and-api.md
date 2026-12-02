@@ -631,21 +631,33 @@ pub struct RenderStats {
 Two tiers, attaching at the two seams in Doc 01 §6.
 
 ```rust
-/// Attaches after stage 4. Consumes binned geometry, emits pixels.
+/// Attaches after stage 2 for now (D-81): the CPU backend bins per draw,
+/// so there is no frame-wide `TileBins` to hand over. It moves to stage 4
+/// when frame-level binning lands. Lives in `otf-2d-engine-raster`, with
+/// `Renderer`, `RenderParams`, `RenderStats`, `RenderError` and `Pipeline`.
 pub trait RasterBackend {
-    type Target;
+    type Target<'t>;
     type Error;
 
     fn rasterize(
         &mut self,
-        resolved: &ResolvedScene,
-        bins:     &TileBins,
-        target:   &mut Self::Target,
-        params:   &RenderParams,
+        resolved: &ResolvedScene<'_>,
+        target:   &mut Self::Target<'_>,
+        params:   &RenderParams<'_>,
     ) -> Result<RenderStats, Self::Error>;
 
+    /// What this build draws: pipelines, path clips, strokes, gradients,
+    /// layers, glyphs, images, threads, SIMD. `#[non_exhaustive]`.
     fn capabilities(&self) -> Capabilities;
+
+    /// Bytes held across frames; `Renderer` adds stage 2's.
+    fn memory_usage(&self) -> usize;
 }
+
+// `Renderer<B>` owns stage 2 (a boxed `Resolver`, D-80) and `B`;
+// `render` resolves over `params`' surface, damage and transform, then
+// calls `rasterize`. In `otf-2d-engine-cpu`:
+pub type CpuRenderer = Renderer<CpuBackend>;
 
 /// Attaches after stage 2. Implemented by outside projects (`otf-pdf`,
 /// `otf-svg`), never here (D-61). Curves stay curves.

@@ -10,6 +10,9 @@ extern crate alloc;
 mod pixmap;
 mod render;
 
+pub use otf_2d_engine_raster::{
+    Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
+};
 pub use otf_2d_engine_raster::{FineTables, PixelFormat, Simd, TargetError, TargetMut, ThreadPool};
 pub use pixmap::Pixmap;
-pub use render::{CpuRenderer, Pipeline, RenderError, RenderParams, RenderStats};
+pub use render::{CpuBackend, CpuRenderer};

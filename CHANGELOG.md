@@ -600,6 +600,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SceneBuilder`, resolve, compare — over **the whole golden corpus** and
   **256 random scenes**. The corpus run found the `rounded_rect` ulp (see
   Fixed).
+- **TV.1** — The raster half of the trait split (D-81). `RasterBackend`
+  (`rasterize`, `capabilities`, `memory_usage`) and a generic `Renderer<B>`
+  that runs stage 2 and hands the backend each resolved frame, both in
+  `otf-2d-engine-raster`, with `Capabilities`. The CPU workspaces become
+  `CpuBackend`; `CpuRenderer` is now `Renderer<CpuBackend>`, so callers are
+  unchanged. The seam is after stage 2 rather than Doc 02's stage 4: the CPU
+  backend bins per draw, and moving to frame-wide bins belongs with the
+  threading and tile-cache work that needs them. **Tests:** a caller generic
+  over the trait; `Renderer` matching `Resolver` plus `CpuBackend` driven by
+  hand, pixels and statistics; a recording backend showing stage 2 resolves
+  over the params' surface, damage and transform, and that its own error
+  type reaches the caller; capabilities; memory accounting. The golden
+  corpus passes unchanged.
   **Cost:** the renderer's hot code is unchanged, and `PathView` keeps its
   record and decodes the shape only when asked, as before. Alternating runs
   against TV.8 on one machine still show about 2% on fill and stroke
@@ -608,6 +621,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `RenderParams`, `RenderStats`, `RenderError` and `Pipeline` moved from
+  `otf-2d-engine-cpu` to `otf-2d-engine-raster`, which every raster backend
+  shares (D-81); `otf-2d-engine-cpu` re-exports them.
 - MSRV raised from 1.93 to 1.98.1, the org-wide `rust-version` (D-79).
 - Benchmark baseline re-recorded on the current machine after the repository
   moved to a spinning disk (commit f3ced43, with the A/B in its message);

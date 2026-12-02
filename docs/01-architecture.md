@@ -273,7 +273,7 @@ Vector outputs attach **before** stage 3. Flattening converts Béziers to line s
 Two trait tiers, sketched in Doc 02 §7:
 
 - `VectorBackend` — implemented by outside projects; consumes `ResolvedScene` through the read interface
-- `RasterBackend` — consumes `ResolvedScene + TileBins`, emits pixels
+- `RasterBackend` — consumes `ResolvedScene` (plus `TileBins` once binning is frame-wide; until then it attaches after stage 2, D-81), emits pixels
 
 Neither trait abstracts over device or file creation — a GPU backend needs a `wgpu::Device`, a PDF writer needs a document. Construction is backend-specific; rendering is generic.
 

@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+mod backend;
 mod binning;
 mod euler;
 mod fine;
@@ -23,6 +24,9 @@ mod strips;
 mod stroke;
 mod threads;
 
+pub use backend::{
+    Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
+};
 pub use binning::{BinStats, Binner, SurfaceSize, TileBins, TileEntry, TileGeometry};
 pub use fine::{
     FineStats, FineTables, GradientGeometry, GradientPaint, GradientStop, LINEAR_LEVELS,

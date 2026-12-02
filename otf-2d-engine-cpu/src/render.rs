@@ -1,164 +1,32 @@
-//! The CPU backend: stages 2 through 6, assembled (Doc 01 §6).
+//! The CPU backend: stages 3 through 6 behind [`RasterBackend`], with
+//! stage 2 run by [`Renderer`] (Doc 01 §6, D-81).
 
 use alloc::vec::Vec;
-use core::fmt;
 
-use otf_2d_engine_color::{CmykConversion, CmykTableError, Color, ColorSpace};
-use otf_2d_engine_geom::{Affine, Point, Rect};
+use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
+use otf_2d_engine_geom::{Point, Rect};
 use otf_2d_engine_raster::{
-    Binner, CoverageMask, DEFAULT_TOLERANCE, DashSpec, FineStats, FineTables, Flattener,
-    GradientGeometry, GradientPaint, GradientStop, Segment, Simd, SolidPaint, Striper, StrokeSpec,
-    SurfaceSize, TargetMut, ThreadPool, TileGeometry, clip_segments, render_gradient,
-    render_solid_masked, render_solid_paint,
+    Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
+    GradientGeometry, GradientPaint, GradientStop, Pipeline, RasterBackend, RenderError,
+    RenderParams, RenderStats, Renderer, Segment, Simd, SolidPaint, Striper, StrokeSpec,
+    SurfaceSize, TargetMut, clip_segments, render_gradient, render_solid_masked,
+    render_solid_paint,
 };
 use otf_2d_engine_scene::{
     Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL, PaintDesc,
-    PaintKind, ResolveParams, ResolvedKind, Resolver, Scene, StrokeDesc, color_from_record,
+    PaintKind, ResolvedKind, ResolvedScene, StrokeDesc, color_from_record,
 };
 
-/// Which precision the fine stage works in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Pipeline {
-    /// Pick per render. Today that always means [`Pipeline::U8`]; the choice
-    /// becomes real when the `f32` pipeline lands in T3.8.
-    #[default]
-    Auto,
-    /// 8-bit sRGB storage, linear-light blending.
-    U8,
-    /// 32-bit float, for wide gamut and heavy compositing. T3.8.
-    F32,
-}
+/// The CPU renderer: stage 2 and the CPU backend.
+pub type CpuRenderer = Renderer<CpuBackend>;
 
-/// How a scene is rendered onto a target.
-#[derive(Clone, Copy)]
-pub struct RenderParams<'a> {
-    pub width: u32,
-    pub height: u32,
-    /// What the surface is cleared to before drawing.
-    pub base_color: Color,
-    /// `None` renders the whole surface. `Some` is an incremental redraw.
-    pub damage: Option<Rect>,
-    /// Caller-supplied. `None` is single-threaded — the engine spawns nothing.
-    pub threads: Option<&'a dyn ThreadPool>,
-    pub pipeline: Pipeline,
-    /// Doc 01 P5: disables every cache, for reference output.
-    pub bypass_caches: bool,
-    /// Scene-to-device transform: DPI scaling, canvas placement.
-    pub transform: Affine,
-    /// Which stage 6 kernel to use. `Simd::detect()` by default.
-    pub simd: Simd,
-    /// Tile geometry (Q-01), a parameter rather than a constant.
-    pub tile: TileGeometry,
-    /// Flattening error in device pixels.
-    pub tolerance: f64,
-    /// How CMYK colours become RGB (D-67). `None` is the naive formula into
-    /// sRGB; `otf-pdf` passes a table built from an output-intent profile.
-    /// Checked before anything is drawn.
-    pub cmyk: Option<&'a CmykConversion<'a>>,
-}
-
-impl fmt::Debug for RenderParams<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderParams")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("pipeline", &self.pipeline)
-            .field("threaded", &self.threads.is_some())
-            .field("simd", &self.simd)
-            .field("tile", &self.tile)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RenderParams<'_> {
-    /// Whole-surface defaults: transparent base, no damage, no threads.
-    pub fn new(width: u32, height: u32) -> RenderParams<'static> {
-        RenderParams {
-            width,
-            height,
-            base_color: Color::TRANSPARENT,
-            damage: None,
-            threads: None,
-            pipeline: Pipeline::Auto,
-            bypass_caches: false,
-            transform: Affine::IDENTITY,
-            simd: Simd::detect(),
-            tile: TileGeometry::DEFAULT,
-            tolerance: DEFAULT_TOLERANCE,
-            cmyk: None,
-        }
-    }
-}
-
-/// Why a render could not be produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RenderError {
-    /// The target is not the size the parameters describe.
-    TargetSize {
-        expected: (u32, u32),
-        found: (u32, u32),
-    },
-    /// A pipeline this build does not implement yet.
-    UnsupportedPipeline(Pipeline),
-    /// [`RenderParams::cmyk`] cannot be interpolated.
-    InvalidCmykTable(CmykTableError),
-}
-
-impl fmt::Display for RenderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TargetSize { expected, found } => write!(
-                f,
-                "target is {}×{}, parameters say {}×{}",
-                found.0, found.1, expected.0, expected.1
-            ),
-            Self::UnsupportedPipeline(pipeline) => {
-                write!(f, "{pipeline:?} is not implemented in this build")
-            }
-            Self::InvalidCmykTable(error) => write!(f, "CMYK conversion: {error}"),
-        }
-    }
-}
-
-impl core::error::Error for RenderError {}
-
-/// What one render did.
+/// The CPU backend, with the workspace of stages 3 to 6 held for reuse.
 ///
-/// Not optional telemetry: this is how the caching work in Doc 03 is validated
-/// and how performance regressions are caught (Doc 02 §7). It ships in release
-/// builds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RenderStats {
-    pub draws_resolved: usize,
-    pub draws_culled: usize,
-    pub draws_skipped: usize,
-    pub segments_flattened: usize,
-    pub tiles_rasterized: usize,
-    pub tiles_from_cache: usize,
-    pub alpha_pixels: usize,
-    pub solid_pixels: usize,
-    pub peak_memory: usize,
-    pub simd: Simd,
-    /// Clip masks rasterized. A rectangular clip is folded into the geometry
-    /// and never builds one, so this counts only path clips — and each once,
-    /// however many consecutive draws share it.
-    pub clip_masks: usize,
-    /// Draws composited through a clip mask.
-    pub draws_masked: usize,
-}
-
-/// The CPU backend, with every stage's workspace held for reuse.
-///
-/// One per rendering thread, kept alive across frames: that is what makes a
+/// Usually driven through [`CpuRenderer`], which adds stage 2. One per
+/// rendering thread, kept alive across frames: that is what makes a
 /// steady-state frame allocation-free (I-9).
-#[derive(Debug, Default)]
-pub struct CpuRenderer {
-    /// Boxed like the mask (D-75, D-80): stage 2 runs once per frame, and
-    /// inline, the tag lists TV.8 added to it moved the hot workspaces and
-    /// cost small fills 3%, measured side by side.
-    resolver: alloc::boxed::Box<Resolver>,
+#[derive(Debug)]
+pub struct CpuBackend {
     flattener: Flattener,
     clipped: Vec<Segment>,
     binner: Binner,
@@ -177,11 +45,24 @@ pub struct CpuRenderer {
     mask_clip: Option<u32>,
 }
 
-impl CpuRenderer {
-    pub fn new() -> CpuRenderer {
-        CpuRenderer {
+impl Default for CpuBackend {
+    fn default() -> CpuBackend {
+        CpuBackend::new()
+    }
+}
+
+impl CpuBackend {
+    /// A backend with its transfer tables built and every workspace empty.
+    pub fn new() -> CpuBackend {
+        CpuBackend {
+            flattener: Flattener::default(),
+            clipped: Vec::new(),
+            binner: Binner::default(),
+            striper: Striper::default(),
             tables: FineTables::new(),
-            ..CpuRenderer::default()
+            stops: Vec::new(),
+            mask: alloc::boxed::Box::default(),
+            mask_clip: None,
         }
     }
 
@@ -191,10 +72,24 @@ impl CpuRenderer {
         &self.tables
     }
 
-    /// Renders `scene` onto `target`.
-    pub fn render(
+    /// Bytes held across frames by the workspaces of stages 3 to 6.
+    pub fn memory_usage(&self) -> usize {
+        self.flattener.memory_usage()
+            + core::mem::size_of_val(&self.clipped[..])
+            + self.binner.memory_usage()
+            + self.striper.memory_usage()
+            + self.stops.capacity() * core::mem::size_of::<GradientStop>()
+            + self.mask.memory_usage()
+    }
+}
+
+impl RasterBackend for CpuBackend {
+    type Target<'t> = TargetMut<'t>;
+    type Error = RenderError;
+
+    fn rasterize(
         &mut self,
-        scene: &Scene,
+        resolved: &ResolvedScene<'_>,
         target: &mut TargetMut<'_>,
         params: &RenderParams<'_>,
     ) -> Result<RenderStats, RenderError> {
@@ -222,11 +117,6 @@ impl CpuRenderer {
         let bounds = Rect::new(0.0, 0.0, params.width as f64, params.height as f64);
         target.clear(params.base_color, &self.tables);
 
-        let mut resolve = ResolveParams::new(bounds).with_transform(params.transform);
-        if let Some(damage) = params.damage {
-            resolve = resolve.with_damage(damage);
-        }
-        let resolved = self.resolver.resolve(scene, &resolve);
         stats.draws_culled = resolved.stats().culled;
         self.mask_clip = None;
 
@@ -259,7 +149,7 @@ impl CpuRenderer {
                 stats.draws_skipped += 1;
                 continue;
             };
-            let Some(paint) = draw_paint(&resolved, draw, target, &self.tables, params.cmyk) else {
+            let Some(paint) = draw_paint(resolved, draw, target, &self.tables, params.cmyk) else {
                 stats.draws_skipped += 1;
                 continue;
             };
@@ -300,7 +190,7 @@ impl CpuRenderer {
                         binner: &mut self.binner,
                         striper: &mut self.striper,
                     },
-                    &resolved,
+                    resolved,
                     &resolved_clip,
                     pixel_bounds(clip),
                     params,
@@ -422,15 +312,19 @@ impl CpuRenderer {
         Ok(stats)
     }
 
-    /// Bytes held across frames by the stage workspaces.
-    pub fn memory_usage(&self) -> usize {
-        self.resolver.memory_usage()
-            + self.flattener.memory_usage()
-            + core::mem::size_of_val(&self.clipped[..])
-            + self.binner.memory_usage()
-            + self.striper.memory_usage()
-            + self.stops.capacity() * core::mem::size_of::<GradientStop>()
-            + self.mask.memory_usage()
+    fn capabilities(&self) -> Capabilities {
+        let mut capabilities = Capabilities::NONE;
+        capabilities.u8_pipeline = true;
+        capabilities.path_clips = true;
+        capabilities.strokes = true;
+        capabilities.gradients = true;
+        capabilities.threads = true;
+        capabilities.simd = Simd::detect().resolve();
+        capabilities
+    }
+
+    fn memory_usage(&self) -> usize {
+        CpuBackend::memory_usage(self)
     }
 }
 

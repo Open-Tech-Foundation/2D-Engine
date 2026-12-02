@@ -1,0 +1,290 @@
+//! The seam between stage 2 and a raster backend (Doc 02 §7, D-81).
+//!
+//! [`Renderer`] owns stage 2 and hands each frame's [`ResolvedScene`] to a
+//! [`RasterBackend`], which runs whatever stages it implements and writes
+//! pixels. The parameters, statistics and errors are the backend-neutral
+//! types every raster backend shares.
+
+use alloc::boxed::Box;
+use core::fmt;
+
+use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
+use otf_2d_engine_geom::{Affine, Rect};
+use otf_2d_engine_scene::{ResolveParams, ResolvedScene, Resolver, Scene};
+
+use crate::{DEFAULT_TOLERANCE, Simd, ThreadPool, TileGeometry};
+
+/// Which precision the fine stage works in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Pipeline {
+    /// Pick per render. Today that always means [`Pipeline::U8`]; the choice
+    /// becomes real when the `f32` pipeline lands in T3.8.
+    #[default]
+    Auto,
+    /// 8-bit sRGB storage, linear-light blending.
+    U8,
+    /// 32-bit float, for wide gamut and heavy compositing. T3.8.
+    F32,
+}
+
+/// How a scene is rendered onto a target.
+#[derive(Clone, Copy)]
+pub struct RenderParams<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// What the surface is cleared to before drawing.
+    pub base_color: Color,
+    /// `None` renders the whole surface. `Some` is an incremental redraw.
+    pub damage: Option<Rect>,
+    /// Caller-supplied. `None` is single-threaded — the engine spawns nothing.
+    pub threads: Option<&'a dyn ThreadPool>,
+    pub pipeline: Pipeline,
+    /// Doc 01 P5: disables every cache, for reference output.
+    pub bypass_caches: bool,
+    /// Scene-to-device transform: DPI scaling, canvas placement.
+    pub transform: Affine,
+    /// Which stage 6 kernel to use. `Simd::detect()` by default.
+    pub simd: Simd,
+    /// Tile geometry (Q-01), a parameter rather than a constant.
+    pub tile: TileGeometry,
+    /// Flattening error in device pixels.
+    pub tolerance: f64,
+    /// How CMYK colours become RGB (D-67). `None` is the naive formula into
+    /// sRGB; `otf-pdf` passes a table built from an output-intent profile.
+    /// Checked before anything is drawn.
+    pub cmyk: Option<&'a CmykConversion<'a>>,
+}
+
+impl fmt::Debug for RenderParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenderParams")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("pipeline", &self.pipeline)
+            .field("threaded", &self.threads.is_some())
+            .field("simd", &self.simd)
+            .field("tile", &self.tile)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RenderParams<'_> {
+    /// Whole-surface defaults: transparent base, no damage, no threads.
+    pub fn new(width: u32, height: u32) -> RenderParams<'static> {
+        RenderParams {
+            width,
+            height,
+            base_color: Color::TRANSPARENT,
+            damage: None,
+            threads: None,
+            pipeline: Pipeline::Auto,
+            bypass_caches: false,
+            transform: Affine::IDENTITY,
+            simd: Simd::detect(),
+            tile: TileGeometry::DEFAULT,
+            tolerance: DEFAULT_TOLERANCE,
+            cmyk: None,
+        }
+    }
+}
+
+/// Why a render could not be produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenderError {
+    /// The target is not the size the parameters describe.
+    TargetSize {
+        expected: (u32, u32),
+        found: (u32, u32),
+    },
+    /// A pipeline this build does not implement yet.
+    UnsupportedPipeline(Pipeline),
+    /// [`RenderParams::cmyk`] cannot be interpolated.
+    InvalidCmykTable(CmykTableError),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TargetSize { expected, found } => write!(
+                f,
+                "target is {}×{}, parameters say {}×{}",
+                found.0, found.1, expected.0, expected.1
+            ),
+            Self::UnsupportedPipeline(pipeline) => {
+                write!(f, "{pipeline:?} is not implemented in this build")
+            }
+            Self::InvalidCmykTable(error) => write!(f, "CMYK conversion: {error}"),
+        }
+    }
+}
+
+impl core::error::Error for RenderError {}
+
+/// What one render did.
+///
+/// Not optional telemetry: this is how the caching work in Doc 03 is validated
+/// and how performance regressions are caught (Doc 02 §7). It ships in release
+/// builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RenderStats {
+    pub draws_resolved: usize,
+    pub draws_culled: usize,
+    pub draws_skipped: usize,
+    pub segments_flattened: usize,
+    pub tiles_rasterized: usize,
+    pub tiles_from_cache: usize,
+    pub alpha_pixels: usize,
+    pub solid_pixels: usize,
+    pub peak_memory: usize,
+    pub simd: Simd,
+    /// Clip masks rasterized. A rectangular clip is folded into the geometry
+    /// and never builds one, so this counts only path clips — and each once,
+    /// however many consecutive draws share it.
+    pub clip_masks: usize,
+    /// Draws composited through a clip mask.
+    pub draws_masked: usize,
+}
+
+/// What a raster backend can draw in this build.
+///
+/// For a caller choosing a backend, and for a vector writer deciding what to
+/// rasterize itself (D-62). Fields are added as backends grow; build one with
+/// [`Capabilities::NONE`] and set what holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Capabilities {
+    /// [`Pipeline::U8`]: 8-bit sRGB storage, linear-light blending.
+    pub u8_pipeline: bool,
+    /// [`Pipeline::F32`].
+    pub f32_pipeline: bool,
+    /// Non-rectangular clips, as coverage masks.
+    pub path_clips: bool,
+    /// Strokes, dashes included.
+    pub strokes: bool,
+    /// Linear and radial gradients.
+    pub gradients: bool,
+    /// Layers composited with their blend mode and alpha.
+    pub layers: bool,
+    /// Glyph runs.
+    pub glyphs: bool,
+    /// Image draws.
+    pub images: bool,
+    /// Splits a frame across [`RenderParams::threads`].
+    pub threads: bool,
+    /// The fastest stage 6 kernel this machine runs.
+    pub simd: Simd,
+}
+
+impl Capabilities {
+    /// Nothing supported, scalar: the starting point for a backend's own.
+    pub const NONE: Capabilities = Capabilities {
+        u8_pipeline: false,
+        f32_pipeline: false,
+        path_clips: false,
+        strokes: false,
+        gradients: false,
+        layers: false,
+        glyphs: false,
+        images: false,
+        threads: false,
+        simd: Simd::Scalar,
+    };
+}
+
+/// A backend that turns a resolved scene into pixels.
+///
+/// Attaches after stage 2 (D-81): the CPU backend bins per draw, so there is
+/// no frame-wide `TileBins` to hand over yet. Construction is the backend's
+/// own business; rendering is generic.
+pub trait RasterBackend {
+    /// What it draws into. Borrowed per frame, hence the lifetime.
+    type Target<'t>;
+    /// Why a frame could not be drawn.
+    type Error;
+
+    /// Draws one resolved frame. `resolved` was resolved over `params`'
+    /// surface, damage and transform; the backend checks the target against
+    /// `params` before drawing anything.
+    fn rasterize(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        target: &mut Self::Target<'_>,
+        params: &RenderParams<'_>,
+    ) -> Result<RenderStats, Self::Error>;
+
+    /// What this backend draws.
+    fn capabilities(&self) -> Capabilities;
+
+    /// Bytes held across frames.
+    fn memory_usage(&self) -> usize;
+}
+
+/// Stage 2 and a raster backend, kept alive across frames.
+///
+/// One per rendering thread: holding every workspace for reuse is what makes
+/// a steady-state frame allocation-free (I-9).
+#[derive(Debug, Default)]
+pub struct Renderer<B> {
+    /// Boxed (D-80): inline, stage 2's lists moved the backend's hot
+    /// workspaces and cost small fills 3%, measured side by side.
+    resolver: Box<Resolver>,
+    backend: B,
+}
+
+impl<B: RasterBackend + Default> Renderer<B> {
+    /// A renderer over the backend's default construction.
+    pub fn new() -> Renderer<B> {
+        Renderer::with_backend(B::default())
+    }
+}
+
+impl<B: RasterBackend> Renderer<B> {
+    /// A renderer over a backend built by the caller.
+    pub fn with_backend(backend: B) -> Renderer<B> {
+        Renderer {
+            resolver: Box::default(),
+            backend,
+        }
+    }
+
+    /// The backend.
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    /// The backend, mutably.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
+    /// The backend, giving up stage 2's workspace.
+    pub fn into_backend(self) -> B {
+        self.backend
+    }
+
+    /// Renders `scene` onto `target`: resolves it over the surface, damage
+    /// and transform in `params`, then hands it to the backend.
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        target: &mut B::Target<'_>,
+        params: &RenderParams<'_>,
+    ) -> Result<RenderStats, B::Error> {
+        let bounds = Rect::new(0.0, 0.0, params.width as f64, params.height as f64);
+        let mut resolve = ResolveParams::new(bounds).with_transform(params.transform);
+        if let Some(damage) = params.damage {
+            resolve = resolve.with_damage(damage);
+        }
+        let resolved = self.resolver.resolve(scene, &resolve);
+        let mut stats = self.backend.rasterize(&resolved, target, params)?;
+        stats.peak_memory += self.resolver.memory_usage();
+        Ok(stats)
+    }
+
+    /// Bytes held across frames, stage 2 included.
+    pub fn memory_usage(&self) -> usize {
+        self.resolver.memory_usage() + self.backend.memory_usage()
+    }
+}
