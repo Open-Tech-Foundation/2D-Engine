@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The crate READMEs linked `LICENSE` relatively, which breaks on crates.io;
+  the links are absolute now. The repository URL in `Cargo.toml` and the
+  crate docs uses the organisation's canonical spelling, `Open-Tech-Foundation`.
+
 ### Changed
 
 - **CI runs `tsr` tasks, like the sibling projects, and no benchmarks**

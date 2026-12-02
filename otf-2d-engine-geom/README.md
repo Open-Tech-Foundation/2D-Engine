@@ -4,7 +4,7 @@
 
 ***Geometry for 2D-Engine: points, rects, affine transforms and paths***
 
-[crates.io](https://crates.io/crates/otf-2d-engine-geom) | [Docs](https://docs.rs/otf-2d-engine-geom) | [2D-Engine](https://github.com/open-tech-foundation/2D-Engine)
+[crates.io](https://crates.io/crates/otf-2d-engine-geom) | [Docs](https://docs.rs/otf-2d-engine-geom) | [2D-Engine](https://github.com/Open-Tech-Foundation/2D-Engine)
 
 </div>
 
@@ -53,4 +53,4 @@ commitment at 2D-Engine 1.0. Minimum Rust version: 1.98.1.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/LICENSE).

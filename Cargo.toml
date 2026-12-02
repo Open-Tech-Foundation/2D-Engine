@@ -18,7 +18,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "Apache-2.0"
-repository = "https://github.com/open-tech-foundation/2D-Engine"
+repository = "https://github.com/Open-Tech-Foundation/2D-Engine"
 authors = ["Open Tech Foundation"]
 
 [workspace.dependencies]

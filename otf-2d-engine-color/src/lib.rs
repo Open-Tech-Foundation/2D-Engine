@@ -1,6 +1,6 @@
 //! Colour spaces, conversion and blend math for 2D-Engine.
 //!
-//! See [Doc 01 §7](https://github.com/open-tech-foundation/2D-Engine/blob/main/docs/01-architecture.md). The internal model is linear-light,
+//! See [Doc 01 §7](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/01-architecture.md). The internal model is linear-light,
 //! premultiplied `f32`, and `u8` sRGB is a fast path at the edges — never the
 //! model. Colour space is data carried on each colour, so there is no global
 //! colour context to get out of sync.
