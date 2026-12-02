@@ -637,6 +637,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Workspace version 0.0.0 → 0.1.0 (TP.1).
+- CI's `actions/checkout` moved from v4 to v7, matching the release workflow
+  (`release doctor`'s suggestion).
 - `RenderParams`, `RenderStats`, `RenderError` and `Pipeline` moved from
   `otf-2d-engine-cpu` to `otf-2d-engine-raster`, which every raster backend
   shares (D-81); `otf-2d-engine-cpu` re-exports them.

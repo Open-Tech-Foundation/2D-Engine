@@ -23,7 +23,7 @@ jobs:
         # Doc 01 §5: x86-64 and aarch64 are both first-class raster targets.
         os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Read MSRV
         id: msrv
         run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | sed 's/[^0-9.]//g')" >> "$GITHUB_OUTPUT"
@@ -49,7 +49,7 @@ jobs:
     name: benchmarks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - name: Compare against the tracked baseline
@@ -62,7 +62,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --release -- --ignored
