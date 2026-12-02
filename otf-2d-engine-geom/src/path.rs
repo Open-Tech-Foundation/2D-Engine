@@ -12,6 +12,10 @@ use crate::math;
 use crate::point::{Point, Vec2};
 use crate::rect::{Rect, RectRadii};
 
+/// The handle length, as a fraction of the radius, of the cubic that best
+/// matches a 90° circular arc: `(4/3)·tan(π/8)`, which is `(4/3)(√2 − 1)`.
+const ARC_HANDLE: f64 = 0.552_284_749_830_793_4;
+
 /// One path element, in the form consumers write.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PathEl {
@@ -486,42 +490,61 @@ impl PathBuilder {
             radii.bottom_left,
         );
 
-        self.push(PathVerb::MoveTo, &[Point::new(n.x0 + tl, n.y0)]);
-        self.push(PathVerb::LineTo, &[Point::new(n.x1 - tr, n.y0)]);
-        self.corner(
-            Point::new(n.x1 - tr, n.y0 + tr),
-            tr,
-            -core::f64::consts::FRAC_PI_2,
-        );
-        self.push(PathVerb::LineTo, &[Point::new(n.x1, n.y1 - br)]);
-        self.corner(Point::new(n.x1 - br, n.y1 - br), br, 0.0);
-        self.push(PathVerb::LineTo, &[Point::new(n.x0 + bl, n.y1)]);
-        self.corner(
-            Point::new(n.x0 + bl, n.y1 - bl),
-            bl,
-            core::f64::consts::FRAC_PI_2,
-        );
-        self.push(PathVerb::LineTo, &[Point::new(n.x0, n.y0 + tl)]);
-        self.corner(Point::new(n.x0 + tl, n.y0 + tl), tl, core::f64::consts::PI);
+        // Each corner is one cubic whose ends and inner handles are written
+        // in terms of the rect's own edges, not derived through sin and cos:
+        // a point that lies on an edge then carries that edge's exact
+        // coordinate, and the control bounds are exactly `n` (T1.1, TV.2).
+        let k = ARC_HANDLE;
+        let (x0, y0, x1, y1) = (n.x0, n.y0, n.x1, n.y1);
+        self.push(PathVerb::MoveTo, &[Point::new(x0 + tl, y0)]);
+        self.push(PathVerb::LineTo, &[Point::new(x1 - tr, y0)]);
+        if tr > 0.0 {
+            self.push(
+                PathVerb::CurveTo,
+                &[
+                    Point::new((x1 - tr + k * tr).min(x1), y0),
+                    Point::new(x1, (y0 + tr - k * tr).max(y0)),
+                    Point::new(x1, y0 + tr),
+                ],
+            );
+        }
+        self.push(PathVerb::LineTo, &[Point::new(x1, y1 - br)]);
+        if br > 0.0 {
+            self.push(
+                PathVerb::CurveTo,
+                &[
+                    Point::new(x1, (y1 - br + k * br).min(y1)),
+                    Point::new((x1 - br + k * br).min(x1), y1),
+                    Point::new(x1 - br, y1),
+                ],
+            );
+        }
+        self.push(PathVerb::LineTo, &[Point::new(x0 + bl, y1)]);
+        if bl > 0.0 {
+            self.push(
+                PathVerb::CurveTo,
+                &[
+                    Point::new((x0 + bl - k * bl).max(x0), y1),
+                    Point::new(x0, (y1 - bl + k * bl).min(y1)),
+                    Point::new(x0, y1 - bl),
+                ],
+            );
+        }
+        self.push(PathVerb::LineTo, &[Point::new(x0, y0 + tl)]);
+        if tl > 0.0 {
+            self.push(
+                PathVerb::CurveTo,
+                &[
+                    Point::new(x0, (y0 + tl - k * tl).max(y0)),
+                    Point::new((x0 + tl - k * tl).max(x0), y0),
+                    Point::new(x0 + tl, y0),
+                ],
+            );
+        }
         self.push(PathVerb::ClosePath, &[]);
 
         self.shape = was_empty.then_some(PathShape::RoundedRect(n, radii));
         self
-    }
-
-    /// One 90° corner arc of a rounded rect, as a single cubic.
-    fn corner(&mut self, center: Point, radius: f64, start_angle: f64) {
-        if radius <= 0.0 {
-            return;
-        }
-        append_arc_cubics(
-            self,
-            center,
-            Vec2::new(radius, radius),
-            0.0,
-            start_angle,
-            core::f64::consts::FRAC_PI_2,
-        );
     }
 
     /// A closed ellipse as its own subpath, built from four cubics.

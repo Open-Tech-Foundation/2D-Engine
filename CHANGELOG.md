@@ -215,6 +215,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `PathBuilder::rounded_rect` promised control bounds exactly equal to its
+  rect, but built its corners through sin and cos and missed an edge by an
+  ulp (10.499999999999998 for 10.5), so a path rebuilt from its recognised
+  shape came out different — the TV.2 round trip over the golden corpus
+  found it. Each corner is now one cubic written against the rect's edges,
+  with the same `(4/3)·tan(π/8)` handle. Every golden is unchanged. The
+  bounds tests, which allowed a 1e-9 slack, are now exact, and a new
+  property checks that each corner is still a quarter circle with tangent
+  handles.
+
 - The `min_scale` property test computed its reference as
   `√((trace − disc)/2)`, which cancels catastrophically for nearly singular
   matrices; a random case found it 9e-9 off where the engine was right to

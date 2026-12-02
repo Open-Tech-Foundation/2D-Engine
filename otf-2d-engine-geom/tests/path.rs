@@ -45,18 +45,20 @@ proptest! {
     #[test]
     fn rounded_rect_bounds_equal_the_input_rect(r in rect_strategy(), radii in radii_strategy()) {
         let path = PathBuilder::new().rounded_rect(r, radii).build();
-        assert_bounds_eq(path.control_bounds(), r, "rounded_rect control bounds");
+        // Exactly, not to a tolerance: a reader rebuilds the path from the
+        // rect its bounds give back (TV.2), so an ulp lost here is a
+        // different path.
+        prop_assert_eq!(path.control_bounds(), r.normalized());
     }
 
     /// Every point of the path, not just the extremes, lies inside the rect.
     #[test]
     fn rounded_rect_never_leaves_the_input_rect(r in rect_strategy(), radii in radii_strategy()) {
         let path = PathBuilder::new().rounded_rect(r, radii).build();
-        let slack = 1e-9 * r.width().max(r.height()).max(1.0);
+        let r = r.normalized();
         for p in path.points() {
             prop_assert!(
-                p.x >= r.x0 - slack && p.x <= r.x1 + slack
-                    && p.y >= r.y0 - slack && p.y <= r.y1 + slack,
+                p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1,
                 "{p:?} escapes {r:?}"
             );
         }
@@ -471,4 +473,43 @@ fn a_full_turn_arc_is_split_into_four_cubics() {
             .count(),
         4
     );
+}
+
+proptest! {
+    /// Each corner is still the circular arc it was: the cubic's midpoint
+    /// lies on the circle to the usual 90° approximation error (2.7e-4 of
+    /// the radius), and its handles are tangent to the edges.
+    #[test]
+    fn rounded_rect_corners_are_quarter_circles(r in rect_strategy(), radius in 0.5f64..40.0) {
+        let n = r.normalized();
+        prop_assume!(n.width() >= 2.0 * radius && n.height() >= 2.0 * radius);
+        let path = PathBuilder::new().rounded_rect(n, RectRadii::uniform(radius)).build();
+        let centers = [
+            (n.x1 - radius, n.y0 + radius),
+            (n.x1 - radius, n.y1 - radius),
+            (n.x0 + radius, n.y1 - radius),
+            (n.x0 + radius, n.y0 + radius),
+        ];
+        let mut corner = 0;
+        let mut last = otf_2d_engine_geom::Point::ORIGIN;
+        for element in path.elements() {
+            match element {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => last = p,
+                PathEl::CurveTo(a, b, p) => {
+                    let mid_x = 0.125 * (last.x + 3.0 * a.x + 3.0 * b.x + p.x);
+                    let mid_y = 0.125 * (last.y + 3.0 * a.y + 3.0 * b.y + p.y);
+                    let (cx, cy) = centers[corner];
+                    let distance = ((mid_x - cx).powi(2) + (mid_y - cy).powi(2)).sqrt();
+                    prop_assert!((distance - radius).abs() <= 3e-4 * radius, "corner {corner}: {distance} vs {radius}");
+                    // Tangent handles: each shares a coordinate with its end.
+                    prop_assert!(a.x == last.x || a.y == last.y);
+                    prop_assert!(b.x == p.x || b.y == p.y);
+                    corner += 1;
+                    last = p;
+                }
+                _ => {}
+            }
+        }
+        prop_assert_eq!(corner, 4);
+    }
 }
