@@ -470,7 +470,11 @@ impl<'a> PathView<'a> {
 
     /// Decoded points.
     pub fn points(&self) -> impl Iterator<Item = Point> + 'a {
-        self.data.chunks_exact(2).map(|c| Point::new(c[0], c[1]))
+        self.data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[x, y]| Point::new(x, y))
     }
 
     /// Rebuilds an owned [`Path`]. Allocates; stage 2 reads the buffers

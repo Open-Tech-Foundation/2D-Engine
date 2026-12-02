@@ -96,7 +96,12 @@ fn a_full_surface_rect_covers_every_pixel() {
     })
     .expect("render");
     assert!(
-        image.data().chunks_exact(4).all(|p| p == [24, 42, 96, 255]),
+        image
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [24, 42, 96, 255]),
         "a full-surface fill left something unpainted"
     );
 }
@@ -115,8 +120,10 @@ fn a_one_pixel_rect_paints_exactly_one_pixel() {
     .expect("render");
     let painted = image
         .data()
-        .chunks_exact(4)
-        .filter(|p| *p != [255, 255, 255, 255])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p != [255, 255, 255, 255])
         .count();
     assert_eq!(painted, 1);
     assert_eq!(at(&image, 48, 48), [24, 42, 96, 255]);
@@ -539,8 +546,10 @@ fn a_shape_entirely_off_surface_paints_nothing() {
     assert!(
         image
             .data()
-            .chunks_exact(4)
-            .all(|p| p == [255, 255, 255, 255])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [255, 255, 255, 255])
     );
 }
 

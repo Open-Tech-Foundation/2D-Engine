@@ -272,8 +272,8 @@ fn fill(span: &mut [u8], bytes: [u8; 4], simd: Simd) {
         return;
     }
     let _ = simd;
-    for pixel in span.chunks_exact_mut(4) {
-        pixel.copy_from_slice(&bytes);
+    for pixel in span.as_chunks_mut::<4>().0 {
+        *pixel = bytes;
     }
 }
 
@@ -306,7 +306,7 @@ fn blend_uniform(
         return;
     }
     let _ = simd;
-    for pixel in span.chunks_exact_mut(4) {
+    for pixel in span.as_chunks_mut::<4>().0 {
         blend_pixel(pixel, paint, tables, cov);
     }
 }
@@ -344,7 +344,7 @@ impl UniformMap {
     }
 
     fn apply(&self, span: &mut [u8]) {
-        for pixel in span.chunks_exact_mut(4) {
+        for pixel in span.as_chunks_mut::<4>().0 {
             pixel[0] = self.channels[0][pixel[0] as usize];
             pixel[1] = self.channels[1][pixel[1] as usize];
             pixel[2] = self.channels[2][pixel[2] as usize];
@@ -371,7 +371,7 @@ fn blend_coverage(
         return;
     }
     let _ = simd;
-    for (pixel, &alpha) in span.chunks_exact_mut(4).zip(coverage) {
+    for (pixel, &alpha) in span.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
         if alpha == 0 {
             continue;
         }

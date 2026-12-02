@@ -27,12 +27,12 @@ pub unsafe fn fill(span: &mut [u8], bytes: [u8; 4]) {
     unsafe {
         let pixel = i32::from_ne_bytes(bytes);
         let wide = _mm256_set1_epi32(pixel);
-        let mut chunks = span.chunks_exact_mut(LANES * 4);
-        for chunk in &mut chunks {
+        let (chunks, rest) = span.as_chunks_mut::<{ LANES * 4 }>();
+        for chunk in chunks {
             _mm256_storeu_si256(chunk.as_mut_ptr().cast(), wide);
         }
-        for pixel in chunks.into_remainder().chunks_exact_mut(4) {
-            pixel.copy_from_slice(&bytes);
+        for pixel in rest.as_chunks_mut::<4>().0 {
+            *pixel = bytes;
         }
     }
 }
@@ -67,11 +67,11 @@ pub unsafe fn blend_uniform(
         ];
         let inverse_vector = _mm256_set1_epi32(inverse as i32);
 
-        let mut chunks = span.chunks_exact_mut(LANES * 4);
-        for chunk in &mut chunks {
+        let (chunks, rest) = span.as_chunks_mut::<{ LANES * 4 }>();
+        for chunk in chunks {
             blend_chunk(chunk, tables, source_vectors, inverse_vector);
         }
-        for pixel in chunks.into_remainder().chunks_exact_mut(4) {
+        for pixel in rest.as_chunks_mut::<4>().0 {
             blend_pixel(pixel, paint, tables, cov);
         }
     }

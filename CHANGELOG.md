@@ -416,6 +416,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clippy on Rust 1.99 rejects `chunks_exact` with a constant size
+  (`chunks_exact_to_as_chunks`), which failed `ci/check.sh`. Every pixel loop
+  now walks `as_chunks::<4>` / `as_chunks_mut::<N>` instead (stable since 1.88,
+  under the 1.93 MSRV). Output is unchanged — the golden corpus and the
+  scalar/AVX2 bit-identity checks pass as before — and the fixed-size chunks
+  also brought `fill/rounded_rects_1080p` from +11% back inside the 5%
+  benchmark threshold (41.9 ms to 39.5 ms against a 37.8 ms baseline).
 - `otf-2d-engine-raster`, `-cpu`, `-cache`, `-text` and the `otf-2d-engine`
   facade now forward `std` and `libm` to their dependencies. Without it, the
   workspace only built because feature unification across `--workspace` turned

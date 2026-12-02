@@ -289,7 +289,7 @@ fn full_coverage_by_an_opaque_paint_writes_the_paint_exactly() {
             simd,
             &tables,
         );
-        for chunk in data.chunks_exact(4) {
+        for &chunk in data.as_chunks::<4>().0 {
             assert_eq!(chunk, [37, 200, 91, 255], "{simd:?}");
         }
     }
@@ -310,7 +310,7 @@ fn zero_coverage_leaves_the_destination_bit_identical() {
             simd,
             &tables,
         );
-        for chunk in data.chunks_exact(4) {
+        for &chunk in data.as_chunks::<4>().0 {
             assert_eq!(
                 chunk,
                 [17, 200, 43, 255],
@@ -409,7 +409,7 @@ fn the_u8_pipeline_matches_an_f32_reference() {
             render_solid_paint(&mut target, &strips, &paint, &tables, Simd::Scalar, None);
 
             let source = paint_color.convert_to(ColorSpace::Srgb).to_premul();
-            for (index, chunk) in data.chunks_exact(4).enumerate() {
+            for (index, chunk) in data.as_chunks::<4>().0.iter().enumerate() {
                 let cov = coverage[index] as f32 / 255.0;
                 let inverse = 1.0 - source[3] * cov;
                 for channel in 0..3 {

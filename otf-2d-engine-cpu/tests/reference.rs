@@ -50,7 +50,9 @@ fn black() -> Paint {
 fn our_coverage(image: &Image) -> Vec<f64> {
     image
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| 1.0 - srgb8_to_linear(pixel[0]) as f64)
         .collect()
 }
@@ -60,7 +62,9 @@ fn our_coverage(image: &Image) -> Vec<f64> {
 fn their_coverage(pixmap: &tiny_skia::Pixmap) -> Vec<f64> {
     pixmap
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| 1.0 - pixel[0] as f64 / 255.0)
         .collect()
 }

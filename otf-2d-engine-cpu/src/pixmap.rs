@@ -83,8 +83,8 @@ impl Pixmap {
     /// Overwrites every pixel.
     pub fn fill(&mut self, color: Color, tables: &FineTables) {
         let bytes = encode_color(color, self.format, tables);
-        for pixel in self.data.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&bytes);
+        for pixel in self.data.as_chunks_mut::<4>().0 {
+            *pixel = bytes;
         }
     }
 

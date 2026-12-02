@@ -169,8 +169,8 @@ impl<'a> TargetMut<'a> {
         let bytes = encode_color(color, self.format, tables);
         for y in 0..self.height {
             let Some(row) = self.row_mut(y) else { continue };
-            for pixel in row.chunks_exact_mut(4) {
-                pixel.copy_from_slice(&bytes);
+            for pixel in row.as_chunks_mut::<4>().0 {
+                *pixel = bytes;
             }
         }
     }
