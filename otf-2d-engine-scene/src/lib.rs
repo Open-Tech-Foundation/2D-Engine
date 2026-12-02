@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod builder;
+mod codec;
 mod handles;
 mod hash;
 mod records;

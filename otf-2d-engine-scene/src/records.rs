@@ -1,13 +1,12 @@
 //! The plain-old-data records that make up the arena buffers.
 //!
-//! Every type here is `#[repr(C)]` and `Pod`: no padding, no enums, no
-//! pointers. That is what makes the whole scene castable to bytes in one pass
-//! (Doc 02 §2) and what keeps `Scene: Send + Sync` free rather than asserted.
+//! Every type here is `#[repr(C)]` plain data: no padding, no enums, no
+//! pointers, every bit pattern valid. That is what lets the whole scene
+//! serialise as its in-memory image (Doc 02 §2, `codec.rs`) and what keeps
+//! `Scene: Send + Sync` free rather than asserted.
 //!
 //! The encoding format is **not public API** (Doc 02 §8). These types are
 //! visible so the raster crate can read them, not so consumers can write them.
-
-use bytemuck::{Pod, Zeroable};
 
 /// What one draw command is.
 ///
@@ -55,7 +54,7 @@ impl DrawKind {
 ///
 /// 20 bytes, no padding. Which arena `payload` and `aux` index depends on
 /// `kind`; see [`crate::Scene`]'s accessors, which do the interpretation once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct DrawTag {
     /// A [`DrawKind`] discriminant.
@@ -118,7 +117,7 @@ impl ShapeKind {
 /// 88 bytes. `bounds` doubles as the rectangle for `Rect` and `RoundedRect`
 /// shapes, which is exact: `PathBuilder::rounded_rect` clamps its radii so the
 /// control bounds equal the rect it was built from.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct PathDesc {
     /// `[x0, y0, x1, y1]` control-point bounds in scene space.
@@ -142,7 +141,7 @@ pub struct PathDesc {
 ///
 /// `f64` per D-21: the scene is device-independent, and stage 2 is where
 /// coordinates become bounded enough for `f32`.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(transparent)]
 pub struct TransformRec(pub [f64; 6]);
 
@@ -180,7 +179,7 @@ impl PaintKind {
 pub const PAINT_FLAG_HAS_FOCAL: u32 = 1 << 0;
 
 /// One paint. 104 bytes, no padding.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct PaintDesc {
     /// A [`PaintKind`] discriminant.
@@ -215,7 +214,7 @@ pub struct PaintDesc {
 /// buffer directly, so a handle carries its own length. Without it a consumer
 /// would have to pass the length alongside every handle, and a mismatched pair
 /// would be a bounds error nothing could catch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct RunRec {
     /// First element.
@@ -227,7 +226,7 @@ pub struct RunRec {
 /// A content tag's strings, as runs of the scene's text (D-65). A run whose
 /// `offset` is `NO_REF` is an absent field; a present one may be empty.
 /// 32 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct ContentTagDesc {
     pub role: RunRec,
@@ -237,7 +236,7 @@ pub struct ContentTagDesc {
 }
 
 /// One gradient stop. 28 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct ColorStopRec {
     pub offset: f32,
@@ -263,7 +262,7 @@ pub const ALTERNATE_CMYK: u32 = 1;
 /// An RGB colour — a plain one, or a spot's RGB alternate — stays in the
 /// referencing record's `color`, so the raster path reads RGB the same way
 /// whatever it came wrapped in.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct PrintColorDesc {
     /// [`PRINT_CMYK`] or [`PRINT_SPOT`].
@@ -280,7 +279,7 @@ pub struct PrintColorDesc {
 }
 
 /// One stroke style. 32 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct StrokeDesc {
     pub width: f32,
@@ -303,7 +302,7 @@ pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
 /// One glyph run. 56 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRunDesc {
     /// `FontRef` into the caller's registry.
@@ -334,7 +333,7 @@ pub struct GlyphRunDesc {
 }
 
 /// One positioned glyph. 12 bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRec {
     /// Glyph index within the font — not a codepoint.
@@ -348,7 +347,7 @@ pub struct GlyphRec {
 /// A push and its pop share a record; `pop_tag` is filled in when the pop is
 /// encoded, which is what lets stage 2 resolve layer extents without walking
 /// a tree.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct LayerDesc {
     /// A [`otf_2d_engine_color::BlendMode`] discriminant.
@@ -370,7 +369,7 @@ pub struct LayerDesc {
 /// Reserved: written by `push_node`, consumed by the node cache in M6. The
 /// hash lives in a parallel `node_hashes` buffer, structure-of-arrays style,
 /// because the cache compares hashes without touching anything else here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct NodeDesc {
     /// The caller-supplied [`crate::NodeId`].
@@ -388,7 +387,7 @@ mod tests {
     use super::*;
     use core::mem::{align_of, size_of};
 
-    /// `Pod` already rejects padding, but pinning the sizes makes an
+    /// `codec.rs` tests reject padding, and pinning the sizes makes an
     /// accidental layout change visible in the diff — the arena layout is
     /// frozen at the M1 gate and cannot be retrofitted.
     #[test]

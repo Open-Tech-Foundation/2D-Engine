@@ -16,7 +16,6 @@ include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
 [dependencies]
 otf-2d-engine-geom.workspace = true
 otf-2d-engine-color.workspace = true
-bytemuck = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 otf-2d-engine-testing.workspace = true

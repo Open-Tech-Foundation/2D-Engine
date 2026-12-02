@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`hash.rs`, rustc's original word mix), with tests for determinism, order,
   tail lengths and that every input bit reaches the output. The `cache` crate
   declared the dependency but never used it.
+- **`smallvec`** (D-83). `Dash::pattern` is now our own `DashPattern`:
+  inline up to four lengths, a `Vec` beyond, read as a slice — so a
+  third-party type no longer sits in the public API, and the common two- and
+  four-length patterns still allocate nothing (tested). The raster crate
+  declared `smallvec` and never used it.
+- **`bytemuck`** (D-83). Records are encoded field by field in their
+  in-memory order by a small `codec` module, in safe code. The bytes are
+  unchanged — the byte-format fixture matches, and `content_hash` gives the
+  same values — and every shipped crate now has no third-party dependency at
+  all, build-time included.
 
 ### Fixed
 

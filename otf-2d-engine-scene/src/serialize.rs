@@ -1,8 +1,9 @@
 //! Byte serialisation for [`Scene`].
 //!
-//! The scene is already a set of flat POD buffers with `u32` handles instead of
-//! pointers (I-2), so serialising it is a header plus a `memcpy` per buffer —
-//! no traversal, no pointer fixups, no intermediate representation.
+//! The scene is already a set of flat buffers of plain records with `u32`
+//! handles instead of pointers (I-2), so serialising it is a header plus each
+//! buffer's records written field by field in their in-memory order — no
+//! traversal, no pointer fixups, no intermediate representation.
 //!
 //! # This is a cache format, not an interchange format
 //!
@@ -21,8 +22,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::mem::size_of;
 
-use bytemuck::Pod;
-
+use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, GlyphRec,
@@ -189,8 +189,8 @@ const fn aligned(n: usize) -> usize {
 /// `start`*, not to `out`. Padding relative to the buffer would make the bytes
 /// depend on what was already in `out`, and the decoder measures from the
 /// start of the message.
-fn push_buffer<T: Pod>(out: &mut Vec<u8>, start: usize, data: &[T]) {
-    out.extend_from_slice(bytemuck::cast_slice(data));
+fn push_buffer<T: Record>(out: &mut Vec<u8>, start: usize, data: &[T]) {
+    T::encode_all(data, out);
     out.resize(start + aligned(out.len() - start), 0);
 }
 
@@ -300,18 +300,15 @@ impl<'a> Reader<'a> {
 
     /// Reads `count` records.
     ///
-    /// Element-wise rather than a cast because the payload is only guaranteed
-    /// eight-byte aligned *within the message*, and the caller's slice may
-    /// start anywhere. `pod_read_unaligned` is the safe way to say that.
-    fn buffer<T: Pod>(&mut self, count: usize) -> Result<Vec<T>, SceneDecodeError> {
-        let size = size_of::<T>();
+    /// Field by field, so the alignment of the caller's slice never matters.
+    fn buffer<T: Record>(&mut self, count: usize) -> Result<Vec<T>, SceneDecodeError> {
         let len = count
-            .checked_mul(size)
+            .checked_mul(T::SIZE)
             .ok_or(SceneDecodeError::CountOverflow)?;
-        let bytes = self.take(len)?;
+        let mut src = Source::new(self.take(len)?);
         let mut out = Vec::with_capacity(count);
-        for chunk in bytes.chunks_exact(size) {
-            out.push(bytemuck::pod_read_unaligned::<T>(chunk));
+        for _ in 0..count {
+            out.push(T::decode(&mut src));
         }
         Ok(out)
     }

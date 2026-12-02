@@ -32,12 +32,10 @@ otf-2d-engine/
 
 ### External dependencies (v1)
 
-Keep this list short and defend additions.
+Shipped crates take no third-party crate unless it comes from a top-tier provider and writing it ourselves would be a project of its own (D-83). Today they have none; the only planned entries are the organisation's own font crates.
 
 | Crate | Purpose | Justification |
 |---|---|---|
-| `bytemuck` | POD casts for arena buffers | Avoids unsafe transmutes |
-| `smallvec` | Small stack-allocated vecs | Hot-path allocation avoidance |
 | `otf-fonts-core` | Font loading and outline extraction | Sibling OTF project over Fontations (`skrifa`, `read-fonts`); do not write a font parser. Closes Q-03 |
 | `otf-fonts-shape`, `otf-fonts-layout` | Shaping and text boxes | **Front-end crates only**; never a core dependency |
 

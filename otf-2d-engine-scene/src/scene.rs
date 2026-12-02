@@ -19,6 +19,7 @@ use core::hash::Hasher;
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ColorSpace, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathShape, PathVerb, Point, Rect};
 
+use crate::codec::{HashSink, Record};
 use crate::handles::{
     FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef, StopsRef,
     StrokeRef, TransformRef, VariationsRef,
@@ -618,30 +619,38 @@ impl Scene {
     pub fn content_hash(&self) -> u64 {
         let mut hasher = FxHasher::default();
         hasher.write_u8(self.unit.to_u8());
-        hasher.write(bytemuck::cast_slice(&self.tags));
-        hasher.write(bytemuck::cast_slice(&self.path_data));
-        hasher.write(&self.path_verbs);
-        hasher.write(bytemuck::cast_slice(&self.paths));
-        hasher.write(bytemuck::cast_slice(&self.transforms));
-        hasher.write(bytemuck::cast_slice(&self.paints));
-        hasher.write(bytemuck::cast_slice(&self.stops));
-        hasher.write(bytemuck::cast_slice(&self.stop_runs));
-        hasher.write(bytemuck::cast_slice(&self.strokes));
-        hasher.write(bytemuck::cast_slice(&self.dash_data));
-        hasher.write(bytemuck::cast_slice(&self.glyph_runs));
-        hasher.write(bytemuck::cast_slice(&self.glyphs));
-        hasher.write(bytemuck::cast_slice(&self.variations));
-        hasher.write(bytemuck::cast_slice(&self.variation_runs));
-        hasher.write(bytemuck::cast_slice(&self.layers));
-        hasher.write(bytemuck::cast_slice(&self.node_hashes));
-        hasher.write(bytemuck::cast_slice(&self.node_descs));
-        hasher.write(&self.text);
-        hasher.write(bytemuck::cast_slice(&self.clusters));
-        hasher.write(bytemuck::cast_slice(&self.print_colors));
-        hasher.write(bytemuck::cast_slice(&self.spots));
-        hasher.write(bytemuck::cast_slice(&self.content_tags));
+        hash_buffer(&mut hasher, &self.tags);
+        hash_buffer(&mut hasher, &self.path_data);
+        hash_buffer(&mut hasher, &self.path_verbs);
+        hash_buffer(&mut hasher, &self.paths);
+        hash_buffer(&mut hasher, &self.transforms);
+        hash_buffer(&mut hasher, &self.paints);
+        hash_buffer(&mut hasher, &self.stops);
+        hash_buffer(&mut hasher, &self.stop_runs);
+        hash_buffer(&mut hasher, &self.strokes);
+        hash_buffer(&mut hasher, &self.dash_data);
+        hash_buffer(&mut hasher, &self.glyph_runs);
+        hash_buffer(&mut hasher, &self.glyphs);
+        hash_buffer(&mut hasher, &self.variations);
+        hash_buffer(&mut hasher, &self.variation_runs);
+        hash_buffer(&mut hasher, &self.layers);
+        hash_buffer(&mut hasher, &self.node_hashes);
+        hash_buffer(&mut hasher, &self.node_descs);
+        hash_buffer(&mut hasher, &self.text);
+        hash_buffer(&mut hasher, &self.clusters);
+        hash_buffer(&mut hasher, &self.print_colors);
+        hash_buffer(&mut hasher, &self.spots);
+        hash_buffer(&mut hasher, &self.content_tags);
         hasher.finish()
     }
+}
+
+/// Hashes a buffer's encoded bytes as one run, exactly as the serialiser
+/// writes them.
+fn hash_buffer<T: Record>(hasher: &mut FxHasher, items: &[T]) {
+    let mut sink = HashSink::new(hasher);
+    T::encode_all(items, &mut sink);
+    sink.finish();
 }
 
 /// The primitive a path record says it is (Doc 02 §3).

@@ -4,13 +4,11 @@
 //! bounded by the surface, so the extra range buys nothing and costs half the
 //! SIMD lanes (D-08, D-21). Scene space stays `f64`; this is where it narrows.
 
-use bytemuck::{Pod, Zeroable};
-
 /// A directed line segment in device pixels.
 ///
 /// Direction matters: stage 5 accumulates *signed* area, so `p0 → p1` and
 /// `p1 → p0` contribute opposite winding.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct Segment {
     pub x0: f32,

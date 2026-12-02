@@ -30,7 +30,6 @@ otf-2d-engine-cpu = { path = "otf-2d-engine-cpu", version = "0.1.0" }
 otf-2d-engine-cache = { path = "otf-2d-engine-cache", version = "0.1.0" }
 otf-2d-engine = { path = "otf-2d-engine", version = "0.1.0" }
 
-bytemuck = { version = "1", default-features = false }
 static_assertions = "1"
 
 # Test-only. Not part of the closed v1 dependency list in Doc 02 §1, which
