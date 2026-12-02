@@ -23,6 +23,10 @@ pub enum DrawKind {
     Image = 3,
     PushLayer = 4,
     PopLayer = 5,
+    /// Opens a content tag (D-65). `payload` is its `content_tags` index.
+    BeginTag = 6,
+    /// Closes the content tag whose index is in `payload`.
+    EndTag = 7,
 }
 
 impl DrawKind {
@@ -40,6 +44,8 @@ impl DrawKind {
             3 => Some(DrawKind::Image),
             4 => Some(DrawKind::PushLayer),
             5 => Some(DrawKind::PopLayer),
+            6 => Some(DrawKind::BeginTag),
+            7 => Some(DrawKind::EndTag),
             _ => None,
         }
     }
@@ -218,6 +224,18 @@ pub struct RunRec {
     pub len: u32,
 }
 
+/// A content tag's strings, as runs of the scene's text (D-65). A run whose
+/// `offset` is `NO_REF` is an absent field; a present one may be empty.
+/// 32 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Zeroable, Pod)]
+#[repr(C)]
+pub struct ContentTagDesc {
+    pub role: RunRec,
+    pub id: RunRec,
+    pub alt: RunRec,
+    pub lang: RunRec,
+}
+
 /// One gradient stop. 28 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
 #[repr(C)]
@@ -387,6 +405,7 @@ mod tests {
         assert_eq!(size_of::<GlyphRec>(), 12);
         assert_eq!(size_of::<LayerDesc>(), 24);
         assert_eq!(size_of::<NodeDesc>(), 24);
+        assert_eq!(size_of::<ContentTagDesc>(), 32);
     }
 
     #[test]
@@ -408,10 +427,12 @@ mod tests {
             DrawKind::Image,
             DrawKind::PushLayer,
             DrawKind::PopLayer,
+            DrawKind::BeginTag,
+            DrawKind::EndTag,
         ] {
             assert_eq!(DrawKind::from_u8(kind.to_u8()), Some(kind));
         }
-        assert_eq!(DrawKind::from_u8(6), None);
+        assert_eq!(DrawKind::from_u8(8), None);
         assert_eq!(DrawKind::from_u8(255), None);
 
         for kind in [ShapeKind::General, ShapeKind::Rect, ShapeKind::RoundedRect] {

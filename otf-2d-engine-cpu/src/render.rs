@@ -155,7 +155,10 @@ pub struct RenderStats {
 /// steady-state frame allocation-free (I-9).
 #[derive(Debug, Default)]
 pub struct CpuRenderer {
-    resolver: Resolver,
+    /// Boxed like the mask (D-75, D-80): stage 2 runs once per frame, and
+    /// inline, the tag lists TV.8 added to it moved the hot workspaces and
+    /// cost small fills 3%, measured side by side.
+    resolver: alloc::boxed::Box<Resolver>,
     flattener: Flattener,
     clipped: Vec<Segment>,
     binner: Binner,

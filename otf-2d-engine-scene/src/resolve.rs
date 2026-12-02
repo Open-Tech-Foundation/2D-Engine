@@ -90,6 +90,21 @@ pub struct ResolvedDraw {
     pub overprint: Option<crate::style::OverprintMode>,
 }
 
+/// Where a content tag opens or closes in the resolved draw list (D-65).
+///
+/// Kept apart from the draws so a rasterizer never sees a tag and pays
+/// nothing for one (D-66); a vector writer interleaves the two by `at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedTag {
+    /// The index in [`ResolvedScene::draws`] the event comes before. Events
+    /// at the same index come in the order listed.
+    pub at: u32,
+    /// The tag, for [`crate::Scene::content_tag`].
+    pub tag: u32,
+    /// True for the opening, false for the closing.
+    pub begin: bool,
+}
+
 /// A layer, with the range of draws it spans.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedLayer {
@@ -222,6 +237,9 @@ pub struct ResolveStats {
     pub masks: usize,
     /// Layers left open by the scene and closed here.
     pub unclosed_layers: usize,
+    /// Content tag closings dropped or supplied to keep tags balanced and
+    /// nested within layers. Zero for a scene from `SceneBuilder`.
+    pub repaired_tags: usize,
 }
 
 /// The output of stage 2.
@@ -236,6 +254,7 @@ pub struct ResolvedScene<'a> {
     layers: &'a [ResolvedLayer],
     clips: &'a [ResolvedClip],
     masks: &'a [ClipMask],
+    tags: &'a [ResolvedTag],
     stats: ResolveStats,
 }
 
@@ -265,6 +284,13 @@ impl<'a> ResolvedScene<'a> {
     #[inline]
     pub fn masks(&self) -> &'a [ClipMask] {
         self.masks
+    }
+
+    /// Content tag openings and closings, in order, balanced and nested
+    /// strictly within layers — whatever the scene held (D-65).
+    #[inline]
+    pub fn tags(&self) -> &'a [ResolvedTag] {
+        self.tags
     }
 
     #[inline]
@@ -298,7 +324,15 @@ pub struct Resolver {
     clips: Vec<ResolvedClip>,
     masks: Vec<ClipMask>,
     stack: Vec<Open>,
+    tags: TagLists,
     stats: ResolveStats,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TagLists {
+    events: Vec<ResolvedTag>,
+    /// Open content tags, innermost last.
+    open: Vec<u32>,
 }
 
 /// A layer that has been opened and not yet closed.
@@ -309,6 +343,8 @@ struct Open {
     first_draw: u32,
     /// Union of the bounds of everything inside, before clipping.
     bounds: Rect,
+    /// How many content tags were open outside this layer.
+    tags_outside: usize,
 }
 
 impl Resolver {
@@ -336,6 +372,8 @@ impl Resolver {
         self.clips.clear();
         self.masks.clear();
         self.stack.clear();
+        self.tags.events.clear();
+        self.tags.open.clear();
         self.stats = ResolveStats::default();
 
         // Clip 0 is the root: the visible region. Every draw indexes a real
@@ -357,6 +395,8 @@ impl Resolver {
             match kind {
                 DrawKind::PushLayer => self.open_layer(scene, params, tag.payload),
                 DrawKind::PopLayer => self.close_layer(),
+                DrawKind::BeginTag => self.begin_tag(scene, tag.payload),
+                DrawKind::EndTag => self.end_tag(tag.payload),
                 DrawKind::Fill | DrawKind::Stroke | DrawKind::Glyphs | DrawKind::Image => {
                     self.draw(scene, params, index, kind)
                 }
@@ -370,6 +410,7 @@ impl Resolver {
             self.stats.unclosed_layers += 1;
             self.close_layer();
         }
+        self.close_tags_down_to(0);
 
         self.stats.draws_out = self.draws.len();
         self.stats.layers = self.layers.len();
@@ -381,7 +422,52 @@ impl Resolver {
             layers: &self.layers,
             clips: &self.clips,
             masks: &self.masks,
+            tags: &self.tags.events,
             stats: self.stats,
+        }
+    }
+
+    fn begin_tag(&mut self, scene: &Scene, tag: u32) {
+        if scene.content_tags().get(tag as usize).is_none() {
+            self.stats.dangling += 1;
+            return;
+        }
+        self.tags.open.push(tag);
+        self.tags.events.push(ResolvedTag {
+            at: self.draws.len() as u32,
+            tag,
+            begin: true,
+        });
+    }
+
+    /// Closes the innermost tag, if it was opened inside the current layer.
+    /// A closing that would cross a layer, or match nothing, is dropped.
+    fn end_tag(&mut self, tag: u32) {
+        let floor = self.stack.last().map_or(0, |open| open.tags_outside);
+        if self.tags.open.len() <= floor || self.tags.open.last() != Some(&tag) {
+            self.stats.repaired_tags += 1;
+            return;
+        }
+        self.tags.open.pop();
+        self.tags.events.push(ResolvedTag {
+            at: self.draws.len() as u32,
+            tag,
+            begin: false,
+        });
+    }
+
+    /// Closes open tags until `depth` remain, so none outlives its layer.
+    fn close_tags_down_to(&mut self, depth: usize) {
+        while self.tags.open.len() > depth {
+            let Some(tag) = self.tags.open.pop() else {
+                return;
+            };
+            self.stats.repaired_tags += 1;
+            self.tags.events.push(ResolvedTag {
+                at: self.draws.len() as u32,
+                tag,
+                begin: false,
+            });
         }
     }
 
@@ -425,6 +511,7 @@ impl Resolver {
             clip,
             first_draw,
             bounds: Rect::NOTHING,
+            tags_outside: self.tags.open.len(),
         });
     }
 
@@ -435,6 +522,7 @@ impl Resolver {
             self.stats.dangling += 1;
             return;
         };
+        self.close_tags_down_to(open.tags_outside);
         let clip_rect = self.clips[open.clip as usize].rect;
         let bounds = open.bounds.intersect(clip_rect);
 
@@ -535,7 +623,9 @@ impl Resolver {
                     Rect::EVERYTHING,
                 )
             }
-            DrawKind::PushLayer | DrawKind::PopLayer => return,
+            DrawKind::PushLayer | DrawKind::PopLayer | DrawKind::BeginTag | DrawKind::EndTag => {
+                return;
+            }
         };
 
         let clip = self.current_clip();

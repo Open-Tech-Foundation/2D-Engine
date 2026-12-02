@@ -169,6 +169,71 @@ impl Paint {
     }
 }
 
+/// Marks a stretch of draws with a structure role and/or a stable ID, for
+/// vector writers: tagged PDF structure, SVG element IDs (D-65). Never drawn.
+///
+/// A tag needs a `role` or an `id` that is non-empty; `alt` and `lang`
+/// qualify one and are not one on their own. Every field is carried exactly
+/// as given — an empty `alt` is how tagged PDF marks a figure decorative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct ContentTag<'t> {
+    /// Structure role, e.g. `"P"`, `"H1"`, `"Figure"`, `"Artifact"`. Not
+    /// interpreted here.
+    pub role: Option<&'t str>,
+    /// Stable identifier, e.g. an SVG element `id`.
+    pub id: Option<&'t str>,
+    /// Alternate text, e.g. PDF `/Alt` on a figure, SVG `<title>` (D-68).
+    pub alt: Option<&'t str>,
+    /// BCP 47 language tag, e.g. `"ta-IN"`, where it differs from the
+    /// document's.
+    pub lang: Option<&'t str>,
+}
+
+impl<'t> ContentTag<'t> {
+    /// A tag with a structure role.
+    pub const fn role(role: &'t str) -> ContentTag<'t> {
+        ContentTag {
+            role: Some(role),
+            id: None,
+            alt: None,
+            lang: None,
+        }
+    }
+
+    /// A tag with an identifier.
+    pub const fn id(id: &'t str) -> ContentTag<'t> {
+        ContentTag {
+            role: None,
+            id: Some(id),
+            alt: None,
+            lang: None,
+        }
+    }
+
+    /// The same tag, with an identifier.
+    pub const fn with_id(mut self, id: &'t str) -> ContentTag<'t> {
+        self.id = Some(id);
+        self
+    }
+
+    /// The same tag, with alternate text.
+    pub const fn with_alt(mut self, alt: &'t str) -> ContentTag<'t> {
+        self.alt = Some(alt);
+        self
+    }
+
+    /// The same tag, with a language.
+    pub const fn with_lang(mut self, lang: &'t str) -> ContentTag<'t> {
+        self.lang = Some(lang);
+        self
+    }
+
+    /// True when the tag names something: a non-empty role or ID.
+    pub fn is_named(&self) -> bool {
+        self.role.is_some_and(|r| !r.is_empty()) || self.id.is_some_and(|i| !i.is_empty())
+    }
+}
+
 /// How a draw overprints (D-76). Carried to vector writers and ignored when
 /// rasterizing; simulating it is Q-11.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

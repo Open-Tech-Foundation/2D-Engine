@@ -25,14 +25,14 @@ use crate::handles::{
     StrokeRef, TransformRef, VariationsRef,
 };
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, DrawKind, DrawTag, FLAG_EVEN_ODD, FLAG_OVERPRINT,
-    FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LayerDesc,
-    NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc,
-    PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
+    FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER,
+    JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc,
+    PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::style::{
-    ColorStop, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint, PaintColor, Sampling,
-    SourceText, StrokeStyle,
+    ColorStop, ContentTag, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint, PaintColor,
+    Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 
@@ -97,6 +97,8 @@ pub struct Scene {
     pub(crate) print_colors: Vec<PrintColorDesc>,
     /// Spot colour names, as runs of `text`. Indexed by [`SpotRef`].
     pub(crate) spots: Vec<RunRec>,
+    /// Content tags opened by `BeginTag` draws (D-65); strings in `text`.
+    pub(crate) content_tags: Vec<ContentTagDesc>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
 }
@@ -124,6 +126,7 @@ pub struct SceneMemory {
     pub clusters: usize,
     pub print_colors: usize,
     pub spots: usize,
+    pub content_tags: usize,
 }
 
 impl SceneMemory {
@@ -149,6 +152,7 @@ impl SceneMemory {
             + self.clusters
             + self.print_colors
             + self.spots
+            + self.content_tags
     }
 }
 
@@ -210,6 +214,7 @@ impl Scene {
         self.clusters.clear();
         self.print_colors.clear();
         self.spots.clear();
+        self.content_tags.clear();
         // `unit` deliberately survives: it is a property of the surface, not
         // of the frame.
     }
@@ -246,6 +251,7 @@ impl Scene {
             clusters: bytes(&self.clusters),
             print_colors: bytes(&self.print_colors),
             spots: bytes(&self.spots),
+            content_tags: bytes(&self.content_tags),
         }
     }
 
@@ -416,6 +422,34 @@ impl Scene {
         Some(SourceText { text, clusters })
     }
 
+    /// The content tag a `BeginTag` or `EndTag` draw names (D-65), or `None`
+    /// for an index this scene does not hold.
+    pub fn content_tag(&self, index: u32) -> Option<ContentTag<'_>> {
+        let desc = self.content_tags.get(index as usize)?;
+        Some(ContentTag {
+            role: self.text_run(desc.role),
+            id: self.text_run(desc.id),
+            alt: self.text_run(desc.alt),
+            lang: self.text_run(desc.lang),
+        })
+    }
+
+    /// A run of `text` as a string; `None` when absent or out of range.
+    fn text_run(&self, run: RunRec) -> Option<&str> {
+        if run.offset == NO_REF {
+            return None;
+        }
+        let start = run.offset as usize;
+        core::str::from_utf8(self.text.get(start..start.checked_add(run.len as usize)?)?).ok()
+    }
+
+    /// The raw content-tag records. Not public API (Doc 02 §8).
+    #[doc(hidden)]
+    #[inline]
+    pub fn content_tags(&self) -> &[ContentTagDesc] {
+        &self.content_tags
+    }
+
     /// A solid paint's colour as it was given: RGB, CMYK or a spot (D-64).
     /// `None` for a paint that is not a solid.
     pub fn paint_color(&self, desc: &PaintDesc) -> Option<PaintColor> {
@@ -543,6 +577,7 @@ impl Scene {
         hasher.write(bytemuck::cast_slice(&self.clusters));
         hasher.write(bytemuck::cast_slice(&self.print_colors));
         hasher.write(bytemuck::cast_slice(&self.spots));
+        hasher.write(bytemuck::cast_slice(&self.content_tags));
         hasher.finish()
     }
 }
@@ -1162,6 +1197,52 @@ impl Scene {
             transform: NO_REF,
             paint: NO_REF,
             payload: layer,
+            aux: NO_REF,
+        });
+    }
+
+    /// Opens a content tag, returning its index. Never drawn (D-66).
+    pub fn encode_begin_tag(&mut self, tag: &ContentTag<'_>) -> u32 {
+        let index = self.content_tags.len() as u32;
+        let desc = ContentTagDesc {
+            role: self.push_text(tag.role),
+            id: self.push_text(tag.id),
+            alt: self.push_text(tag.alt),
+            lang: self.push_text(tag.lang),
+        };
+        self.content_tags.push(desc);
+        self.push_tag_marker(DrawKind::BeginTag, index);
+        index
+    }
+
+    /// Closes the content tag at `index`.
+    pub fn encode_end_tag(&mut self, index: u32) {
+        self.push_tag_marker(DrawKind::EndTag, index);
+    }
+
+    fn push_text(&mut self, text: Option<&str>) -> RunRec {
+        let Some(text) = text else {
+            return RunRec {
+                offset: NO_REF,
+                len: 0,
+            };
+        };
+        let offset = self.text.len() as u32;
+        self.text.extend_from_slice(text.as_bytes());
+        RunRec {
+            offset,
+            len: text.len() as u32,
+        }
+    }
+
+    fn push_tag_marker(&mut self, kind: DrawKind, index: u32) {
+        self.tags.push(DrawTag {
+            kind: kind.to_u8(),
+            flags: 0,
+            reserved: 0,
+            transform: NO_REF,
+            paint: NO_REF,
+            payload: index,
             aux: NO_REF,
         });
     }

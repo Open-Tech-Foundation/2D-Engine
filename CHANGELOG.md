@@ -540,6 +540,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never applied to RGB), malformed tables refused before the target is
   touched, overprint changing no byte, and **two golden cases**
   (`print_*`).
+- **TV.8** — Draws and layers can be marked with content tags for tagged,
+  accessible PDF and SVG element IDs (D-65, D-80). `push_tag(&ContentTag)`
+  / `pop_tag` take a role and/or ID plus optional `alt` and `lang`, all
+  carried exactly as given (an empty `alt` included). Tags nest strictly with
+  layers and each other: `UnbalancedTag` for a stray pop or a tag and layer
+  crossing, `EmptyTag` without a non-empty role or ID, `TagDepthExceeded`
+  past `MAX_TAG_DEPTH` (256). Dropping the builder closes open tags
+  innermost first; `finish()` reports them. Tags are `BeginTag`/`EndTag`
+  entries in the draw stream with strings in the new `content_tags` buffer
+  (format version 4, 22 buffers); `Scene::content_tag` reads one back.
+  Stage 2 lists them in `ResolvedScene::tags()` apart from the draws, so the
+  rasterizer never sees one — a **`ci/invariants.sh` gate** keeps it that
+  way — and repairs a hand-built scene's crossing or unclosed tags
+  (`ResolveStats::repaired_tags`). `CpuRenderer` now holds its resolver
+  boxed: with the tag lists inline it moved the hot workspaces and cost
+  `rounded_rects` 3% in same-machine A/B runs, as D-75 found for the clip
+  mask (the scene crate itself stays free of `Box`, per I-2). **Tests:** nesting read back from the
+  stream, through stage 2 and the byte format; alt and lang (Tamil, Hindi,
+  empty) unchanged; every `EmptyTag` and `UnbalancedTag` case, with refused
+  calls leaving no trace; drop and `finish`; the depth bound; tags kept
+  around culled draws and counted in the content hash; stage 2 repairs;
+  decode corruption; **encoding and resolving tags allocating nothing**;
+  the builder fuzz pushing and popping random tags and checking strict
+  nesting; and a tagged scene rendering **byte-identical to the
+  `clip_nested_four_deep` golden**, with the same statistics.
 
 ### Changed
 

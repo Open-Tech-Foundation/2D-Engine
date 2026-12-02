@@ -84,8 +84,11 @@ pub struct Scene {
     text:       Vec<u8>,
     /// Glyph → source-text cluster offsets, one per glyph (§6, D-63).
     clusters:   Vec<u32>,
-    /// Content tag push/pop records (§5, D-65).
-    tags:       Vec<TagDesc>,
+    /// Spot colour names, as runs of `text` (D-64).
+    spots:      Vec<RunRec>,
+    /// Content tags: role, ID, alt and lang as runs of `text` (§5, D-65).
+    /// Opened and closed by `BeginTag`/`EndTag` entries in `tags` (D-80).
+    content_tags: Vec<ContentTagDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
 }
@@ -419,9 +422,12 @@ pub enum EncodeError {
     InvalidSourceText,
     /// `pop_tag` with no open tag, or a tag and a layer crossing.
     UnbalancedTag,
-    /// A tag with neither role nor ID.
+    /// A tag with neither a non-empty role nor a non-empty ID.
     /// (`alt` and `lang` qualify a tag; alone they are not one.)
     EmptyTag,
+    /// Tag nesting exceeded `MAX_TAG_DEPTH` (256), the bound that lets the
+    /// builder track open tags without allocating (I-9, D-80).
+    TagDepthExceeded { max: u32 },
     /// Tint outside 0..=1, or a CMYK component outside 0..=1.
     InvalidColor,
 }
@@ -462,6 +468,10 @@ pub struct ContentTag<'t> {
     pub lang: Option<&'t str>,
 }
 ```
+
+`push_tag` records every field as given: a present-but-empty `alt` is carried (tagged PDF uses it to mark a figure decorative), and `finish()` reports a tag left open as `UnbalancedTag` (or `UnbalancedLayer` if a layer was open too).
+
+Stage 2 lists tag openings and closings apart from the draws — `ResolvedScene::tags()`, each with the draw index it comes before — so a rasterizer never iterates one (D-66, D-80). A culled draw drops; the tags around it stay. A hand-built scene whose tags cross layers or never close is repaired there, as unclosed layers are.
 
 Tags and layers nest strictly: a tag pushed inside a layer is popped before the layer. That maps onto PDF marked content (which cannot cross a transparency group) and onto SVG `<g>` alike. Dropping a builder closes open tags as it closes layers (D-25). Tags are never drawn and never cost raster work (D-66).
 

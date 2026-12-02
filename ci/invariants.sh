@@ -123,6 +123,13 @@ check TV.7 'the raster path never reads overprint' \
     otf-2d-engine-raster/src \
     otf-2d-engine-cpu/src
 
+# D-65, D-66 / TV.8 — content tags are carried for vector writers. Stage 2
+# lists them apart from the draws, and the raster path never reads them.
+check TV.8 'the raster path never reads content tags' \
+    '\b(content_tags?|ContentTag|ResolvedTag|BeginTag|EndTag|tag_depth)\b' \
+    otf-2d-engine-raster/src \
+    otf-2d-engine-cpu/src
+
 # Doc 01 §6 / T1.5 — stage 2 feeds the vector seam, so its output must stay
 # resolution-independent. Flattening and its tolerance belong to stage 3.
 check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \

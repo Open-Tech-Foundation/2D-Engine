@@ -14,9 +14,10 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
 use otf_2d_engine_scene::{
-    ColorStop, Dash, DrawOptions, EncodeError, Extend, FillRule, FontRef, Glyph, GlyphOptions,
-    ImageRef, Join, NO_REF, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene,
-    SceneBuilder, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
+    ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend, FillRule, FontRef,
+    Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId, OverprintMode, Paint, PaintColor,
+    ResolveParams, Resolver, Sampling, Scene, SceneBuilder, SourceText, SpotRef, StopsRef,
+    StrokeStyle, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -59,6 +60,9 @@ enum Op {
         clip: Option<PathSpec>,
     },
     PopLayer,
+    /// Each field picked from a few strings, empty ones included, or absent.
+    PushTag([Option<u8>; 4]),
+    PopTag,
     InternStops(Vec<(f32, [u8; 4])>),
     InternVariations(Vec<f32>),
     Node(Vec<Op>),
@@ -255,6 +259,16 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             )
         }
         Op::PopLayer => sb.pop_layer(),
+        Op::PushTag(fields) => {
+            let pick = |f: Option<u8>| f.map(|i| ["", "P", "ஒரு", "figure-1"][i as usize % 4]);
+            sb.push_tag(&ContentTag {
+                role: pick(fields[0]),
+                id: pick(fields[1]),
+                alt: pick(fields[2]),
+                lang: pick(fields[3]),
+            })
+        }
+        Op::PopTag => sb.pop_tag(),
         Op::InternStops(stops) => {
             let stops: Vec<ColorStop> = stops
                 .iter()
@@ -382,6 +396,8 @@ fn arb_op() -> impl Strategy<Value = Op> {
             }
         ),
         Just(Op::PopLayer),
+        prop::array::uniform4(prop::option::of(any::<u8>())).prop_map(Op::PushTag),
+        Just(Op::PopTag),
         prop::collection::vec((arb_f32(), any::<[u8; 4]>()), 0..4).prop_map(Op::InternStops),
         prop::collection::vec(arb_f32(), 0..4).prop_map(Op::InternVariations),
     ];
@@ -403,6 +419,37 @@ fn assert_sound(scene: &Scene) {
     for layer in scene.layers() {
         assert_ne!(layer.pop_tag, NO_REF, "a layer was left open");
     }
+    // Layers and content tags nest strictly, each closing its own opening.
+    let mut open: Vec<(u8, u32)> = Vec::new();
+    for tag in scene.tags() {
+        match DrawKind::from_u8(tag.kind) {
+            Some(DrawKind::PushLayer) | Some(DrawKind::BeginTag) => {
+                open.push((tag.kind, tag.payload))
+            }
+            Some(DrawKind::PopLayer) => {
+                assert_eq!(open.pop(), Some((DrawKind::PushLayer.to_u8(), tag.payload)))
+            }
+            Some(DrawKind::EndTag) => {
+                assert_eq!(open.pop(), Some((DrawKind::BeginTag.to_u8(), tag.payload)))
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty(), "something was left open: {open:?}");
+    for index in 0..scene.content_tags().len() {
+        assert!(
+            scene
+                .content_tag(index as u32)
+                .is_some_and(|t| t.is_named())
+        );
+    }
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(
+        scene,
+        &ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 64.0, 64.0)),
+    );
+    assert_eq!(resolved.stats().repaired_tags, 0);
+    assert_eq!(resolved.stats().unclosed_layers, 0);
     for node in scene.node_descs() {
         assert!(node.tag_offset as usize + node.tag_len as usize <= scene.tags().len());
         assert!(node.parent == NO_REF || (node.parent as usize) < scene.node_descs().len());

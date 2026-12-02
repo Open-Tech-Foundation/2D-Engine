@@ -25,9 +25,9 @@ use bytemuck::Pod;
 
 use crate::handles::NO_REF;
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, DrawKind, DrawTag, GlyphRec, GlyphRunDesc,
-    LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PrintColorDesc,
-    RunRec, ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, GlyphRec,
+    GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc,
+    PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -38,14 +38,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 21;
+const BUFFER_COUNT: usize = 22;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -73,6 +73,7 @@ fn layout_id() -> u32 {
         size_of::<NodeDesc>(),
         size_of::<RunRec>(),
         size_of::<PrintColorDesc>(),
+        size_of::<ContentTagDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -239,6 +240,7 @@ impl Scene {
             self.clusters.len() as u64,
             self.print_colors.len() as u64,
             self.spots.len() as u64,
+            self.content_tags.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -266,6 +268,7 @@ impl Scene {
         push_buffer(out, start, &self.clusters);
         push_buffer(out, start, &self.print_colors);
         push_buffer(out, start, &self.spots);
+        push_buffer(out, start, &self.content_tags);
     }
 }
 
@@ -403,6 +406,7 @@ impl Scene {
             clusters: reader.buffer(counts[18])?,
             print_colors: reader.buffer(counts[19])?,
             spots: reader.buffer(counts[20])?,
+            content_tags: reader.buffer(counts[21])?,
             unit,
         };
         scene.validate()?;
@@ -426,6 +430,30 @@ impl Scene {
             let name = &self.text[start..start + run.len as usize];
             if name.is_empty() || core::str::from_utf8(name).is_err() {
                 return invalid("spots", i);
+            }
+        }
+
+        for (i, tag) in self.content_tags.iter().enumerate() {
+            let mut named = false;
+            for (field, run) in [tag.role, tag.id, tag.alt, tag.lang]
+                .into_iter()
+                .enumerate()
+            {
+                if run.offset == NO_REF {
+                    continue;
+                }
+                if !spans(run.offset, run.len, self.text.len()) {
+                    return dangling("content_tags", i);
+                }
+                let start = run.offset as usize;
+                if core::str::from_utf8(&self.text[start..start + run.len as usize]).is_err() {
+                    return invalid("content_tags", i);
+                }
+                // Role or ID, non-empty: what `push_tag` demands.
+                named |= field < 2 && run.len > 0;
+            }
+            if !named {
+                return invalid("content_tags", i);
             }
         }
 
@@ -559,6 +587,9 @@ impl Scene {
                 DrawKind::Image => true,
                 DrawKind::PushLayer | DrawKind::PopLayer => {
                     optional(tag.payload, self.layers.len())
+                }
+                DrawKind::BeginTag | DrawKind::EndTag => {
+                    (tag.payload as usize) < self.content_tags.len()
                 }
             };
             let aux_ok = match kind {

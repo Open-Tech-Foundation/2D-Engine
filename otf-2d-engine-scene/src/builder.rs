@@ -31,8 +31,8 @@ use crate::handles::{
 };
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, Dash, DrawOptions, FillRule, Glyph, GlyphOptions, Join, Paint, PaintColor, Sampling,
-    SourceText, StrokeStyle,
+    ColorStop, ContentTag, Dash, DrawOptions, FillRule, Glyph, GlyphOptions, Join, Paint,
+    PaintColor, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -43,6 +43,13 @@ use crate::style::{
 /// at a kilobyte, which is what lets it be a fixed-size array and allocate
 /// nothing.
 pub const MAX_LAYER_DEPTH: u32 = 256;
+
+/// The deepest content tags may nest (D-65).
+///
+/// Tags cost no raster work, but the builder tracks them in a fixed-size
+/// array so it allocates nothing (I-9). Structure trees nest a few levels;
+/// 256 is far past any real document.
+pub const MAX_TAG_DEPTH: u32 = 256;
 
 /// The most points one path may contribute.
 ///
@@ -83,6 +90,19 @@ pub enum EncodeError {
         /// The limit that was hit.
         max: u32,
     },
+    /// [`SceneBuilder::pop_tag`] with no tag open; a tag and a layer
+    /// crossing (a pop that would close one while the other, opened inside
+    /// it, is still open); or [`SceneBuilder::finish`] with a tag still open
+    /// (D-65).
+    UnbalancedTag,
+    /// A [`ContentTag`] with neither a role nor an ID. `alt` and `lang`
+    /// qualify a tag; alone they are not one.
+    EmptyTag,
+    /// Tag nesting exceeded [`MAX_TAG_DEPTH`].
+    TagDepthExceeded {
+        /// The limit that was hit.
+        max: u32,
+    },
     /// A path exceeded [`MAX_PATH_POINTS`], or a run would push an arena
     /// buffer past the `u32` addressing every handle depends on.
     PathTooLarge {
@@ -107,6 +127,9 @@ impl fmt::Display for EncodeError {
             Self::NonFiniteCoordinate => write!(f, "coordinate is not finite"),
             Self::UnbalancedLayer => write!(f, "layer push and pop are unbalanced"),
             Self::LayerDepthExceeded { max } => write!(f, "layer nesting exceeds {max}"),
+            Self::UnbalancedTag => write!(f, "content tags and layers do not nest"),
+            Self::EmptyTag => write!(f, "content tag has neither a role nor an ID"),
+            Self::TagDepthExceeded { max } => write!(f, "content tag nesting exceeds {max}"),
             Self::PathTooLarge { limit } => write!(f, "path exceeds the limit of {limit} elements"),
             Self::InvalidGlyphRun => write!(f, "glyph run is empty or malformed"),
             Self::InvalidSourceText => {
@@ -145,14 +168,25 @@ pub struct SceneBuilder<'a> {
     /// [`MAX_LAYER_DEPTH`] makes the bound structural.
     open_layers: [u32; MAX_LAYER_DEPTH as usize],
     depth: usize,
+    /// Content tags currently open, innermost last, each with the layer
+    /// depth it was opened at — which is how crossing is detected.
+    open_tags: [OpenTag; MAX_TAG_DEPTH as usize],
+    tag_depth: usize,
     /// The innermost open node, or [`NO_REF`].
     current_node: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OpenTag {
+    index: u32,
+    layers: usize,
 }
 
 impl fmt::Debug for SceneBuilder<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SceneBuilder")
             .field("depth", &self.depth)
+            .field("tag_depth", &self.tag_depth)
             .field("current_node", &self.current_node)
             .finish_non_exhaustive()
     }
@@ -165,6 +199,8 @@ impl<'a> SceneBuilder<'a> {
             scene,
             open_layers: [NO_REF; MAX_LAYER_DEPTH as usize],
             depth: 0,
+            open_tags: [OpenTag::default(); MAX_TAG_DEPTH as usize],
+            tag_depth: 0,
             current_node: NO_REF,
         }
     }
@@ -181,27 +217,52 @@ impl<'a> SceneBuilder<'a> {
         self.depth
     }
 
-    /// Closes any layers still open and reports whether it had to.
+    /// How many content tags are currently open.
+    #[inline]
+    pub fn tag_depth(&self) -> usize {
+        self.tag_depth
+    }
+
+    /// Closes any layers and tags still open and reports whether it had to:
+    /// [`EncodeError::UnbalancedLayer`] if a layer was open, otherwise
+    /// [`EncodeError::UnbalancedTag`] if a tag was.
     ///
     /// Calling this is optional — dropping the builder does the same closing —
     /// but it is the only way to learn that the consumer's pushes and pops did
     /// not match.
     pub fn finish(mut self) -> Result<(), EncodeError> {
-        if self.close_open_layers() {
+        let (layers, tags) = self.close_open();
+        if layers {
             return Err(EncodeError::UnbalancedLayer);
+        }
+        if tags {
+            return Err(EncodeError::UnbalancedTag);
         }
         Ok(())
     }
 
-    /// Pops every open layer. Returns true if there was anything to pop.
-    fn close_open_layers(&mut self) -> bool {
-        let had_open = self.depth > 0;
-        while self.depth > 0 {
-            self.depth -= 1;
-            let layer = self.open_layers[self.depth];
-            self.scene.encode_pop_layer(layer);
+    /// Closes every open layer and tag, innermost first, so what is encoded
+    /// still nests. Returns whether any layer, and any tag, was open.
+    fn close_open(&mut self) -> (bool, bool) {
+        let had = (self.depth > 0, self.tag_depth > 0);
+        loop {
+            if self.innermost_is_tag() {
+                self.tag_depth -= 1;
+                let tag = self.open_tags[self.tag_depth];
+                self.scene.encode_end_tag(tag.index);
+            } else if self.depth > 0 {
+                self.depth -= 1;
+                let layer = self.open_layers[self.depth];
+                self.scene.encode_pop_layer(layer);
+            } else {
+                return had;
+            }
         }
-        had_open
+    }
+
+    /// True when the innermost open scope is a tag rather than a layer.
+    fn innermost_is_tag(&self) -> bool {
+        self.tag_depth > 0 && self.open_tags[self.tag_depth - 1].layers == self.depth
     }
 
     // ------------------------------------------------------------ interning
@@ -438,12 +499,58 @@ impl<'a> SceneBuilder<'a> {
     }
 
     /// Closes the innermost open layer.
+    ///
+    /// [`EncodeError::UnbalancedTag`] if a tag opened inside it is still
+    /// open: tags and layers nest strictly (D-65).
     pub fn pop_layer(&mut self) -> Result<(), EncodeError> {
         if self.depth == 0 {
             return Err(EncodeError::UnbalancedLayer);
         }
+        if self.innermost_is_tag() {
+            return Err(EncodeError::UnbalancedTag);
+        }
         self.depth -= 1;
         self.scene.encode_pop_layer(self.open_layers[self.depth]);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ tags
+
+    /// Marks the draws until the matching [`SceneBuilder::pop_tag`] with a
+    /// role and/or ID, for vector writers (D-65). Tags nest strictly with
+    /// layers and with each other, and are never drawn (D-66).
+    pub fn push_tag(&mut self, tag: &ContentTag<'_>) -> Result<(), EncodeError> {
+        if !tag.is_named() {
+            return Err(EncodeError::EmptyTag);
+        }
+        if self.tag_depth >= MAX_TAG_DEPTH as usize {
+            return Err(EncodeError::TagDepthExceeded { max: MAX_TAG_DEPTH });
+        }
+        let len = [tag.role, tag.id, tag.alt, tag.lang]
+            .iter()
+            .fold(0usize, |sum, s| sum.saturating_add(s.map_or(0, str::len)));
+        check_room(self.scene.text_data().len(), len)?;
+
+        let index = self.scene.encode_begin_tag(tag);
+        self.open_tags[self.tag_depth] = OpenTag {
+            index,
+            layers: self.depth,
+        };
+        self.tag_depth += 1;
+        Ok(())
+    }
+
+    /// Closes the innermost open tag.
+    ///
+    /// [`EncodeError::UnbalancedTag`] with no tag open, or if a layer opened
+    /// inside the tag is still open.
+    pub fn pop_tag(&mut self) -> Result<(), EncodeError> {
+        if !self.innermost_is_tag() {
+            return Err(EncodeError::UnbalancedTag);
+        }
+        self.tag_depth -= 1;
+        self.scene
+            .encode_end_tag(self.open_tags[self.tag_depth].index);
         Ok(())
     }
 
@@ -557,7 +664,7 @@ impl Drop for SceneBuilder<'_> {
     /// reaching stage 6 would be a panic or a leaked scratch buffer; neither
     /// is acceptable under I-8.
     fn drop(&mut self) {
-        self.close_open_layers();
+        self.close_open();
     }
 }
 

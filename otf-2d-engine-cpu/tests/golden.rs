@@ -15,8 +15,8 @@ mod support;
 use otf_2d_engine_color::{Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, Dash, Extend, FillRule, Join, Paint, PaintColor, SceneBuilder, StopsRef,
-    StrokeStyle,
+    Cap, ColorStop, ContentTag, Dash, Extend, FillRule, Join, Paint, PaintColor, SceneBuilder,
+    StopsRef, StrokeStyle,
 };
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
@@ -48,6 +48,73 @@ fn sunset(sb: &mut SceneBuilder<'_>) -> StopsRef {
 }
 
 const EXTENDS: [Extend; 3] = [Extend::Pad, Extend::Repeat, Extend::Reflect];
+
+/// A star, a rotated square, a disc and a rect, nested: the painted region is
+/// the intersection of all four. With `tagged`, content tags wrap every
+/// layer and draw — which must change no pixel (TV.8, D-66).
+fn nested_four_deep(sb: &mut SceneBuilder<'_>, tagged: bool) {
+    let tag = |sb: &mut SceneBuilder<'_>, tag: ContentTag<'_>| {
+        if tagged {
+            sb.push_tag(&tag).expect("push_tag");
+        }
+    };
+    let untag = |sb: &mut SceneBuilder<'_>| {
+        if tagged {
+            sb.pop_tag().expect("pop_tag");
+        }
+    };
+    let square = PathBuilder::new()
+        .rect(Rect::new(-30.0, -30.0, 30.0, 30.0))
+        .build();
+    let disc = PathBuilder::new()
+        .circle(Point::new(56.0, 44.0), 32.0)
+        .build();
+    let clips = [
+        (Affine::IDENTITY, star((48.0, 48.0), 46.0, 5)),
+        (
+            Affine::rotate(0.35).then(Affine::translate(Vec2::new(48.0, 50.0))),
+            square,
+        ),
+        (Affine::IDENTITY, disc),
+        (Affine::IDENTITY, rect(6.0, 20.5, 90.0, 96.0)),
+    ];
+    tag(
+        sb,
+        ContentTag::role("Figure")
+            .with_alt("Nested clips")
+            .with_lang("ta-IN"),
+    );
+    for (transform, path) in &clips {
+        let _ = sb.push_layer(
+            otf_2d_engine_color::BlendMode::SrcOver,
+            1.0,
+            *transform,
+            Some(path),
+        );
+        tag(sb, ContentTag::id("clip-level"));
+    }
+    tag(sb, ContentTag::role("Artifact"));
+    let _ = sb.fill(
+        FillRule::NonZero,
+        Affine::IDENTITY,
+        &accent(),
+        &rect(0.0, 0.0, 96.0, 96.0),
+    );
+    untag(sb);
+    tag(sb, ContentTag::role("P").with_id("band"));
+    let _ = sb.fill(
+        FillRule::NonZero,
+        Affine::IDENTITY,
+        &ink(),
+        &rect(0.0, 56.0, 96.0, 64.0),
+    );
+    untag(sb);
+    for _ in 0..clips.len() {
+        untag(sb);
+        let _ = sb.pop_layer();
+    }
+    untag(sb);
+}
 
 fn suite() -> GoldenSuite {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
@@ -436,24 +503,7 @@ fn suite() -> GoldenSuite {
             let _ = sb.pop_layer();
         };
         clip_nested_four_deep (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
-            // A star, a rotated square, a disc and a rect, nested: the
-            // painted region is the intersection of all four.
-            let square = PathBuilder::new().rect(Rect::new(-30.0, -30.0, 30.0, 30.0)).build();
-            let disc = PathBuilder::new().circle(Point::new(56.0, 44.0), 32.0).build();
-            let clips = [
-                (Affine::IDENTITY, star((48.0, 48.0), 46.0, 5)),
-                (Affine::rotate(0.35).then(Affine::translate(Vec2::new(48.0, 50.0))), square),
-                (Affine::IDENTITY, disc),
-                (Affine::IDENTITY, rect(6.0, 20.5, 90.0, 96.0)),
-            ];
-            for (transform, path) in &clips {
-                let _ = sb.push_layer(otf_2d_engine_color::BlendMode::SrcOver, 1.0, *transform, Some(path));
-            }
-            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &rect(0.0, 0.0, 96.0, 96.0));
-            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &ink(), &rect(0.0, 56.0, 96.0, 64.0));
-            for _ in 0..clips.len() {
-                let _ = sb.pop_layer();
-            }
+            nested_four_deep(sb, false);
         };
         clip_gradient_and_stroke (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
             // A rounded rect under a skew clips a radial gradient and a thick
@@ -648,4 +698,20 @@ fn golden_corpus() {
         suite.len()
     );
     suite.run_or_panic();
+}
+
+/// TV.8: a scene with content tags rasterizes byte-identically to the golden
+/// of the same scene without them.
+#[test]
+fn content_tags_render_exactly_like_the_untagged_golden() {
+    let golden = Image::read_png(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/clip_nested_four_deep.png"
+    ))
+    .expect("golden");
+    let tagged = render_case(SIZE, SIZE, |sb| nested_four_deep(sb, true)).expect("render");
+    assert!(
+        tagged.data() == golden.data(),
+        "content tags changed the pixels"
+    );
 }

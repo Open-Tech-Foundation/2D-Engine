@@ -11,8 +11,8 @@ use otf_2d_engine_color::{Cmyk, CmykConversion, CmykTableError, Color, ColorSpac
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderError, RenderParams, RenderStats};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions, OverprintMode, Paint,
-    PaintColor, Scene, SceneBuilder, SourceText, StrokeStyle,
+    ColorStop, ContentTag, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions,
+    OverprintMode, Paint, PaintColor, Scene, SceneBuilder, SourceText, StrokeStyle,
 };
 
 const SIZE: u32 = 64;
@@ -377,4 +377,32 @@ fn a_malformed_table_is_an_error_before_anything_is_drawn() {
             "{error:?}: the target was touched before the table was checked"
         );
     }
+}
+
+// ------------------------------------------------------------ TV.8
+
+#[test]
+fn content_tags_do_not_change_a_byte_or_a_statistic() {
+    let draw = |sb: &mut SceneBuilder<'_>, tagged: bool| {
+        let a = PaintColor::from(Color::from_srgb8(206, 68, 44, 255));
+        let b = PaintColor::from(Cmyk::new(0.9, 0.0, 0.6, 0.4));
+        if tagged {
+            sb.push_tag(&ContentTag::role("Document").with_lang("ta-IN"))
+                .unwrap();
+            sb.push_tag(&ContentTag::role("Figure").with_alt(""))
+                .unwrap();
+        }
+        swatches(sb, a, b, &DrawOptions::default());
+        if tagged {
+            sb.pop_tag().unwrap();
+            // A tag around nothing.
+            sb.push_tag(&ContentTag::id("empty")).unwrap();
+            sb.pop_tag().unwrap();
+            sb.pop_tag().unwrap();
+        }
+    };
+    let plain = render(|sb| draw(sb, false));
+    let tagged = render(|sb| draw(sb, true));
+    assert!(plain.0 == tagged.0, "tags changed the pixels");
+    assert_eq!(plain.1, tagged.1, "tags changed the render statistics");
 }
