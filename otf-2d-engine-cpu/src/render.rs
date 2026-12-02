@@ -4,15 +4,15 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use otf_2d_engine_color::{Color, ColorSpace};
-use otf_2d_engine_geom::{Affine, Rect};
+use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::{
-    Binner, DEFAULT_TOLERANCE, DashSpec, FineTables, Flattener, Segment, Simd, SolidPaint, Striper,
-    StrokeSpec, SurfaceSize, TargetMut, ThreadPool, TileGeometry, clip_segments,
-    render_solid_paint,
+    Binner, DEFAULT_TOLERANCE, DashSpec, FineStats, FineTables, Flattener, GradientGeometry,
+    GradientPaint, GradientStop, Segment, Simd, SolidPaint, Striper, StrokeSpec, SurfaceSize,
+    TargetMut, ThreadPool, TileGeometry, clip_segments, render_gradient, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    Cap, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, PaintKind, ResolveParams, ResolvedKind, Resolver,
-    Scene, StrokeDesc, color_from_record,
+    Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, PAINT_FLAG_HAS_FOCAL, PaintDesc,
+    PaintKind, ResolveParams, ResolvedKind, Resolver, Scene, StrokeDesc, color_from_record,
 };
 
 /// Which precision the fine stage works in.
@@ -146,6 +146,9 @@ pub struct CpuRenderer {
     binner: Binner,
     striper: Striper,
     tables: FineTables,
+    /// The current gradient's stops, prepared. Reused across draws, so a
+    /// gradient costs no allocation once it has grown (I-9).
+    stops: Vec<GradientStop>,
 }
 
 impl CpuRenderer {
@@ -226,7 +229,7 @@ impl CpuRenderer {
                 stats.draws_skipped += 1;
                 continue;
             };
-            let Some(paint) = solid_paint(&resolved, draw, target, &self.tables) else {
+            let Some(paint) = draw_paint(&resolved, draw, target, &self.tables) else {
                 stats.draws_skipped += 1;
                 continue;
             };
@@ -276,8 +279,42 @@ impl CpuRenderer {
             let strips = self.striper.generate(&bins, rule);
 
             // Stage 6.
-            let fine =
-                render_solid_paint(target, &strips, &paint, &self.tables, simd, params.threads);
+            let fine = match paint {
+                DrawPaint::Solid(paint) => {
+                    render_solid_paint(target, &strips, &paint, &self.tables, simd, params.threads)
+                }
+                DrawPaint::Gradient {
+                    geometry,
+                    extend,
+                    desc,
+                } => {
+                    GradientStop::prepare_into(
+                        resolved.scene().paint_stops(desc).iter().map(|stop| {
+                            (stop.offset, color_from_record(stop.color, stop.color_space))
+                        }),
+                        &mut self.stops,
+                    );
+                    match GradientPaint::new(
+                        geometry,
+                        extend,
+                        draw.transform,
+                        &self.stops,
+                        target.format(),
+                    ) {
+                        Some(gradient) => render_gradient(
+                            target,
+                            &strips,
+                            &gradient,
+                            &self.tables,
+                            simd,
+                            params.threads,
+                        ),
+                        // No stops, or a transform with no inverse: nothing to
+                        // paint, and the draw covered nothing anyway.
+                        None => FineStats::default(),
+                    }
+                }
+            };
             stats.alpha_pixels += fine.pixels_blended;
             stats.solid_pixels += fine.pixels_stored;
             stats.draws_resolved += 1;
@@ -294,11 +331,10 @@ impl CpuRenderer {
             + core::mem::size_of_val(&self.clipped[..])
             + self.binner.memory_usage()
             + self.striper.memory_usage()
+            + self.stops.capacity() * core::mem::size_of::<GradientStop>()
     }
 }
 
-/// The solid paint a fill uses, or `None` when the paint is one this build
-/// does not implement yet.
 /// The stroke style, as stage 3 asks for it.
 ///
 /// The scene stores the discriminants flat, so this is where they become the
@@ -333,24 +369,74 @@ fn cap_from(discriminant: u32) -> Cap {
     }
 }
 
-fn solid_paint(
-    resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
+/// A draw's paint, as stage 6 takes it.
+enum DrawPaint<'a> {
+    Solid(SolidPaint),
+    /// Stops are prepared at stage 6, into the renderer's reused buffer.
+    Gradient {
+        geometry: GradientGeometry,
+        extend: Extend,
+        desc: &'a PaintDesc,
+    },
+}
+
+/// The paint a draw uses, or `None` when it is one this build does not
+/// implement yet — images are T3.6 — or has no paint at all.
+fn draw_paint<'a>(
+    resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
     target: &TargetMut<'_>,
     tables: &FineTables,
-) -> Option<SolidPaint> {
+) -> Option<DrawPaint<'a>> {
     let desc = draw
         .paint
         .get()
         .and_then(|index| resolved.scene().paints().get(index))?;
-    if PaintKind::from_u32(desc.kind)? != PaintKind::Solid {
-        // Gradients are T3.4, images T3.6.
-        return None;
+    let [g0, g1, g2, g3, g4, _] = desc.geometry;
+    match PaintKind::from_u32(desc.kind)? {
+        PaintKind::Solid => {
+            let color = color_from_record(desc.color, desc.color_space);
+            Some(DrawPaint::Solid(SolidPaint::new(
+                color.convert_to(ColorSpace::Srgb),
+                target.format(),
+                tables,
+            )))
+        }
+        PaintKind::LinearGradient => Some(DrawPaint::Gradient {
+            geometry: GradientGeometry::Linear {
+                start: Point::new(g0, g1),
+                end: Point::new(g2, g3),
+            },
+            extend: extend_from(desc.mode),
+            desc,
+        }),
+        PaintKind::RadialGradient => {
+            let center = Point::new(g0, g1);
+            let focal = if desc.flags & PAINT_FLAG_HAS_FOCAL != 0 {
+                Point::new(g3, g4)
+            } else {
+                center
+            };
+            Some(DrawPaint::Gradient {
+                geometry: GradientGeometry::Radial {
+                    center,
+                    radius: g2,
+                    focal,
+                },
+                extend: extend_from(desc.mode),
+                desc,
+            })
+        }
+        PaintKind::Image => None,
     }
-    let color = color_from_record(desc.color, desc.color_space);
-    Some(SolidPaint::new(
-        color.convert_to(ColorSpace::Srgb),
-        target.format(),
-        tables,
-    ))
+}
+
+/// The extend mode a paint record stores; an unknown one is `Pad`, which
+/// holds the end stops and so is never wildly wrong.
+fn extend_from(mode: u32) -> Extend {
+    match mode {
+        1 => Extend::Repeat,
+        2 => Extend::Reflect,
+        _ => Extend::Pad,
+    }
 }

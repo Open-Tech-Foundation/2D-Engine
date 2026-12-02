@@ -48,6 +48,7 @@ unary! {
     sin => sin;
     cos => cos;
     ceil => ceil;
+    floor => floor;
 }
 
 binary! {

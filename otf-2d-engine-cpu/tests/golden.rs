@@ -1,5 +1,5 @@
-//! The golden-image corpus for solid fills (T2.6), strokes (T3.2) and dashes
-//! (T3.3).
+//! The golden-image corpus for solid fills (T2.6), strokes (T3.2), dashes
+//! (T3.3) and gradients (T3.4).
 //!
 //! Cases are registered explicitly — no macro registry, no link-time
 //! collection — so the corpus is a list you can read. Each renders twice, with
@@ -12,8 +12,11 @@
 
 mod support;
 
+use otf_2d_engine_color::Color;
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, RectRadii, Vec2};
-use otf_2d_engine_scene::{Cap, Dash, FillRule, Join, SceneBuilder, StrokeStyle};
+use otf_2d_engine_scene::{
+    Cap, ColorStop, Dash, Extend, FillRule, Join, Paint, SceneBuilder, StopsRef, StrokeStyle,
+};
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
 
@@ -32,6 +35,18 @@ macro_rules! golden {
         )*
     };
 }
+
+/// Three stops with a translucent middle, used by every gradient case.
+fn sunset(sb: &mut SceneBuilder<'_>) -> StopsRef {
+    sb.intern_stops(&[
+        ColorStop::new(0.0, Color::from_srgb8(206, 68, 44, 255)),
+        ColorStop::new(0.5, Color::from_srgb8(24, 42, 96, 160)),
+        ColorStop::new(1.0, Color::from_srgb8(250, 220, 90, 255)),
+    ])
+    .expect("stops")
+}
+
+const EXTENDS: [Extend; 3] = [Extend::Pad, Extend::Repeat, Extend::Reflect];
 
 fn suite() -> GoldenSuite {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
@@ -344,6 +359,90 @@ fn suite() -> GoldenSuite {
                 .build();
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &path);
             let _ = sb.stroke(&StrokeStyle::new(6.0), Affine::IDENTITY, &ink(), &path);
+        };
+
+        // ---- Gradients (T3.4) ----
+        gradient_linear_extends (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Pad, repeat and reflect, top to bottom, on a diagonal axis a
+            // third of the bar long.
+            let stops = sunset(sb);
+            for (index, extend) in EXTENDS.into_iter().enumerate() {
+                let y = 8.0 + index as f64 * 28.0;
+                let paint = Paint::LinearGradient {
+                    start: Point::new(30.0, y),
+                    end: Point::new(50.0, y + 12.0),
+                    stops,
+                    extend,
+                };
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(6.0, y, 90.0, y + 24.0));
+            }
+        };
+        gradient_radial_extends (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            let stops = sunset(sb);
+            for (index, extend) in EXTENDS.into_iter().enumerate() {
+                let centre = Point::new(18.0 + index as f64 * 30.0, 48.0);
+                let paint = Paint::RadialGradient { center: centre, radius: 7.0, focal: None, stops, extend };
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint,
+                    &PathBuilder::new().circle(centre, 14.0).build());
+            }
+        };
+        gradient_focal (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Left: the focal point off-centre inside the circle. Right: the
+            // focal point outside it, which paints only the cone between them.
+            let stops = sunset(sb);
+            let paint = Paint::RadialGradient {
+                center: Point::new(26.0, 48.0),
+                radius: 20.0,
+                focal: Some(Point::new(18.0, 40.0)),
+                stops,
+                extend: Extend::Pad,
+            };
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(4.0, 26.0, 48.0, 70.0));
+            let paint = Paint::RadialGradient {
+                center: Point::new(80.0, 48.0),
+                radius: 10.0,
+                focal: Some(Point::new(52.0, 48.0)),
+                stops,
+                extend: Extend::Pad,
+            };
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(50.0, 20.0, 94.0, 76.0));
+        };
+        gradient_hard_stops_and_alpha (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Stripes behind show what the translucent stops let through; the
+            // hard stop at the middle is a clean edge.
+            for column in 0..6 {
+                let x = column as f64 * 16.0;
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &ink(), &rect(x, 0.0, x + 8.0, 96.0));
+            }
+            let stops = sb.intern_stops(&[
+                ColorStop::new(0.0, Color::from_srgb8(206, 68, 44, 255)),
+                ColorStop::new(0.5, Color::from_srgb8(206, 68, 44, 0)),
+                ColorStop::new(0.5, Color::from_srgb8(250, 220, 90, 255)),
+                ColorStop::new(1.0, Color::from_srgb8(250, 220, 90, 40)),
+            ]).expect("stops");
+            let paint = Paint::LinearGradient {
+                start: Point::new(8.0, 0.0),
+                end: Point::new(88.0, 0.0),
+                stops,
+                extend: Extend::Pad,
+            };
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(4.0, 24.0, 92.0, 72.0));
+        };
+        gradient_on_a_transformed_stroke (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // The gradient lives in the path's coordinates, so the rotation and
+            // uneven scale carry it along with the ring.
+            let stops = sunset(sb);
+            let paint = Paint::LinearGradient {
+                start: Point::new(-20.0, 0.0),
+                end: Point::new(20.0, 0.0),
+                stops,
+                extend: Extend::Reflect,
+            };
+            let ring = PathBuilder::new().circle(Point::new(0.0, 0.0), 22.0).build();
+            let transform = Affine::new([1.6, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .then(Affine::rotate(0.6))
+                .then(Affine::translate(Vec2::new(48.0, 48.0)));
+            let _ = sb.stroke(&StrokeStyle::new(9.0), transform, &paint, &ring);
         };
 
         // ---- Dashes (T3.3) ----

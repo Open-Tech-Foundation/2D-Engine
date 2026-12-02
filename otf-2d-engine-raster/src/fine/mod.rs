@@ -24,6 +24,7 @@
 //! storage, bandwidth and float arithmetic, not the transfer function.
 
 mod dispatch;
+mod gradient;
 mod tables;
 
 #[cfg(all(feature = "std", target_arch = "x86_64"))]
@@ -32,6 +33,7 @@ mod avx2;
 use otf_2d_engine_color::{Color, ColorSpace};
 
 pub use dispatch::Simd;
+pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 
 use crate::pixels::{PixelFormat, TargetMut, quantize};
@@ -132,13 +134,60 @@ pub fn render_solid_paint(
 ) -> FineStats {
     let simd = simd.resolve();
     let width = target.width();
+    let stats = count(strips, width, paint.opaque, simd);
+    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
+        render_band(rows, stride, width, strips, paint, tables, simd, band);
+    });
+    stats
+}
+
+/// Composites a gradient through `strips` into `target`.
+///
+/// Evaluated pixel by pixel inside the loop, never into a buffer first (Doc 01
+/// §4). There is one implementation for every [`Simd`] choice — see the
+/// `gradient` module — so the statistics report the choice made and the
+/// pixels cannot depend on it.
+pub fn render_gradient(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &GradientPaint<'_>,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    let simd = simd.resolve();
+    let width = target.width();
+    // A gradient is never stored straight: its colour changes pixel to pixel,
+    // and even an opaque one goes through the blend.
+    let stats = count(strips, width, false, simd);
+    let band_height = strips.geometry().height as u32;
+    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
+        render_gradient_band(
+            rows,
+            stride,
+            width,
+            band_height,
+            strips,
+            paint,
+            tables,
+            band,
+        );
+    });
+    stats
+}
+
+/// Hands every band the strips reach to `task`, through the caller's pool.
+fn dispatch_bands(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    pool: Option<&dyn ThreadPool>,
+    task: &(dyn Fn(&mut [u8], usize, u32) + Sync),
+) {
     let stride = target.stride();
     let band_height = strips.geometry().height as u32;
-    let stats = count(strips, width, paint, simd);
-
     let chunk = stride * band_height as usize;
     if chunk == 0 {
-        return stats;
+        return;
     }
     // Only the bands the strips actually reach are dispatched. Walking every
     // band of the surface for every draw would make a frame cost
@@ -146,37 +195,87 @@ pub fn render_solid_paint(
     // difference between a UI of small shapes being cheap and being quadratic
     // in the window size.
     let (Some(first), Some(last)) = (strips.strips().first(), strips.strips().last()) else {
-        return stats;
+        return;
     };
     let first_band = first.band as usize;
     let data = target.rows_mut();
     let start = first_band * chunk;
     let end = ((last.band as usize + 1) * chunk).min(data.len());
     if start >= end {
-        return stats;
+        return;
     }
 
     // Each band is a whole run of scanlines written by exactly one worker, so
     // no two workers ever touch the same byte and the result cannot depend on
     // the schedule.
-    let task = move |band: usize, rows: &mut [u8]| {
-        render_band(
-            rows,
-            stride,
-            width,
-            strips,
-            paint,
-            tables,
-            simd,
-            (band + first_band) as u32,
-        );
+    let per_band = move |band: usize, rows: &mut [u8]| {
+        task(rows, stride, (band + first_band) as u32);
     };
     let data = &mut data[start..end];
     match pool {
-        Some(pool) => pool.dispatch_chunks(data, chunk, &task),
-        None => SerialPool.dispatch_chunks(data, chunk, &task),
+        Some(pool) => pool.dispatch_chunks(data, chunk, &per_band),
+        None => SerialPool.dispatch_chunks(data, chunk, &per_band),
     }
-    stats
+}
+
+/// Renders one band of a gradient into its own rows.
+#[allow(clippy::too_many_arguments)]
+fn render_gradient_band(
+    rows: &mut [u8],
+    stride: usize,
+    width: u32,
+    band_height: u32,
+    strips: &Strips<'_>,
+    paint: &GradientPaint<'_>,
+    tables: &FineTables,
+    band: u32,
+) {
+    let available = rows.len() / stride.max(1);
+    for strip in strips.band_strips(band) {
+        let alphas = strips.strip_alphas(strip);
+        let span_width = strip.width.min(width.saturating_sub(strip.x));
+        if span_width == 0 {
+            continue;
+        }
+        for row in 0..(strip.rows as usize).min(available) {
+            let start = row * stride + strip.x as usize * 4;
+            let end = start + span_width as usize * 4;
+            let Some(span) = rows.get_mut(start..end) else {
+                continue;
+            };
+            let y = band * band_height + row as u32;
+            let pixels = span.as_chunks_mut::<4>().0;
+            match strip.kind {
+                StripKind::Uniform { .. } => {
+                    let coverage = alphas.get(row).copied().unwrap_or(0);
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let cov = tables.coverage(coverage);
+                    for (column, pixel) in pixels.iter_mut().enumerate() {
+                        if let Some(levels) = paint.levels_at(strip.x + column as u32, y, tables) {
+                            blend_levels(pixel, &levels, tables, cov);
+                        }
+                    }
+                }
+                StripKind::Alpha { .. } => {
+                    let row_start = row * strip.width as usize;
+                    let row_end = row_start + span_width as usize;
+                    let Some(coverage) = alphas.get(row_start..row_end) else {
+                        continue;
+                    };
+                    for (column, (pixel, &alpha)) in pixels.iter_mut().zip(coverage).enumerate() {
+                        if alpha == 0 {
+                            continue;
+                        }
+                        if let Some(levels) = paint.levels_at(strip.x + column as u32, y, tables) {
+                            blend_levels(pixel, &levels, tables, tables.coverage(alpha));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Renders one band into its own rows.
@@ -233,7 +332,7 @@ fn render_band(
 ///
 /// Serial and exact, so workers need no shared counters: the statistics are a
 /// property of the strip list, not of who rendered it.
-fn count(strips: &Strips<'_>, width: u32, paint: &SolidPaint, simd: Simd) -> FineStats {
+fn count(strips: &Strips<'_>, width: u32, opaque: bool, simd: Simd) -> FineStats {
     let mut stats = FineStats {
         simd,
         ..FineStats::default()
@@ -248,7 +347,7 @@ fn count(strips: &Strips<'_>, width: u32, paint: &SolidPaint, simd: Simd) -> Fin
             match strip.kind {
                 StripKind::Uniform { .. } => match alphas.get(row).copied().unwrap_or(0) {
                     0 => {}
-                    255 if paint.opaque => stats.pixels_stored += span,
+                    255 if opaque => stats.pixels_stored += span,
                     _ => stats.pixels_blended += span,
                 },
                 StripKind::Alpha { .. } => stats.pixels_blended += span,
@@ -386,11 +485,19 @@ fn blend_coverage(
 /// differently.
 #[inline]
 pub(crate) fn blend_pixel(pixel: &mut [u8], paint: &SolidPaint, tables: &FineTables, cov: u32) {
-    let alpha = scale(paint.levels[3], cov);
+    blend_levels(pixel, &paint.levels, tables, cov);
+}
+
+/// Source-over of premultiplied linear `levels`, in target byte order. The
+/// operation every paint ends in: a solid supplies the same levels to every
+/// pixel, a gradient its own to each.
+#[inline]
+pub(crate) fn blend_levels(pixel: &mut [u8], levels: &[u32; 4], tables: &FineTables, cov: u32) {
+    let alpha = scale(levels[3], cov);
     let inverse = LINEAR_SCALE - alpha;
 
     for (slot, byte) in pixel.iter_mut().enumerate().take(3) {
-        let source = scale(paint.levels[slot], cov);
+        let source = scale(levels[slot], cov);
         let destination = tables.decode(*byte);
         let blended = source + scale(destination, inverse);
         *byte = tables.encode(blended.min(LINEAR_SCALE));

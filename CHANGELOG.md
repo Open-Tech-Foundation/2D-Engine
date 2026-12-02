@@ -432,6 +432,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **`ci/invariants.sh` gate** keeps the word out of binning, strips and the
   fine raster. **`stroke/dashed_ribbons_1080p`** benchmarks it: 26.1 ms
   against 23.4 ms for the same ribbons solid.
+- **T3.4** — Linear and radial gradients with pad, repeat and reflect, evaluated
+  per pixel inside the fine loop — no gradient buffer exists at any point. A
+  pixel centre is carried back through the draw's inverse transform; a linear
+  gradient folds that and its axis into one affine function of the pixel, a
+  radial one solves the two-point conical quadratic from the focal point to
+  the circle, taking the larger root (Canvas 2D / SVG 2), so a focal point
+  outside the circle paints only its cone. Stops are interpolated in
+  gamma-encoded sRGB, premultiplied (D-71), rounded to the target byte, then
+  composited in linear light like any colour; out-of-order offsets are raised
+  to the stop before (CSS), and a gradient with no extent paints its last
+  stop. One scalar kernel serves every `Simd` choice (D-72). Stops are
+  prepared into a buffer the renderer reuses. Solids and gradients now share
+  the band dispatch and the blend (`blend_levels`); every existing golden is
+  unchanged. **Unit tests** cover the extend folds, the conical solve (centred,
+  focal, outside the cone) and stop preparation; **twelve end-to-end tests**
+  check exact bytes — black to white hits `round(255·t)` in every column,
+  fading to transparent leaves no tint — plus extends, hard stops, ordering,
+  radial symmetry, focal placement, degenerate geometry, transforms, strokes,
+  thread and SIMD independence, and **a second frame allocating nothing**.
+  **Five golden cases** (`gradient_*`) cover each extend mode, linear and
+  radial, focal points inside and outside, hard stops over translucency, and
+  a gradient on a transformed stroke.
 
 ### Changed
 
