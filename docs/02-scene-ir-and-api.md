@@ -38,7 +38,6 @@ Keep this list short and defend additions.
 |---|---|---|
 | `bytemuck` | POD casts for arena buffers | Avoids unsafe transmutes |
 | `smallvec` | Small stack-allocated vecs | Hot-path allocation avoidance |
-| `rustc-hash` | Fast non-cryptographic hashing | Cache keys |
 | `otf-fonts-core` | Font loading and outline extraction | Sibling OTF project over Fontations (`skrifa`, `read-fonts`); do not write a font parser. Closes Q-03 |
 | `otf-fonts-shape`, `otf-fonts-layout` | Shaping and text boxes | **Front-end crates only**; never a core dependency |
 

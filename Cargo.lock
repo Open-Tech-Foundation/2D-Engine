@@ -389,7 +389,6 @@ dependencies = [
  "otf-2d-engine-geom",
  "otf-2d-engine-raster",
  "otf-2d-engine-scene",
- "rustc-hash",
 ]
 
 [[package]]
@@ -444,7 +443,6 @@ dependencies = [
  "otf-2d-engine-geom",
  "otf-2d-engine-testing",
  "proptest",
- "rustc-hash",
  "smallvec",
  "static_assertions",
 ]
@@ -622,12 +620,6 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
-
-[[package]]
-name = "rustc-hash"
-version = "2.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 
 [[package]]
 name = "rustix"

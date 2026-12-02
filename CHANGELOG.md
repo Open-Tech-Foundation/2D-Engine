@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   colour call `f64`'s maths directly, the rasterizer's `math` module is a thin
   set of free functions over it, and the `no_std` CI job and task are removed.
   Pixels, statistics and the 407 tests are unchanged.
+- **`rustc-hash`** (D-83). `Scene::content_hash` uses our own FxHash
+  (`hash.rs`, rustc's original word mix), with tests for determinism, order,
+  tail lengths and that every input bit reaches the output. The `cache` crate
+  declared the dependency but never used it.
 
 ### Fixed
 

@@ -18,12 +18,12 @@ use core::hash::Hasher;
 
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ColorSpace, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathShape, PathVerb, Point, Rect};
-use rustc_hash::FxHasher;
 
 use crate::handles::{
     FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef, StopsRef,
     StrokeRef, TransformRef, VariationsRef,
 };
+use crate::hash::FxHasher;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER,

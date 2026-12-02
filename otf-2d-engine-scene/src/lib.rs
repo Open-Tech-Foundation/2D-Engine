@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod builder;
 mod handles;
+mod hash;
 mod records;
 mod resolve;
 mod scene;
