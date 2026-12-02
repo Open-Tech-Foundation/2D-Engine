@@ -11,11 +11,12 @@
 //! where byte-level fuzzing belongs, and `decode_robustness.rs` covers it.
 
 use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
 use otf_2d_engine_scene::{
-    ColorStop, Dash, EncodeError, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Join,
-    NO_REF, NodeId, Paint, Sampling, Scene, SceneBuilder, SourceText, StopsRef, StrokeStyle,
-    VariationsRef,
+    ColorStop, Dash, DrawOptions, EncodeError, Extend, FillRule, FontRef, Glyph, GlyphOptions,
+    ImageRef, Join, NO_REF, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene,
+    SceneBuilder, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -29,7 +30,11 @@ enum Op {
         transform: [f64; 6],
         paint: PaintSpec,
         path: PathSpec,
+        /// 0 none, 1 standard, 2 nonzero.
+        overprint: u8,
     },
+    /// Interns one of a few spot names, so later spot paints can name it.
+    Spot(u8),
     Stroke {
         style: StrokeSpec,
         transform: [f64; 6],
@@ -62,6 +67,13 @@ enum Op {
 #[derive(Debug, Clone)]
 enum PaintSpec {
     Solid([u8; 4]),
+    /// Components drawn from the whole `f32` range: mostly invalid.
+    Cmyk([f32; 5]),
+    /// A spot handle that may or may not have been interned, at any tint.
+    Spot {
+        spot: u32,
+        tint: f32,
+    },
     Linear {
         start: (f64, f64),
         end: (f64, f64),
@@ -110,7 +122,13 @@ fn color(rgba: [u8; 4]) -> Color {
 
 fn paint(spec: &PaintSpec) -> Paint {
     match spec {
-        PaintSpec::Solid(rgba) => Paint::Solid(color(*rgba)),
+        PaintSpec::Solid(rgba) => Paint::Solid(color(*rgba).into()),
+        PaintSpec::Cmyk([c, m, y, k, a]) => Paint::solid(Cmyk::new(*c, *m, *y, *k).with_alpha(*a)),
+        PaintSpec::Spot { spot, tint } => Paint::Solid(PaintColor::Spot {
+            spot: SpotRef::new(*spot),
+            tint: *tint,
+            alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.5, 1.0, 0.0)),
+        }),
         PaintSpec::Linear { start, end, stops } => Paint::LinearGradient {
             start: Point::new(start.0, start.1),
             end: Point::new(end.0, end.1),
@@ -154,18 +172,33 @@ fn stroke(spec: &StrokeSpec) -> StrokeStyle {
 /// on the generated input.
 fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
     let outcome: Result<(), EncodeError> = match op {
+        Op::Spot(name) => sb
+            .spot(["Gold", "PANTONE 185 C", "Varnish", ""][*name as usize % 4])
+            .map(|_| ()),
         Op::Fill {
             even_odd,
             transform,
             paint: p,
             path,
+            overprint,
         } => {
             let rule = if *even_odd {
                 FillRule::EvenOdd
             } else {
                 FillRule::NonZero
             };
-            sb.fill(rule, Affine::new(*transform), &paint(p), &build_path(path))
+            let options = match overprint % 3 {
+                0 => DrawOptions::default(),
+                1 => DrawOptions::overprint(OverprintMode::Standard),
+                _ => DrawOptions::overprint(OverprintMode::Nonzero),
+            };
+            sb.fill_with(
+                rule,
+                Affine::new(*transform),
+                &paint(p),
+                &build_path(path),
+                &options,
+            )
         }
         Op::Stroke {
             style,
@@ -264,6 +297,13 @@ fn arb_path() -> impl Strategy<Value = PathSpec> {
 fn arb_paint() -> impl Strategy<Value = PaintSpec> {
     prop_oneof![
         any::<[u8; 4]>().prop_map(PaintSpec::Solid),
+        prop_oneof![
+            prop::array::uniform5(0.0f32..=1.0),
+            prop::array::uniform5(arb_f32())
+        ]
+        .prop_map(PaintSpec::Cmyk),
+        (0u32..4, prop_oneof![0.0f32..=1.0, arb_f32()])
+            .prop_map(|(spot, tint)| PaintSpec::Spot { spot, tint }),
         ((arb_f64(), arb_f64()), (arb_f64(), arb_f64()), 0u32..4)
             .prop_map(|(start, end, stops)| PaintSpec::Linear { start, end, stops }),
         (
@@ -293,14 +333,21 @@ fn arb_stroke() -> impl Strategy<Value = StrokeSpec> {
 
 fn arb_op() -> impl Strategy<Value = Op> {
     let leaf = prop_oneof![
-        (any::<bool>(), arb_affine(), arb_paint(), arb_path()).prop_map(
-            |(even_odd, transform, paint, path)| Op::Fill {
+        (
+            any::<bool>(),
+            arb_affine(),
+            arb_paint(),
+            arb_path(),
+            any::<u8>()
+        )
+            .prop_map(|(even_odd, transform, paint, path, overprint)| Op::Fill {
                 even_odd,
                 transform,
                 paint,
-                path
-            }
-        ),
+                path,
+                overprint,
+            }),
+        any::<u8>().prop_map(Op::Spot),
         (arb_stroke(), arb_affine(), arb_paint(), arb_path()).prop_map(
             |(style, transform, paint, path)| Op::Stroke {
                 style,

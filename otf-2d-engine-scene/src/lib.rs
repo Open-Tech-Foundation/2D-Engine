@@ -21,13 +21,14 @@ pub use builder::{
     EncodeError, MAX_GLYPHS_PER_RUN, MAX_LAYER_DEPTH, MAX_PATH_POINTS, NodeScope, SceneBuilder,
 };
 pub use handles::{
-    FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef,
+    FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef,
     StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
 pub use records::{
-    ColorStopRec, DrawKind, DrawTag, FLAG_EVEN_ODD, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER,
-    JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathDesc, RunRec,
-    ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, DrawKind, DrawTag, FLAG_EVEN_ODD, FLAG_OVERPRINT,
+    FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LayerDesc,
+    NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc,
+    PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 pub use resolve::{
     ClipMask, ResolveParams, ResolveStats, ResolvedClip, ResolvedDraw, ResolvedKind, ResolvedLayer,
@@ -36,7 +37,7 @@ pub use resolve::{
 pub use scene::{PathView, Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
-    Cap, ColorStop, Dash, Extend, FillRule, Glyph, GlyphOptions, Hinting, Join, Paint, Sampling,
-    SourceText, StrokeStyle,
+    Cap, ColorStop, Dash, DrawOptions, Extend, FillRule, Glyph, GlyphOptions, Hinting, Join,
+    OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 pub use unit::SceneUnit;

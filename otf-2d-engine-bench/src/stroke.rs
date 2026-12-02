@@ -20,7 +20,7 @@ const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
 
 fn ink() -> Paint {
-    Paint::Solid(Color::from_srgb8(24, 42, 96, 255))
+    Paint::Solid(Color::from_srgb8(24, 42, 96, 255).into())
 }
 
 fn scene_of(paths: Vec<(Path, StrokeStyle)>) -> Scene {

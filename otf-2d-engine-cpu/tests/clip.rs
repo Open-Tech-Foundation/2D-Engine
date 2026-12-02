@@ -21,7 +21,7 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [206, 68, 44, 255];
 
 fn red() -> Paint {
-    Paint::Solid(Color::from_srgb8(206, 68, 44, 255))
+    Paint::Solid(Color::from_srgb8(206, 68, 44, 255).into())
 }
 
 struct Render {
@@ -488,7 +488,7 @@ fn busy_scene(sb: &mut SceneBuilder<'_>) {
     sb.stroke(
         &StrokeStyle::new(7.0),
         Affine::IDENTITY,
-        &Paint::Solid(Color::from_srgb8(250, 220, 90, 200)),
+        &Paint::Solid(Color::from_srgb8(250, 220, 90, 200).into()),
         &wave.build(),
     )
     .unwrap();

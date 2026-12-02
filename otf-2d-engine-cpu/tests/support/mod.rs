@@ -12,12 +12,12 @@ use otf_2d_engine_testing::image::Image;
 
 /// The dark blue every case draws with unless it says otherwise.
 pub fn ink() -> Paint {
-    Paint::Solid(Color::from_srgb8(24, 42, 96, 255))
+    Paint::Solid(Color::from_srgb8(24, 42, 96, 255).into())
 }
 
 /// A second, clearly distinguishable colour.
 pub fn accent() -> Paint {
-    Paint::Solid(Color::from_srgb8(206, 68, 44, 255))
+    Paint::Solid(Color::from_srgb8(206, 68, 44, 255).into())
 }
 
 pub fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Path {

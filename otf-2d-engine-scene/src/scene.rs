@@ -16,21 +16,23 @@
 use alloc::vec::Vec;
 use core::hash::Hasher;
 
-use otf_2d_engine_color::{BlendMode, Color, ColorSpace};
+use otf_2d_engine_color::{BlendMode, Cmyk, Color, ColorSpace, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathShape, PathVerb, Point, Rect};
 use rustc_hash::FxHasher;
 
 use crate::handles::{
-    FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, StopsRef,
+    FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef, StopsRef,
     StrokeRef, TransformRef, VariationsRef,
 };
 use crate::records::{
-    ColorStopRec, DrawKind, DrawTag, FLAG_EVEN_ODD, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER,
-    JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathDesc, RunRec,
-    ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, DrawKind, DrawTag, FLAG_EVEN_ODD, FLAG_OVERPRINT,
+    FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LayerDesc,
+    NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc,
+    PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::style::{
-    ColorStop, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, SourceText, StrokeStyle,
+    ColorStop, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint, PaintColor, Sampling,
+    SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 
@@ -91,6 +93,10 @@ pub struct Scene {
     /// Glyph → source-text cluster byte offsets, one per glyph of a run that
     /// has them (D-63).
     pub(crate) clusters: Vec<u32>,
+    /// CMYK and spot colours as the producer gave them (D-64).
+    pub(crate) print_colors: Vec<PrintColorDesc>,
+    /// Spot colour names, as runs of `text`. Indexed by [`SpotRef`].
+    pub(crate) spots: Vec<RunRec>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
 }
@@ -116,6 +122,8 @@ pub struct SceneMemory {
     pub nodes: usize,
     pub text: usize,
     pub clusters: usize,
+    pub print_colors: usize,
+    pub spots: usize,
 }
 
 impl SceneMemory {
@@ -139,6 +147,8 @@ impl SceneMemory {
             + self.nodes
             + self.text
             + self.clusters
+            + self.print_colors
+            + self.spots
     }
 }
 
@@ -198,6 +208,8 @@ impl Scene {
         self.node_descs.clear();
         self.text.clear();
         self.clusters.clear();
+        self.print_colors.clear();
+        self.spots.clear();
         // `unit` deliberately survives: it is a property of the surface, not
         // of the frame.
     }
@@ -232,6 +244,8 @@ impl Scene {
             nodes: bytes(&self.node_hashes) + bytes(&self.node_descs),
             text: bytes(&self.text),
             clusters: bytes(&self.clusters),
+            print_colors: bytes(&self.print_colors),
+            spots: bytes(&self.spots),
         }
     }
 
@@ -402,6 +416,76 @@ impl Scene {
         Some(SourceText { text, clusters })
     }
 
+    /// A solid paint's colour as it was given: RGB, CMYK or a spot (D-64).
+    /// `None` for a paint that is not a solid.
+    pub fn paint_color(&self, desc: &PaintDesc) -> Option<PaintColor> {
+        (PaintKind::from_u32(desc.kind)? == PaintKind::Solid)
+            .then(|| self.decode_color(desc.color, desc.color_space, desc.print_color))
+    }
+
+    /// A gradient stop's colour as it was given.
+    pub fn stop_color(&self, stop: &ColorStopRec) -> PaintColor {
+        self.decode_color(stop.color, stop.color_space, stop.print_color)
+    }
+
+    /// The name of a spot colour, or `None` for a handle this scene did not
+    /// intern.
+    pub fn spot_name(&self, spot: SpotRef) -> Option<&str> {
+        let run = self.spots.get(spot.get()?)?;
+        let start = run.offset as usize;
+        core::str::from_utf8(self.text.get(start..start.checked_add(run.len as usize)?)?).ok()
+    }
+
+    /// How a draw overprints, if it does (D-76).
+    pub fn draw_overprint(tag: &DrawTag) -> Option<OverprintMode> {
+        if tag.flags & FLAG_OVERPRINT == 0 {
+            None
+        } else if tag.flags & FLAG_OVERPRINT_NONZERO != 0 {
+            Some(OverprintMode::Nonzero)
+        } else {
+            Some(OverprintMode::Standard)
+        }
+    }
+
+    /// Rebuilds a [`PaintColor`] from a record's RGB slot and print index.
+    fn decode_color(&self, rgba: [f32; 4], space: u32, print: u32) -> PaintColor {
+        let rgb = ProcessColor::Rgb(color_from_record(rgba, space));
+        let Some(desc) = (print != NO_REF)
+            .then(|| self.print_colors.get(print as usize))
+            .flatten()
+        else {
+            return PaintColor::Process(rgb);
+        };
+        let [c, m, y, k, a] = desc.cmyk;
+        let cmyk = ProcessColor::Cmyk(Cmyk { c, m, y, k, a });
+        match desc.kind {
+            PRINT_SPOT => PaintColor::Spot {
+                spot: SpotRef::new(desc.spot),
+                tint: desc.tint,
+                alternate: if desc.alternate == ALTERNATE_CMYK {
+                    cmyk
+                } else {
+                    rgb
+                },
+            },
+            _ => PaintColor::Process(cmyk),
+        }
+    }
+
+    /// The raw print-colour records. Not public API (Doc 02 §8).
+    #[doc(hidden)]
+    #[inline]
+    pub fn print_colors(&self) -> &[PrintColorDesc] {
+        &self.print_colors
+    }
+
+    /// The raw spot-name runs. Not public API (Doc 02 §8).
+    #[doc(hidden)]
+    #[inline]
+    pub fn spots(&self) -> &[RunRec] {
+        &self.spots
+    }
+
     /// The raw text buffer. Not public API (Doc 02 §8).
     #[doc(hidden)]
     #[inline]
@@ -457,6 +541,8 @@ impl Scene {
         hasher.write(bytemuck::cast_slice(&self.node_descs));
         hasher.write(&self.text);
         hasher.write(bytemuck::cast_slice(&self.clusters));
+        hasher.write(bytemuck::cast_slice(&self.print_colors));
+        hasher.write(bytemuck::cast_slice(&self.spots));
         hasher.finish()
     }
 }
@@ -614,11 +700,15 @@ impl Scene {
     /// length: a caller can never pair a handle with the wrong count.
     pub fn encode_stops(&mut self, stops: &[ColorStop]) -> StopsRef {
         let offset = self.stops.len() as u32;
-        self.stops.extend(stops.iter().map(|s| ColorStopRec {
-            offset: s.offset,
-            color: s.color.to_premul(),
-            color_space: color_space_to_u32(s.color.space),
-        }));
+        for stop in stops {
+            let (color, color_space, print_color) = self.encode_color(stop.color);
+            self.stops.push(ColorStopRec {
+                offset: stop.offset,
+                color,
+                color_space,
+                print_color,
+            });
+        }
         self.stop_runs.push(RunRec {
             offset,
             len: stops.len() as u32,
@@ -674,6 +764,88 @@ impl Scene {
         PathRef::new((self.paths.len() - 1) as u32)
     }
 
+    /// Interns a spot colour name: the same name gives the same handle.
+    ///
+    /// A linear scan rather than a map, so interning allocates nothing once
+    /// the buffers have grown (I-9); a document names a handful of spots.
+    pub fn encode_spot(&mut self, name: &str) -> SpotRef {
+        let bytes = name.as_bytes();
+        for (index, run) in self.spots.iter().enumerate() {
+            let start = run.offset as usize;
+            if self.text.get(start..start + run.len as usize) == Some(bytes) {
+                return SpotRef::new(index as u32);
+            }
+        }
+        let offset = self.text.len() as u32;
+        self.text.extend_from_slice(bytes);
+        self.spots.push(RunRec {
+            offset,
+            len: bytes.len() as u32,
+        });
+        SpotRef::new((self.spots.len() - 1) as u32)
+    }
+
+    /// Splits a paint colour into the record fields: RGB (premultiplied,
+    /// linear) in the colour slot, CMYK and spots in a print record.
+    fn encode_color(&mut self, color: PaintColor) -> ([f32; 4], u32, u32) {
+        let (rgb, print) = match color {
+            PaintColor::Process(ProcessColor::Rgb(rgb)) => return split_rgb(rgb, NO_REF),
+            PaintColor::Process(ProcessColor::Cmyk(cmyk)) => (
+                None,
+                PrintColorDesc {
+                    kind: PRINT_CMYK,
+                    spot: NO_REF,
+                    tint: 0.0,
+                    alternate: ALTERNATE_RGB,
+                    cmyk: cmyk_array(cmyk),
+                },
+            ),
+            PaintColor::Spot {
+                spot,
+                tint,
+                alternate,
+            } => {
+                let (rgb, alternate, cmyk) = match alternate {
+                    ProcessColor::Rgb(rgb) => (Some(rgb), ALTERNATE_RGB, [0.0; 5]),
+                    ProcessColor::Cmyk(cmyk) => (None, ALTERNATE_CMYK, cmyk_array(cmyk)),
+                };
+                (
+                    rgb,
+                    PrintColorDesc {
+                        kind: PRINT_SPOT,
+                        spot: spot.index(),
+                        tint,
+                        alternate,
+                        cmyk,
+                    },
+                )
+            }
+        };
+        let start = self.print_colors.len().saturating_sub(INTERN_WINDOW);
+        let index = match self.print_colors[start..].iter().position(|p| *p == print) {
+            Some(offset) => start + offset,
+            None => {
+                self.print_colors.push(print);
+                self.print_colors.len() - 1
+            }
+        };
+        match rgb {
+            Some(rgb) => split_rgb(rgb, index as u32),
+            None => ([0.0; 4], color_space_to_u32(ColorSpace::Srgb), index as u32),
+        }
+    }
+
+    /// Marks the most recent draw as overprinting (D-76).
+    pub(crate) fn mark_overprint(&mut self, mode: Option<OverprintMode>) {
+        let Some(mode) = mode else { return };
+        if let Some(tag) = self.tags.last_mut() {
+            tag.flags |= FLAG_OVERPRINT;
+            if mode == OverprintMode::Nonzero {
+                tag.flags |= FLAG_OVERPRINT_NONZERO;
+            }
+        }
+    }
+
     /// Appends a paint, reusing a recent identical entry when there is one.
     ///
     /// A gradient's [`StopsRef`] is resolved against `stop_runs` here. A handle
@@ -689,18 +861,23 @@ impl Scene {
                 .unwrap_or_default()
         };
         let desc = match *paint {
-            Paint::Solid(color) => PaintDesc {
-                kind: PaintKind::Solid.to_u32(),
-                mode: 0,
-                color_space: color_space_to_u32(color.space),
-                flags: 0,
-                color: color.to_premul(),
-                geometry: [0.0; 6],
-                stops_offset: 0,
-                stops_len: 0,
-                image: NO_REF,
-                transform: NO_REF,
-            },
+            Paint::Solid(color) => {
+                let (color, color_space, print_color) = self.encode_color(color);
+                PaintDesc {
+                    kind: PaintKind::Solid.to_u32(),
+                    mode: 0,
+                    color_space,
+                    flags: 0,
+                    color,
+                    geometry: [0.0; 6],
+                    stops_offset: 0,
+                    stops_len: 0,
+                    image: NO_REF,
+                    transform: NO_REF,
+                    print_color,
+                    reserved: 0,
+                }
+            }
             Paint::LinearGradient {
                 start,
                 end,
@@ -717,6 +894,8 @@ impl Scene {
                 stops_len: run(self, stops).len,
                 image: NO_REF,
                 transform: NO_REF,
+                print_color: NO_REF,
+                reserved: 0,
             },
             Paint::RadialGradient {
                 center,
@@ -741,6 +920,8 @@ impl Scene {
                     stops_len: run(self, stops).len,
                     image: NO_REF,
                     transform: NO_REF,
+                    print_color: NO_REF,
+                    reserved: 0,
                 }
             }
             Paint::Image {
@@ -758,6 +939,8 @@ impl Scene {
                 stops_len: 0,
                 image: image.index(),
                 transform: transform.index(),
+                print_color: NO_REF,
+                reserved: 0,
             },
         };
 
@@ -1049,6 +1232,15 @@ fn color_space_to_u32(space: ColorSpace) -> u32 {
         ColorSpace::Rec2020 => 2,
         _ => 0,
     }
+}
+
+/// An RGB colour as the record's colour slot and space, with `print`.
+fn split_rgb(rgb: Color, print: u32) -> ([f32; 4], u32, u32) {
+    (rgb.to_premul(), color_space_to_u32(rgb.space), print)
+}
+
+fn cmyk_array(cmyk: Cmyk) -> [f32; 5] {
+    [cmyk.c, cmyk.m, cmyk.y, cmyk.k, cmyk.a]
 }
 
 /// Decodes `color_space_to_u32`, falling back to sRGB for unknown values.

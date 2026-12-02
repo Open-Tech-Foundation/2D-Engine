@@ -73,6 +73,13 @@ pub struct DrawTag {
 /// Bit 0 of [`DrawTag::flags`] on a `Fill`: set means even-odd.
 pub const FLAG_EVEN_ODD: u8 = 1 << 0;
 
+/// Bit 1 of [`DrawTag::flags`] on a fill, stroke or glyph run: the draw
+/// overprints (D-76). Carried for vector writers; rasterizers ignore it.
+pub const FLAG_OVERPRINT: u8 = 1 << 1;
+
+/// Bit 2: with [`FLAG_OVERPRINT`], the nonzero overprint mode (PDF `OPM 1`).
+pub const FLAG_OVERPRINT_NONZERO: u8 = 1 << 2;
+
 /// Which recognised primitive a path is, if any (Doc 02 §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
@@ -166,7 +173,7 @@ impl PaintKind {
 /// point. Without it the focal coincides with the centre.
 pub const PAINT_FLAG_HAS_FOCAL: u32 = 1 << 0;
 
-/// One paint. 96 bytes, no padding.
+/// One paint. 104 bytes, no padding.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
 #[repr(C)]
 pub struct PaintDesc {
@@ -189,6 +196,11 @@ pub struct PaintDesc {
     pub image: u32,
     /// `TransformRef` for image paints.
     pub transform: u32,
+    /// For a `Solid` whose colour is CMYK or a spot, the index of its
+    /// [`PrintColorDesc`]; `NO_REF` for plain RGB (D-64).
+    pub print_color: u32,
+    /// Reserved. Keeps the record a multiple of eight bytes.
+    pub reserved: u32,
 }
 
 /// A contiguous run inside a densely packed buffer. 8 bytes.
@@ -206,14 +218,47 @@ pub struct RunRec {
     pub len: u32,
 }
 
-/// One gradient stop. 24 bytes.
+/// One gradient stop. 28 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
 #[repr(C)]
 pub struct ColorStopRec {
     pub offset: f32,
-    /// Premultiplied linear RGBA.
+    /// Premultiplied linear RGBA, when the stop's colour (or its spot's
+    /// alternate) is RGB. Zero otherwise.
     pub color: [f32; 4],
     pub color_space: u32,
+    /// [`PrintColorDesc`] index for a CMYK or spot stop, else `NO_REF`.
+    pub print_color: u32,
+}
+
+/// [`PrintColorDesc::kind`]: device CMYK, in `cmyk`.
+pub const PRINT_CMYK: u32 = 0;
+/// [`PrintColorDesc::kind`]: a spot colour at a tint.
+pub const PRINT_SPOT: u32 = 1;
+/// [`PrintColorDesc::alternate`] of a spot: RGB, held by the paint or stop.
+pub const ALTERNATE_RGB: u32 = 0;
+/// [`PrintColorDesc::alternate`] of a spot: CMYK, held in `cmyk`.
+pub const ALTERNATE_CMYK: u32 = 1;
+
+/// A CMYK or spot colour as the producer gave it (D-64). 36 bytes.
+///
+/// An RGB colour — a plain one, or a spot's RGB alternate — stays in the
+/// referencing record's `color`, so the raster path reads RGB the same way
+/// whatever it came wrapped in.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Zeroable, Pod)]
+#[repr(C)]
+pub struct PrintColorDesc {
+    /// [`PRINT_CMYK`] or [`PRINT_SPOT`].
+    pub kind: u32,
+    /// `SpotRef` for a spot, `NO_REF` for CMYK.
+    pub spot: u32,
+    /// The spot's tint, `0..=1`. Unused for CMYK.
+    pub tint: f32,
+    /// A spot's alternate: [`ALTERNATE_RGB`] or [`ALTERNATE_CMYK`]. Unused
+    /// for CMYK.
+    pub alternate: u32,
+    /// `C, M, Y, K, alpha` — the colour itself, or a spot's CMYK alternate.
+    pub cmyk: [f32; 5],
 }
 
 /// One stroke style. 32 bytes.
@@ -333,8 +378,9 @@ mod tests {
         assert_eq!(size_of::<DrawTag>(), 20);
         assert_eq!(size_of::<PathDesc>(), 88);
         assert_eq!(size_of::<TransformRec>(), 48);
-        assert_eq!(size_of::<PaintDesc>(), 96);
-        assert_eq!(size_of::<ColorStopRec>(), 24);
+        assert_eq!(size_of::<PaintDesc>(), 104);
+        assert_eq!(size_of::<ColorStopRec>(), 28);
+        assert_eq!(size_of::<PrintColorDesc>(), 36);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
         assert_eq!(size_of::<GlyphRunDesc>(), 56);

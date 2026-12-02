@@ -25,8 +25,9 @@ use bytemuck::Pod;
 
 use crate::handles::NO_REF;
 use crate::records::{
-    ColorStopRec, DrawKind, DrawTag, GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PaintDesc,
-    PaintKind, PathDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, DrawKind, DrawTag, GlyphRec, GlyphRunDesc,
+    LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PrintColorDesc,
+    RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -37,14 +38,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 19;
+const BUFFER_COUNT: usize = 21;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -71,6 +72,7 @@ fn layout_id() -> u32 {
         size_of::<LayerDesc>(),
         size_of::<NodeDesc>(),
         size_of::<RunRec>(),
+        size_of::<PrintColorDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -120,6 +122,14 @@ pub enum SceneDecodeError {
         /// The record's index.
         index: usize,
     },
+    /// A value the encoder would have refused: a CMYK component or spot tint
+    /// outside `0..=1`, or a spot name that is not UTF-8.
+    InvalidValue {
+        /// Which buffer the record is in.
+        buffer: &'static str,
+        /// The record's index.
+        index: usize,
+    },
     /// A handle points outside the buffer it indexes.
     DanglingReference {
         /// Which buffer the offending record is in.
@@ -153,6 +163,9 @@ impl fmt::Display for SceneDecodeError {
             Self::CountOverflow => write!(f, "scene declares more elements than can be addressed"),
             Self::UnknownDiscriminant { buffer, index } => {
                 write!(f, "unknown discriminant in {buffer}[{index}]")
+            }
+            Self::InvalidValue { buffer, index } => {
+                write!(f, "value out of range in {buffer}[{index}]")
             }
             Self::DanglingReference { buffer, index } => {
                 write!(f, "handle out of range in {buffer}[{index}]")
@@ -224,6 +237,8 @@ impl Scene {
             self.node_descs.len() as u64,
             self.text.len() as u64,
             self.clusters.len() as u64,
+            self.print_colors.len() as u64,
+            self.spots.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -249,6 +264,8 @@ impl Scene {
         push_buffer(out, start, &self.node_descs);
         push_buffer(out, start, &self.text);
         push_buffer(out, start, &self.clusters);
+        push_buffer(out, start, &self.print_colors);
+        push_buffer(out, start, &self.spots);
     }
 }
 
@@ -384,6 +401,8 @@ impl Scene {
             node_descs: reader.buffer(counts[16])?,
             text: reader.buffer(counts[17])?,
             clusters: reader.buffer(counts[18])?,
+            print_colors: reader.buffer(counts[19])?,
+            spots: reader.buffer(counts[20])?,
             unit,
         };
         scene.validate()?;
@@ -397,6 +416,46 @@ impl Scene {
     pub(crate) fn validate(&self) -> Result<(), SceneDecodeError> {
         let dangling = |buffer, index| Err(SceneDecodeError::DanglingReference { buffer, index });
         let unknown = |buffer, index| Err(SceneDecodeError::UnknownDiscriminant { buffer, index });
+        let invalid = |buffer, index| Err(SceneDecodeError::InvalidValue { buffer, index });
+
+        for (i, run) in self.spots.iter().enumerate() {
+            if !spans(run.offset, run.len, self.text.len()) {
+                return dangling("spots", i);
+            }
+            let start = run.offset as usize;
+            let name = &self.text[start..start + run.len as usize];
+            if name.is_empty() || core::str::from_utf8(name).is_err() {
+                return invalid("spots", i);
+            }
+        }
+
+        for (i, print) in self.print_colors.iter().enumerate() {
+            let in_range = |v: f32| (0.0..=1.0).contains(&v);
+            match print.kind {
+                PRINT_CMYK => {}
+                PRINT_SPOT => {
+                    if (print.spot as usize) >= self.spots.len() {
+                        return dangling("print_colors", i);
+                    }
+                    if print.alternate != ALTERNATE_RGB && print.alternate != ALTERNATE_CMYK {
+                        return unknown("print_colors", i);
+                    }
+                    if !in_range(print.tint) {
+                        return invalid("print_colors", i);
+                    }
+                }
+                _ => return unknown("print_colors", i),
+            }
+            let carries_cmyk = print.kind == PRINT_CMYK || print.alternate == ALTERNATE_CMYK;
+            if carries_cmyk && !print.cmyk.iter().all(|&v| in_range(v)) {
+                return invalid("print_colors", i);
+            }
+        }
+        for (i, stop) in self.stops.iter().enumerate() {
+            if !optional(stop.print_color, self.print_colors.len()) {
+                return dangling("stops", i);
+            }
+        }
 
         for (i, path) in self.paths.iter().enumerate() {
             if !spans(path.verb_offset, path.verb_len, self.path_verbs.len())
@@ -416,6 +475,7 @@ impl Scene {
             }
             if !spans(paint.stops_offset, paint.stops_len, self.stops.len())
                 || !optional(paint.transform, self.transforms.len())
+                || !optional(paint.print_color, self.print_colors.len())
             {
                 return dangling("paints", i);
             }

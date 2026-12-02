@@ -13,7 +13,7 @@ fn a_solid_rect_reaches_the_pixmap() {
         sb.fill(
             FillRule::NonZero,
             Affine::IDENTITY,
-            &Paint::Solid(Color::from_srgb8(255, 0, 0, 255)),
+            &Paint::Solid(Color::from_srgb8(255, 0, 0, 255).into()),
             &PathBuilder::new()
                 .rect(Rect::new(4.0, 4.0, 12.0, 12.0))
                 .build(),

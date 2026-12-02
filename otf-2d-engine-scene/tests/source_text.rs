@@ -30,7 +30,7 @@ fn draw(
         FontRef::new(0),
         16.0,
         Affine::IDENTITY,
-        &Paint::Solid(Color::BLACK),
+        &Paint::Solid(Color::BLACK.into()),
         glyphs,
         GlyphOptions::default(),
         text,

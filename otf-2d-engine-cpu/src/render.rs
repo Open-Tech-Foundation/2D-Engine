@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use otf_2d_engine_color::{Color, ColorSpace};
+use otf_2d_engine_color::{CmykConversion, CmykTableError, Color, ColorSpace};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::{
     Binner, CoverageMask, DEFAULT_TOLERANCE, DashSpec, FineStats, FineTables, Flattener,
@@ -12,7 +12,7 @@ use otf_2d_engine_raster::{
     render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, PAINT_FLAG_HAS_FOCAL, PaintDesc,
+    Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL, PaintDesc,
     PaintKind, ResolveParams, ResolvedKind, Resolver, Scene, StrokeDesc, color_from_record,
 };
 
@@ -52,6 +52,10 @@ pub struct RenderParams<'a> {
     pub tile: TileGeometry,
     /// Flattening error in device pixels.
     pub tolerance: f64,
+    /// How CMYK colours become RGB (D-67). `None` is the naive formula into
+    /// sRGB; `otf-pdf` passes a table built from an output-intent profile.
+    /// Checked before anything is drawn.
+    pub cmyk: Option<&'a CmykConversion<'a>>,
 }
 
 impl fmt::Debug for RenderParams<'_> {
@@ -82,6 +86,7 @@ impl RenderParams<'_> {
             simd: Simd::detect(),
             tile: TileGeometry::DEFAULT,
             tolerance: DEFAULT_TOLERANCE,
+            cmyk: None,
         }
     }
 }
@@ -97,6 +102,8 @@ pub enum RenderError {
     },
     /// A pipeline this build does not implement yet.
     UnsupportedPipeline(Pipeline),
+    /// [`RenderParams::cmyk`] cannot be interpolated.
+    InvalidCmykTable(CmykTableError),
 }
 
 impl fmt::Display for RenderError {
@@ -110,6 +117,7 @@ impl fmt::Display for RenderError {
             Self::UnsupportedPipeline(pipeline) => {
                 write!(f, "{pipeline:?} is not implemented in this build")
             }
+            Self::InvalidCmykTable(error) => write!(f, "CMYK conversion: {error}"),
         }
     }
 }
@@ -197,6 +205,9 @@ impl CpuRenderer {
             Pipeline::Auto | Pipeline::U8 => {}
             other => return Err(RenderError::UnsupportedPipeline(other)),
         }
+        if let Some(table) = params.cmyk {
+            table.validate().map_err(RenderError::InvalidCmykTable)?;
+        }
 
         let simd = params.simd.resolve();
         let mut stats = RenderStats {
@@ -245,7 +256,7 @@ impl CpuRenderer {
                 stats.draws_skipped += 1;
                 continue;
             };
-            let Some(paint) = draw_paint(&resolved, draw, target, &self.tables) else {
+            let Some(paint) = draw_paint(&resolved, draw, target, &self.tables, params.cmyk) else {
                 stats.draws_skipped += 1;
                 continue;
             };
@@ -368,7 +379,12 @@ impl CpuRenderer {
                 } => {
                     GradientStop::prepare_into(
                         resolved.scene().paint_stops(desc).iter().map(|stop| {
-                            (stop.offset, color_from_record(stop.color, stop.color_space))
+                            let color = if stop.print_color == NO_REF {
+                                color_from_record(stop.color, stop.color_space)
+                            } else {
+                                print_to_rgb(resolved.scene().stop_color(stop), params.cmyk)
+                            };
+                            (stop.offset, color)
                         }),
                         &mut self.stops,
                     );
@@ -531,11 +547,24 @@ enum DrawPaint<'a> {
 
 /// The paint a draw uses, or `None` when it is one this build does not
 /// implement yet — images are T3.6 — or has no paint at all.
+/// A CMYK or spot colour as RGB: CMYK through `cmyk` (or the naive formula),
+/// a spot as its alternate (D-64). Kept out of line so the RGB path, which
+/// nearly every draw takes, compiles as it did before print colours.
+#[cold]
+#[inline(never)]
+fn print_to_rgb(
+    color: otf_2d_engine_scene::PaintColor,
+    cmyk: Option<&CmykConversion<'_>>,
+) -> Color {
+    color.to_rgb(cmyk)
+}
+
 fn draw_paint<'a>(
     resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
     target: &TargetMut<'_>,
     tables: &FineTables,
+    cmyk: Option<&CmykConversion<'_>>,
 ) -> Option<DrawPaint<'a>> {
     let desc = draw
         .paint
@@ -544,7 +573,11 @@ fn draw_paint<'a>(
     let [g0, g1, g2, g3, g4, _] = desc.geometry;
     match PaintKind::from_u32(desc.kind)? {
         PaintKind::Solid => {
-            let color = color_from_record(desc.color, desc.color_space);
+            let color = if desc.print_color == NO_REF {
+                color_from_record(desc.color, desc.color_space)
+            } else {
+                print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
+            };
             Some(DrawPaint::Solid(SolidPaint::new(
                 color.convert_to(ColorSpace::Srgb),
                 target.format(),

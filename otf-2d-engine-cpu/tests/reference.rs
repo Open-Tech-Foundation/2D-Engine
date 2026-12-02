@@ -42,7 +42,7 @@ use support::{polygon, rect, render_case, render_case_with_tolerance, star};
 const SIZE: u32 = 128;
 
 fn black() -> Paint {
-    Paint::Solid(Color::from_srgb8(0, 0, 0, 255))
+    Paint::Solid(Color::from_srgb8(0, 0, 0, 255).into())
 }
 
 /// Coverage recovered from our render: black over white, blended in linear

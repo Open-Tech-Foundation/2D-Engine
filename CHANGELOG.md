@@ -504,6 +504,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drawing random multi-byte text and offsets, and a render with and without
   text producing the same bytes and statistics (glyphs draw from M4, when
   the same test starts covering them).
+- **TV.7** — Print colours and overprint are carried in the scene and handed
+  back exactly as given, for print, PDF/A and e-invoice writers (D-64,
+  D-76); Q-11 stands, so the rasterizer converts them rather than rendering
+  inks. Colours in solids and gradient stops are now a `PaintColor`: RGB, a
+  `Cmyk` (new in `otf-2d-engine-color`, with alpha), or a spot —
+  `SceneBuilder::spot(name)` interns a name into a `SpotRef`, and a spot
+  carries a tint and an RGB or CMYK alternate. `fill_with`, `stroke_with`
+  and `draw_glyphs_with` take `DrawOptions { overprint }`
+  (`OverprintMode::Standard` / `Nonzero`, PDF OPM 0 / 1), stored as draw-tag
+  flags and carried on `ResolvedDraw::overprint`; the raster path never reads it — a
+  **`ci/invariants.sh` gate** keeps it that way. Readers:
+  `Scene::paint_color`, `stop_color`, `spot_name`, `draw_overprint`.
+  `EncodeError::InvalidColor` rejects CMYK or tints outside `0..=1` (or
+  NaN), empty spot names and dangling spots; decoding rejects the same with
+  the new `SceneDecodeError::InvalidValue`. `RenderParams::cmyk` takes an
+  optional `CmykConversion` grid table (quadrilinear; `otf-pdf` builds it
+  from an output intent), checked before drawing —
+  `RenderError::InvalidCmykTable`; without one CMYK uses the naive formula
+  into sRGB and a spot draws as its alternate. Conversion is out of line
+  (`#[cold]`) behind a check for plain RGB: inline, it slowed
+  `rounded_rects` by 7% in same-machine A/B runs. `Paint::Solid` holds a
+  `PaintColor` (`Paint::solid(x)` or `.into()` from `Color`/`Cmyk`), and
+  `ColorStop::new` is no longer `const`. New arena buffers `print_colors`
+  and `spots`; `PaintDesc` grows to 104 bytes, `ColorStopRec` to 28, and
+  the format to version 3 (21 buffers). **Tests:** CMYK, spot names, tints
+  and alternates read back bit-exact in solids and stops through the byte
+  format, spot interning, every `InvalidColor` path and the range edges,
+  decode corruption of a print record, overprint per draw on fill, stroke
+  and glyphs (and through resolve), **re-encoding print colours allocating
+  nothing**, the builder fuzz drawing random CMYK, spots and overprint; on
+  the CPU, a spot rendering byte-identical to its RGB or CMYK alternate,
+  CMYK matching its naive RGB everywhere and at anchor pixels, a table of
+  the naive formula rendering identically, a caller table honoured (and
+  never applied to RGB), malformed tables refused before the target is
+  touched, overprint changing no byte, and **two golden cases**
+  (`print_*`).
 
 ### Changed
 

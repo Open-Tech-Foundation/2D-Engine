@@ -85,6 +85,9 @@ pub struct ResolvedDraw {
     /// Conservative device-space bounds. [`Rect::EVERYTHING`] when the extent
     /// is not knowable at this stage.
     pub bounds: Rect,
+    /// How the draw overprints (D-76). Carried for vector writers;
+    /// rasterizers ignore it. Always `None` on layer boundaries.
+    pub overprint: Option<crate::style::OverprintMode>,
 }
 
 /// A layer, with the range of draws it spans.
@@ -415,6 +418,7 @@ impl Resolver {
             paint: PaintRef::NONE,
             clip,
             bounds: self.clips[clip as usize].rect,
+            overprint: None,
         });
         self.stack.push(Open {
             layer,
@@ -440,6 +444,7 @@ impl Resolver {
             paint: PaintRef::NONE,
             clip: open.clip,
             bounds,
+            overprint: None,
         });
 
         let draw_len = self.draws.len() as u32 - open.first_draw;
@@ -546,6 +551,7 @@ impl Resolver {
             paint: PaintRef::new(tag.paint),
             clip,
             bounds,
+            overprint: Scene::draw_overprint(&tag),
         });
     }
 

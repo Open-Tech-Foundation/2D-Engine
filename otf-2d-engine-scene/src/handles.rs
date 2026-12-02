@@ -97,6 +97,10 @@ handle! {
     /// a handle so it stays `Send + Sync` and serialisable.
     FontRef
 }
+handle! {
+    /// A named separation, interned by [`crate::SceneBuilder::spot`].
+    SpotRef
+}
 
 /// A caller-supplied stable identity for a reusable subtree (Doc 03 §3).
 ///

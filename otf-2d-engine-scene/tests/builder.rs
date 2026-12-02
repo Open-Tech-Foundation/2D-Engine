@@ -23,7 +23,7 @@ fn square() -> Path {
 }
 
 fn black() -> Paint {
-    Paint::Solid(Color::from_srgb8(0, 0, 0, 255))
+    Paint::Solid(Color::from_srgb8(0, 0, 0, 255).into())
 }
 
 /// Every scene a builder produces must survive full structural validation,

@@ -2,11 +2,11 @@
 //! the encoder. These are public API (Doc 02 §4, §5, §6); the arena records
 //! they encode into are not.
 
-use otf_2d_engine_color::Color;
+use otf_2d_engine_color::{Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::Point;
 use smallvec::SmallVec;
 
-use crate::handles::{ImageRef, StopsRef, TransformRef, VariationsRef};
+use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
 
 /// Which points a fill considers inside the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -41,17 +41,77 @@ pub enum Sampling {
     Bilinear = 1,
 }
 
+/// The colour a solid or a gradient stop paints with (Doc 02 §4).
+///
+/// RGB, device CMYK, or a named spot colour. CMYK and spots are carried to
+/// vector writers as given and converted to RGB only when rasterizing (D-64).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaintColor {
+    Process(ProcessColor),
+    /// A named separation at a tint. `alternate` is the colour at this tint,
+    /// already evaluated by the producer — a PDF tint transform is a function
+    /// the engine does not run. It is what the raster path draws.
+    Spot {
+        spot: SpotRef,
+        /// `0..=1`.
+        tint: f32,
+        alternate: ProcessColor,
+    },
+}
+
+impl PaintColor {
+    /// The colour the raster path draws: RGB as it is, CMYK through `table`
+    /// (or the naive formula), a spot as its alternate.
+    pub fn to_rgb(self, table: Option<&CmykConversion<'_>>) -> Color {
+        self.process().to_rgb(table)
+    }
+
+    /// The process colour a rasterizer draws: the colour, or a spot's
+    /// alternate.
+    pub fn process(self) -> ProcessColor {
+        match self {
+            PaintColor::Process(process)
+            | PaintColor::Spot {
+                alternate: process, ..
+            } => process,
+        }
+    }
+}
+
+impl From<Color> for PaintColor {
+    fn from(color: Color) -> PaintColor {
+        PaintColor::Process(ProcessColor::Rgb(color))
+    }
+}
+
+impl From<Cmyk> for PaintColor {
+    fn from(cmyk: Cmyk) -> PaintColor {
+        PaintColor::Process(ProcessColor::Cmyk(cmyk))
+    }
+}
+
+impl From<ProcessColor> for PaintColor {
+    fn from(process: ProcessColor) -> PaintColor {
+        PaintColor::Process(process)
+    }
+}
+
 /// One stop in a gradient ramp.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorStop {
     /// Position along the gradient, normally in `[0, 1]`.
     pub offset: f32,
-    pub color: Color,
+    /// Any paint colour: a gradient between two CMYK colours reaches a PDF
+    /// writer as one.
+    pub color: PaintColor,
 }
 
 impl ColorStop {
-    pub const fn new(offset: f32, color: Color) -> Self {
-        Self { offset, color }
+    pub fn new(offset: f32, color: impl Into<PaintColor>) -> Self {
+        Self {
+            offset,
+            color: color.into(),
+        }
     }
 }
 
@@ -63,7 +123,7 @@ impl ColorStop {
 /// pointers (I-2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Paint {
-    Solid(Color),
+    Solid(PaintColor),
     LinearGradient {
         start: Point,
         end: Point,
@@ -88,13 +148,55 @@ pub enum Paint {
 impl Paint {
     /// A solid opaque colour from an `0xRRGGBBAA` literal.
     pub fn hex(rgba: u32) -> Paint {
-        Paint::Solid(Color::from_rgba8_hex(rgba))
+        Paint::Solid(Color::from_rgba8_hex(rgba).into())
+    }
+
+    /// A solid paint of any colour.
+    pub fn solid(color: impl Into<PaintColor>) -> Paint {
+        Paint::Solid(color.into())
     }
 
     /// True when this paint covers everything it touches, so anything beneath
     /// it can be skipped. Only solids can answer this without evaluating.
     pub fn is_opaque(&self) -> bool {
-        matches!(self, Paint::Solid(c) if c.is_opaque())
+        match self {
+            Paint::Solid(color) => match color.process() {
+                ProcessColor::Rgb(c) => c.is_opaque(),
+                ProcessColor::Cmyk(c) => c.a >= 1.0,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// How a draw overprints (D-76). Carried to vector writers and ignored when
+/// rasterizing; simulating it is Q-11.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverprintMode {
+    /// PDF `OPM 0`: every colorant of the paint knocks out what is beneath.
+    Standard,
+    /// PDF `OPM 1`: a CMYK component of zero leaves what is beneath it.
+    Nonzero,
+}
+
+/// Per-draw attributes beyond geometry and paint.
+///
+/// Arguments, not builder state (I-3): each `*_with` draw call takes its own.
+/// `#[non_exhaustive]`, so a field can be added without breaking anyone;
+/// start from `DrawOptions::default()` or [`DrawOptions::overprint`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct DrawOptions {
+    /// `None` paints normally.
+    pub overprint: Option<OverprintMode>,
+}
+
+impl DrawOptions {
+    /// Options with overprint set.
+    pub fn overprint(mode: OverprintMode) -> DrawOptions {
+        DrawOptions {
+            overprint: Some(mode),
+        }
     }
 }
 

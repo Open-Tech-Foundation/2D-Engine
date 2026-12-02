@@ -23,13 +23,16 @@
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
-use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_color::{BlendMode, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path};
 
-use crate::handles::{FontRef, ImageRef, NO_REF, NodeHash, NodeId, StopsRef, VariationsRef};
+use crate::handles::{
+    FontRef, ImageRef, NO_REF, NodeHash, NodeId, SpotRef, StopsRef, VariationsRef,
+};
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, Dash, FillRule, Glyph, GlyphOptions, Join, Paint, Sampling, SourceText, StrokeStyle,
+    ColorStop, Dash, DrawOptions, FillRule, Glyph, GlyphOptions, Join, Paint, PaintColor, Sampling,
+    SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -93,6 +96,9 @@ pub enum EncodeError {
     /// the glyph count, or an offset past the text or inside a UTF-8
     /// sequence (D-63).
     InvalidSourceText,
+    /// A CMYK component or alpha, or a spot tint, outside `0..=1`; a spot
+    /// name that is empty; or a [`SpotRef`] this scene did not intern (D-64).
+    InvalidColor,
 }
 
 impl fmt::Display for EncodeError {
@@ -106,6 +112,7 @@ impl fmt::Display for EncodeError {
             Self::InvalidSourceText => {
                 write!(f, "source text clusters do not match the run or the text")
             }
+            Self::InvalidColor => write!(f, "print colour or spot is out of range"),
         }
     }
 }
@@ -125,7 +132,7 @@ impl core::error::Error for EncodeError {}
 /// builder.fill(
 ///     FillRule::NonZero,
 ///     Affine::IDENTITY,
-///     &Paint::Solid(Color::from_srgb8(0, 0, 0, 255)),
+///     &Paint::solid(Color::from_srgb8(0, 0, 0, 255)),
 ///     &square,
 /// )?;
 /// builder.finish()?;
@@ -206,9 +213,10 @@ impl<'a> SceneBuilder<'a> {
     /// be interned before the paint that uses them.
     pub fn intern_stops(&mut self, stops: &[ColorStop]) -> Result<StopsRef, EncodeError> {
         for stop in stops {
-            if !stop.offset.is_finite() || !color_is_finite(stop.color) {
+            if !stop.offset.is_finite() {
                 return Err(EncodeError::NonFiniteCoordinate);
             }
+            self.check_color(stop.color)?;
         }
         check_room(self.scene.stops().len(), stops.len())?;
         Ok(self.scene.encode_stops(stops))
@@ -223,6 +231,17 @@ impl<'a> SceneBuilder<'a> {
         Ok(self.scene.encode_variations(coords))
     }
 
+    /// Interns a spot colour's name — a separation such as `"PANTONE 185 C"`
+    /// — for use in [`PaintColor::Spot`]. The same name gives the same
+    /// handle. An empty name is [`EncodeError::InvalidColor`].
+    pub fn spot(&mut self, name: &str) -> Result<SpotRef, EncodeError> {
+        if name.is_empty() {
+            return Err(EncodeError::InvalidColor);
+        }
+        check_room(self.scene.text_data().len(), name.len())?;
+        Ok(self.scene.encode_spot(name))
+    }
+
     // ------------------------------------------------------------ drawing
 
     /// Fills `path` with `paint`.
@@ -233,14 +252,28 @@ impl<'a> SceneBuilder<'a> {
         paint: &Paint,
         path: &Path,
     ) -> Result<(), EncodeError> {
+        self.fill_with(rule, transform, paint, path, &DrawOptions::default())
+    }
+
+    /// [`SceneBuilder::fill`] with per-draw options, such as overprint
+    /// (D-76).
+    pub fn fill_with(
+        &mut self,
+        rule: FillRule,
+        transform: Affine,
+        paint: &Paint,
+        path: &Path,
+        options: &DrawOptions,
+    ) -> Result<(), EncodeError> {
         check_transform(transform)?;
-        check_paint(paint)?;
+        self.check_paint(paint)?;
         self.check_path(path)?;
 
         let transform = self.scene.encode_transform(transform);
         let paint = self.scene.encode_paint(paint);
         let path = self.scene.encode_path(path);
         self.scene.encode_fill(rule, transform, paint, path);
+        self.scene.mark_overprint(options.overprint);
         Ok(())
     }
 
@@ -256,8 +289,20 @@ impl<'a> SceneBuilder<'a> {
         paint: &Paint,
         path: &Path,
     ) -> Result<(), EncodeError> {
+        self.stroke_with(style, transform, paint, path, &DrawOptions::default())
+    }
+
+    /// [`SceneBuilder::stroke`] with per-draw options (D-76).
+    pub fn stroke_with(
+        &mut self,
+        style: &StrokeStyle,
+        transform: Affine,
+        paint: &Paint,
+        path: &Path,
+        options: &DrawOptions,
+    ) -> Result<(), EncodeError> {
         check_transform(transform)?;
-        check_paint(paint)?;
+        self.check_paint(paint)?;
         check_stroke(style)?;
         self.check_path(path)?;
         if let Some(dash) = &style.dash {
@@ -269,6 +314,7 @@ impl<'a> SceneBuilder<'a> {
         let paint = self.scene.encode_paint(paint);
         let path = self.scene.encode_path(path);
         self.scene.encode_stroke_draw(style, transform, paint, path);
+        self.scene.mark_overprint(options.overprint);
         Ok(())
     }
 
@@ -288,8 +334,33 @@ impl<'a> SceneBuilder<'a> {
         options: GlyphOptions,
         text: Option<SourceText<'_>>,
     ) -> Result<(), EncodeError> {
+        self.draw_glyphs_with(
+            font,
+            size,
+            transform,
+            paint,
+            glyphs,
+            options,
+            text,
+            &DrawOptions::default(),
+        )
+    }
+
+    /// [`SceneBuilder::draw_glyphs`] with per-draw options (D-76).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glyphs_with(
+        &mut self,
+        font: FontRef,
+        size: f32,
+        transform: Affine,
+        paint: &Paint,
+        glyphs: &[Glyph],
+        options: GlyphOptions,
+        text: Option<SourceText<'_>>,
+        draw: &DrawOptions,
+    ) -> Result<(), EncodeError> {
         check_transform(transform)?;
-        check_paint(paint)?;
+        self.check_paint(paint)?;
         check_glyph_run(size, glyphs, &options)?;
         if self.scene.glyphs().len().saturating_add(glyphs.len()) > u32::MAX as usize {
             return Err(EncodeError::InvalidGlyphRun);
@@ -308,6 +379,7 @@ impl<'a> SceneBuilder<'a> {
             .scene
             .encode_glyph_run(font, size, glyphs, &options, text);
         self.scene.encode_glyphs(run, transform, paint);
+        self.scene.mark_overprint(draw.overprint);
         Ok(())
     }
 
@@ -420,6 +492,50 @@ impl<'a> SceneBuilder<'a> {
 
     // ------------------------------------------------------------ checks
 
+    fn check_paint(&self, paint: &Paint) -> Result<(), EncodeError> {
+        let finite = match *paint {
+            Paint::Solid(color) => return self.check_color(color),
+            Paint::LinearGradient { start, end, .. } => start.is_finite() && end.is_finite(),
+            Paint::RadialGradient {
+                center,
+                radius,
+                focal,
+                ..
+            } => center.is_finite() && radius.is_finite() && focal.is_none_or(|f| f.is_finite()),
+            Paint::Image { .. } => true,
+        };
+        if finite {
+            Ok(())
+        } else {
+            Err(EncodeError::NonFiniteCoordinate)
+        }
+    }
+
+    /// RGB must be finite, as everywhere; CMYK and tints must be in `0..=1`,
+    /// and a spot must name one this scene interned.
+    fn check_color(&self, color: PaintColor) -> Result<(), EncodeError> {
+        let check_process = |process: ProcessColor| match process {
+            ProcessColor::Rgb(rgb) if color_is_finite(rgb) => Ok(()),
+            ProcessColor::Rgb(_) => Err(EncodeError::NonFiniteCoordinate),
+            ProcessColor::Cmyk(cmyk) if cmyk.is_valid() => Ok(()),
+            ProcessColor::Cmyk(_) => Err(EncodeError::InvalidColor),
+        };
+        match color {
+            PaintColor::Process(process) => check_process(process),
+            PaintColor::Spot {
+                spot,
+                tint,
+                alternate,
+            } => {
+                let known = spot.get().is_some_and(|i| i < self.scene.spots().len());
+                if !known || !(0.0..=1.0).contains(&tint) {
+                    return Err(EncodeError::InvalidColor);
+                }
+                check_process(alternate)
+            }
+        }
+    }
+
     fn check_path(&self, path: &Path) -> Result<(), EncodeError> {
         if !path.is_finite() {
             return Err(EncodeError::NonFiniteCoordinate);
@@ -467,25 +583,6 @@ fn check_transform(affine: Affine) -> Result<(), EncodeError> {
 
 fn color_is_finite(color: Color) -> bool {
     color.r.is_finite() && color.g.is_finite() && color.b.is_finite() && color.a.is_finite()
-}
-
-fn check_paint(paint: &Paint) -> Result<(), EncodeError> {
-    let ok = match *paint {
-        Paint::Solid(color) => color_is_finite(color),
-        Paint::LinearGradient { start, end, .. } => start.is_finite() && end.is_finite(),
-        Paint::RadialGradient {
-            center,
-            radius,
-            focal,
-            ..
-        } => center.is_finite() && radius.is_finite() && focal.is_none_or(|f| f.is_finite()),
-        Paint::Image { .. } => true,
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(EncodeError::NonFiniteCoordinate)
-    }
 }
 
 fn check_stroke(style: &StrokeStyle) -> Result<(), EncodeError> {

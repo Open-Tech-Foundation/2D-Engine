@@ -46,7 +46,7 @@ fn curvy() -> Path {
 }
 
 fn black() -> Paint {
-    Paint::Solid(Color::from_srgb8(0, 0, 0, 255))
+    Paint::Solid(Color::from_srgb8(0, 0, 0, 255).into())
 }
 
 /// Composes two affines by hand, from the `[a b c d e f]` definition, so the

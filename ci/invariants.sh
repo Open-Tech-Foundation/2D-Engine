@@ -116,6 +116,13 @@ check TV.6 'the raster path never reads glyph-run source text' \
     otf-2d-engine-raster/src \
     otf-2d-engine-cpu/src
 
+# D-76 / TV.7 — overprint is carried for vector writers and ignored when
+# rasterizing (simulating it is Q-11), so it renders the same on or off.
+check TV.7 'the raster path never reads overprint' \
+    '(overprint|OverprintMode|FLAG_OVERPRINT)' \
+    otf-2d-engine-raster/src \
+    otf-2d-engine-cpu/src
+
 # Doc 01 §6 / T1.5 — stage 2 feeds the vector seam, so its output must stay
 # resolution-independent. Flattening and its tolerance belong to stage 3.
 check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \

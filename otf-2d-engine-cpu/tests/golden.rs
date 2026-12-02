@@ -1,5 +1,5 @@
 //! The golden-image corpus for solid fills (T2.6), strokes (T3.2), dashes
-//! (T3.3), gradients (T3.4) and path clips (T3.5).
+//! (T3.3), gradients (T3.4), path clips (T3.5) and print colours (TV.7).
 //!
 //! Cases are registered explicitly — no macro registry, no link-time
 //! collection — so the corpus is a list you can read. Each renders twice, with
@@ -12,10 +12,11 @@
 
 mod support;
 
-use otf_2d_engine_color::Color;
+use otf_2d_engine_color::{Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, Dash, Extend, FillRule, Join, Paint, SceneBuilder, StopsRef, StrokeStyle,
+    Cap, ColorStop, Dash, Extend, FillRule, Join, Paint, PaintColor, SceneBuilder, StopsRef,
+    StrokeStyle,
 };
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
@@ -359,6 +360,66 @@ fn suite() -> GoldenSuite {
                 .build();
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &path);
             let _ = sb.stroke(&StrokeStyle::new(6.0), Affine::IDENTITY, &ink(), &path);
+        };
+
+        // ---- Print colours (TV.7) ----
+        print_cmyk_inks (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // The process inks and their overprints, then a black ramp, all
+            // through the naive conversion.
+            let inks = [
+                Cmyk::new(1.0, 0.0, 0.0, 0.0),
+                Cmyk::new(0.0, 1.0, 0.0, 0.0),
+                Cmyk::new(0.0, 0.0, 1.0, 0.0),
+                Cmyk::new(1.0, 1.0, 0.0, 0.0),
+                Cmyk::new(0.0, 1.0, 1.0, 0.0),
+                Cmyk::new(1.0, 0.0, 1.0, 0.0),
+            ];
+            for (index, ink) in inks.into_iter().enumerate() {
+                let x = 4.0 + index as f64 * 15.0;
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::solid(ink), &rect(x, 6.0, x + 13.0, 40.0));
+            }
+            for step in 0..8 {
+                let x = 4.0 + step as f64 * 11.0;
+                let k = Cmyk::new(0.0, 0.0, 0.0, step as f32 / 7.0);
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::solid(k), &rect(x, 46.0, x + 11.0, 58.0));
+            }
+            // Translucent CMYK over the ramp.
+            let _ = sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &Paint::solid(Cmyk::new(0.0, 0.8, 0.9, 0.0).with_alpha(0.5)),
+                &PathBuilder::new().circle(Point::new(48.0, 52.0), 12.0).build(),
+            );
+        };
+        print_cmyk_and_spot_gradients (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // A CMYK ramp, and a spot ramp from paper to full tint drawn as
+            // its CMYK alternates.
+            let cmyk = sb.intern_stops(&[
+                ColorStop::new(0.0, Cmyk::new(1.0, 0.0, 0.0, 0.0)),
+                ColorStop::new(0.5, Cmyk::new(0.0, 0.0, 1.0, 0.0)),
+                ColorStop::new(1.0, Cmyk::new(0.0, 1.0, 0.0, 0.2)),
+            ]).expect("stops");
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::LinearGradient {
+                start: Point::new(6.0, 0.0),
+                end: Point::new(90.0, 0.0),
+                stops: cmyk,
+                extend: Extend::Pad,
+            }, &rect(6.0, 8.0, 90.0, 40.0));
+            let spot = sb.spot("PANTONE 185 C").expect("spot");
+            let tinted = |tint: f32| PaintColor::Spot {
+                spot,
+                tint,
+                alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.91 * tint, 0.76 * tint, 0.0)),
+            };
+            let ramp = sb.intern_stops(&[ColorStop::new(0.0, tinted(0.0)), ColorStop::new(1.0, tinted(1.0))])
+                .expect("stops");
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::RadialGradient {
+                center: Point::new(48.0, 68.0),
+                radius: 24.0,
+                focal: None,
+                stops: ramp,
+                extend: Extend::Pad,
+            }, &rect(6.0, 46.0, 90.0, 90.0));
         };
 
         // ---- Path clips (T3.5) ----
