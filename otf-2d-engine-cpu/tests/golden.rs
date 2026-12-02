@@ -25,14 +25,24 @@ use support::{accent, ink, polygon, rect, render_case, star};
 
 const SIZE: u32 = 96;
 
-/// Registers a case, generating the plain `fn` the harness needs.
+#[path = "../../otf-2d-engine-scene/tests/support/round_trip.rs"]
+mod round_trip;
+
+/// A golden case's scene builder, kept so the TV.2 round trip can read the
+/// corpus as vector items too.
+type Build = fn(&mut SceneBuilder<'_>);
+
+/// Registers a case, generating the plain `fn` the harness needs, and
+/// records its builder in `$builders`.
 macro_rules! golden {
-    ($suite:expr; $( $name:ident ($w:expr, $h:expr) = $build:expr; )*) => {
+    ($suite:expr, $builders:expr; $( $name:ident ($w:expr, $h:expr) = $build:expr; )*) => {
         $(
             fn $name(_bypass_caches: bool) -> Result<Image, String> {
                 render_case($w, $h, $build)
             }
             $suite.register(GoldenCase::new(stringify!($name), $name));
+            let build: Build = $build;
+            $builders.push((stringify!($name), build));
         )*
     };
 }
@@ -117,9 +127,15 @@ fn nested_four_deep(sb: &mut SceneBuilder<'_>, tagged: bool) {
 }
 
 fn suite() -> GoldenSuite {
-    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    corpus().0
+}
 
-    golden! { suite;
+/// The golden suite and every case's scene builder.
+fn corpus() -> (GoldenSuite, Vec<(&'static str, Build)>) {
+    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    let mut builders: Vec<(&'static str, Build)> = Vec::new();
+
+    golden! { suite, builders;
         // ---- Pixel-aligned geometry: no antialiasing anywhere ----
         aligned_rect (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &ink(), &rect(16.0, 16.0, 80.0, 80.0));
@@ -686,7 +702,7 @@ fn suite() -> GoldenSuite {
         };
     }
 
-    suite
+    (suite, builders)
 }
 
 #[test]
@@ -714,4 +730,24 @@ fn content_tags_render_exactly_like_the_untagged_golden() {
         tagged.data() == golden.data(),
         "content tags changed the pixels"
     );
+}
+
+/// TV.2: every golden scene, read back as vector items and rebuilt through
+/// `SceneBuilder`, resolves to the same items.
+#[test]
+fn the_golden_corpus_round_trips_through_vector_items() {
+    let (_, builders) = corpus();
+    assert!(builders.len() >= 20);
+    let mut items = 0;
+    for (name, build) in builders {
+        let mut scene = otf_2d_engine_scene::Scene::new();
+        {
+            let mut sb = SceneBuilder::new(&mut scene);
+            build(&mut sb);
+        }
+        let read = std::panic::catch_unwind(|| round_trip::assert_round_trip(&scene))
+            .unwrap_or_else(|_| panic!("{name} does not round-trip"));
+        items += read;
+    }
+    assert!(items > 100, "the corpus read back only {items} items");
 }

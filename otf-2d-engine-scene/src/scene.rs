@@ -31,10 +31,11 @@ use crate::records::{
     PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::style::{
-    ColorStop, ContentTag, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint, PaintColor,
-    Sampling, SourceText, StrokeStyle,
+    ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint,
+    PaintColor, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
+use crate::vector::{GlyphRunView, PathView, StrokeView};
 
 /// How far back interning looks for an identical entry.
 ///
@@ -377,7 +378,7 @@ impl Scene {
         }
     }
 
-    /// A path's descriptor and geometry.
+    /// A path's geometry, read in place.
     pub fn path(&self, handle: PathRef) -> Option<PathView<'_>> {
         let desc = *self.paths.get(handle.get()?)?;
         let verbs = self
@@ -387,6 +388,67 @@ impl Scene {
             .path_data
             .get(desc.point_offset as usize..(desc.point_offset + desc.point_len) as usize)?;
         Some(PathView { desc, verbs, data })
+    }
+
+    /// A stroke style, read in place.
+    pub(crate) fn stroke_view(&self, handle: StrokeRef) -> Option<StrokeView<'_>> {
+        let desc = *self.strokes.get(handle.get()?)?;
+        Some(StrokeView {
+            desc,
+            dash: self.stroke_dash(&desc),
+        })
+    }
+
+    /// A glyph run, read in place.
+    pub(crate) fn glyph_run_view(&self, handle: GlyphRunRef) -> Option<GlyphRunView<'_>> {
+        let desc = *self.glyph_runs.get(handle.get()?)?;
+        Some(GlyphRunView {
+            scene: self,
+            desc,
+            glyphs: self.run_glyphs(&desc),
+        })
+    }
+
+    /// A paint as the builder was given it, handles and all.
+    pub(crate) fn decode_paint(&self, handle: PaintRef) -> Option<Paint> {
+        let desc = self.paints.get(handle.get()?)?;
+        let [g0, g1, g2, g3, g4, _] = desc.geometry;
+        let stops = || {
+            self.stop_runs
+                .iter()
+                .position(|run| run.offset == desc.stops_offset && run.len == desc.stops_len)
+                .map_or(StopsRef::NONE, |i| StopsRef::new(i as u32))
+        };
+        let extend = match desc.mode {
+            1 => Extend::Repeat,
+            2 => Extend::Reflect,
+            _ => Extend::Pad,
+        };
+        Some(match PaintKind::from_u32(desc.kind)? {
+            PaintKind::Solid => Paint::Solid(self.paint_color(desc)?),
+            PaintKind::LinearGradient => Paint::LinearGradient {
+                start: Point::new(g0, g1),
+                end: Point::new(g2, g3),
+                stops: stops(),
+                extend,
+            },
+            PaintKind::RadialGradient => Paint::RadialGradient {
+                center: Point::new(g0, g1),
+                radius: g2,
+                focal: (desc.flags & PAINT_FLAG_HAS_FOCAL != 0).then(|| Point::new(g3, g4)),
+                stops: stops(),
+                extend,
+            },
+            PaintKind::Image => Paint::Image {
+                image: ImageRef::new(desc.image),
+                sampling: if desc.mode == 0 {
+                    Sampling::Nearest
+                } else {
+                    Sampling::Bilinear
+                },
+                transform: TransformRef::new(desc.transform),
+            },
+        })
     }
 
     /// The stops backing a gradient paint.
@@ -582,105 +644,17 @@ impl Scene {
     }
 }
 
-/// A path's descriptor together with its geometry.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PathView<'a> {
-    desc: PathDesc,
-    verbs: &'a [u8],
-    /// `x, y` pairs.
-    data: &'a [f64],
-}
-
-impl<'a> PathView<'a> {
-    #[inline]
-    pub fn desc(&self) -> &PathDesc {
-        &self.desc
-    }
-
-    #[inline]
-    pub fn bounds(&self) -> Rect {
-        let [x0, y0, x1, y1] = self.desc.bounds;
-        Rect::new(x0, y0, x1, y1)
-    }
-
-    /// The recognised primitive this path is, if any (Doc 02 §3).
-    pub fn shape(&self) -> PathShape {
-        match ShapeKind::from_u32(self.desc.shape) {
-            Some(ShapeKind::Rect) => PathShape::Rect(self.bounds()),
-            Some(ShapeKind::RoundedRect) => {
-                let [tl, tr, br, bl] = self.desc.radii;
-                PathShape::RoundedRect(
-                    self.bounds(),
-                    otf_2d_engine_geom::RectRadii::new(tl, tr, br, bl),
-                )
-            }
-            _ => PathShape::General,
+/// The primitive a path record says it is (Doc 02 §3).
+pub(crate) fn path_shape(desc: &PathDesc) -> PathShape {
+    let [x0, y0, x1, y1] = desc.bounds;
+    let bounds = Rect::new(x0, y0, x1, y1);
+    match ShapeKind::from_u32(desc.shape) {
+        Some(ShapeKind::Rect) => PathShape::Rect(bounds),
+        Some(ShapeKind::RoundedRect) => {
+            let [tl, tr, br, bl] = desc.radii;
+            PathShape::RoundedRect(bounds, otf_2d_engine_geom::RectRadii::new(tl, tr, br, bl))
         }
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.verbs.is_empty()
-    }
-
-    /// Raw verb discriminants, densely packed.
-    #[inline]
-    pub fn raw_verbs(&self) -> &'a [u8] {
-        self.verbs
-    }
-
-    /// Raw coordinates, as `x, y` pairs.
-    #[inline]
-    pub fn raw_points(&self) -> &'a [f64] {
-        self.data
-    }
-
-    /// Decoded verbs. Unknown discriminants are impossible in a scene this
-    /// crate encoded and are rejected at deserialisation, so this cannot fail.
-    pub fn verbs(&self) -> impl Iterator<Item = PathVerb> + 'a {
-        self.verbs.iter().map(|&v| decode_verb(v))
-    }
-
-    /// Decoded points.
-    pub fn points(&self) -> impl Iterator<Item = Point> + 'a {
-        self.data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[x, y]| Point::new(x, y))
-    }
-
-    /// Rebuilds an owned [`Path`]. Allocates; stage 2 reads the buffers
-    /// directly instead.
-    pub fn to_path(&self) -> Path {
-        let mut builder =
-            otf_2d_engine_geom::PathBuilder::with_capacity(self.verbs.len(), self.data.len() / 2);
-        let mut points = self.points();
-        for verb in self.verbs() {
-            match verb {
-                PathVerb::MoveTo => {
-                    builder.move_to(points.next().unwrap_or(Point::ORIGIN));
-                }
-                PathVerb::LineTo => {
-                    builder.line_to(points.next().unwrap_or(Point::ORIGIN));
-                }
-                PathVerb::QuadTo => {
-                    let c = points.next().unwrap_or(Point::ORIGIN);
-                    let p = points.next().unwrap_or(Point::ORIGIN);
-                    builder.quad_to(c, p);
-                }
-                PathVerb::CurveTo => {
-                    let a = points.next().unwrap_or(Point::ORIGIN);
-                    let b = points.next().unwrap_or(Point::ORIGIN);
-                    let p = points.next().unwrap_or(Point::ORIGIN);
-                    builder.curve_to(a, b, p);
-                }
-                PathVerb::ClosePath => {
-                    builder.close();
-                }
-            }
-        }
-        builder.finish()
+        _ => PathShape::General,
     }
 }
 
@@ -696,7 +670,7 @@ fn encode_verb(verb: PathVerb) -> u8 {
 }
 
 #[inline]
-fn decode_verb(v: u8) -> PathVerb {
+pub(crate) fn decode_verb(v: u8) -> PathVerb {
     match v {
         0 => PathVerb::MoveTo,
         1 => PathVerb::LineTo,

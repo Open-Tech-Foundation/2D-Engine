@@ -575,6 +575,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the builder fuzz pushing and popping random tags and checking strict
   nesting; and a tagged scene rendering **byte-identical to the
   `clip_nested_four_deep` golden**, with the same statistics.
+- **TV.2** — A public, stable way for format writers (`otf-pdf`, `otf-svg`)
+  to read a resolved scene (D-61, Doc 02 §7). `ResolvedScene::items()`
+  yields `DrawItem`s in paint order — `Fill`, `Stroke`, `Glyphs`, `Image`,
+  `BeginLayer`/`EndLayer`, `BeginTag`/`EndTag` — through views that decode
+  the arena in place and allocate nothing: `PathView` (elements with
+  `QuadTo`/`CurveTo` intact, recognised shape, `to_path`), `StrokeView`
+  (width, join, caps, dash pattern and offset as given, `to_style`),
+  `GlyphRunView` (font, size, glyphs, options, variations, source text) and
+  `ClipView` (clips in effect outermost first, rectangles as `Rect`, `own()`
+  for a layer's own). Paints arrive as `Paint` with `PaintColor`, so CMYK,
+  spots and overprint reach the writer unchanged; `stops`, `spot_name`,
+  `transform` and `variations` read what a paint's handles name.
+  `unit()`/`physical_unit()` return `UnitRequired` for a `Logical` scene,
+  and the `VectorBackend` trait and `VectorParams` give writers a common
+  shape (TV.1's vector half). `ResolvedLayer` gains `parent` and
+  `clip_path`. `PathView` moves to the interface; its raw accessors are
+  hidden and `desc()` is gone. The module denies missing docs and names no
+  arena record — a **`ci/invariants.sh` gate**. **Tests:** units through the
+  trait; curves and dashed strokes read back unflattened and unexpanded;
+  rect shapes; clip chains with rect, path and rotated-rect clips; every
+  variant and every paint and colour kind; reading allocating nothing;
+  culling; and the **round trip** — read every item, rebuild through
+  `SceneBuilder`, resolve, compare — over **the whole golden corpus** and
+  **256 random scenes**. The corpus run found the `rounded_rect` ulp (see
+  Fixed).
+  **Cost:** the renderer's hot code is unchanged, and `PathView` keeps its
+  record and decodes the shape only when asked, as before. Alternating runs
+  against TV.8 on one machine still show about 2% on fill and stroke
+  (1–4% per run), the layout shift seen at D-70 and D-75; the gate passes
+  against the committed baseline.
 
 ### Changed
 

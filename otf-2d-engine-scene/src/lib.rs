@@ -16,6 +16,7 @@ mod scene;
 mod serialize;
 mod style;
 mod unit;
+mod vector;
 
 pub use builder::{
     EncodeError, MAX_GLYPHS_PER_RUN, MAX_LAYER_DEPTH, MAX_PATH_POINTS, MAX_TAG_DEPTH, NodeScope,
@@ -35,10 +36,14 @@ pub use resolve::{
     ClipMask, ResolveParams, ResolveStats, ResolvedClip, ResolvedDraw, ResolvedKind, ResolvedLayer,
     ResolvedScene, ResolvedTag, Resolver,
 };
-pub use scene::{PathView, Scene, SceneMemory, color_from_record, color_space_from_u32};
+pub use scene::{Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
     Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, Glyph, GlyphOptions, Hinting,
     Join, OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 pub use unit::SceneUnit;
+pub use vector::{
+    ClipElement, ClipView, DrawItem, GlyphRunView, Items, LayerIndex, PathView, Stops, StrokeView,
+    UnitRequired, VectorBackend, VectorParams,
+};

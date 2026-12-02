@@ -130,6 +130,17 @@ check TV.8 'the raster path never reads content tags' \
     otf-2d-engine-raster/src \
     otf-2d-engine-cpu/src
 
+# Doc 02 §7–§8 / TV.2 — the vector read interface hands out views, never the
+# arena's records, so the encoding can change without breaking a writer.
+# Only private fields may name a record, each marked.
+check TV.2 'the vector read interface exposes no arena record type' \
+    '\b[A-Z][A-Za-z]*(Desc|Rec)\b|\bDrawTag\b' \
+    otf-2d-engine-scene/src/vector.rs
+if ! grep -q '^#!\[deny(missing_docs)\]' otf-2d-engine-scene/src/vector.rs; then
+    printf '%sTV.2 violated%s — the vector read interface must deny missing docs\n' "$RED" "$OFF"
+    status=1
+fi
+
 # Doc 01 §6 / T1.5 — stage 2 feeds the vector seam, so its output must stay
 # resolution-independent. Flattening and its tolerance belong to stage 3.
 check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \

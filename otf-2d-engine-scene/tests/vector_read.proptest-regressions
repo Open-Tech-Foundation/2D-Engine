@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8a33079b641ee7a956a0259162cbaa964d60daf6bfdd31ad346dcf845d5cd961 # shrinks to ops = [Fill { curve: false, paint: 0, x: 0.0, even_odd: false, overprint: 0 }]

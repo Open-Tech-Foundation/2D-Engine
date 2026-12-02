@@ -681,10 +681,16 @@ impl<'a> ResolvedScene<'a> {
     pub fn unit(&self) -> SceneUnit;
     /// Errors with `UnitRequired` for `Logical`.
     pub fn physical_unit(&self) -> Result<SceneUnit, UnitRequired>;
-    /// Draw items in paint order.
-    pub fn items(&self) -> impl Iterator<Item = DrawItem<'a>> + 'a;
-    pub fn stops(&self, stops: StopsRef) -> &'a [ColorStop];
-    pub fn spot_name(&self, spot: SpotRef) -> &'a str;
+    /// Draw items in paint order: draws, layer boundaries, content tags.
+    /// Allocates nothing.
+    pub fn items(&self) -> Items<'a>;            // Iterator<Item = DrawItem<'a>>
+    /// Stops as given, CMYK and spots included.
+    pub fn stops(&self, stops: StopsRef) -> Stops<'a>;   // Iterator<Item = ColorStop>
+    pub fn spot_name(&self, spot: SpotRef) -> Option<&'a str>;
+    /// What an image paint's `TransformRef` names.
+    pub fn transform(&self, transform: TransformRef) -> Affine;
+    /// What a `GlyphOptions::variations` names.
+    pub fn variations(&self, variations: VariationsRef) -> &'a [f32];
 }
 
 #[non_exhaustive]
@@ -701,12 +707,14 @@ pub enum DrawItem<'a> {
 }
 ```
 
-- `PathView` yields `PathEl`s with cubics and quads intact.
-- `ClipView` yields the clip paths in effect, outermost first, each with its transform; a rectangular clip is reported as a rect.
+- `PathView` yields `PathEl`s with cubics and quads intact (`elements()`), its recognised `shape()` and `bounds()`, and `to_path()`, which rebuilds the shape exactly.
+- `ClipView` yields the clips in effect as `ClipElement`s, outermost first: `Rect(Rect)` for a rectangular clip under scale and translation (device space), otherwise `Path { path, transform }`. `own()` is the clip the innermost layer adds itself — what a writer pairs with a `BeginLayer`.
 - `StrokeView` gives width, join, caps, and the dash pattern and offset as given.
 - `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
 - Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).
 - Adding a `DrawItem` variant is a minor change (`#[non_exhaustive]`); changing one is major.
+- Items come from a resolved scene, so a culled draw is not among them: resolve with `ResolveParams::without_culling()` over the page.
+- The module (`vector.rs`) denies missing docs and names no arena record type outside private fields — a CI gate holds both.
 
 ### Region rasterization
 

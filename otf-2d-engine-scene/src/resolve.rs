@@ -120,6 +120,11 @@ pub struct ResolvedLayer {
     pub first_draw: u32,
     /// Draws from `BeginLayer` through `EndLayer`, inclusive.
     pub draw_len: u32,
+    /// The enclosing layer's index, or `NO_REF` at the top level.
+    pub parent: u32,
+    /// The layer's own clip path, or `PathRef::NONE`; its transform is the
+    /// `BeginLayer` draw's.
+    pub clip_path: PathRef,
 }
 
 /// A fully collapsed clip.
@@ -490,7 +495,13 @@ impl Resolver {
 
         let layer = self.layers.len() as u32;
         let first_draw = self.draws.len() as u32;
+        let parent = self
+            .stack
+            .last()
+            .map_or(crate::handles::NO_REF, |open| open.layer);
         self.layers.push(ResolvedLayer {
+            parent,
+            clip_path: PathRef::new(desc.clip_path),
             blend: blend_from_u32(desc.blend),
             alpha: desc.alpha,
             clip,
