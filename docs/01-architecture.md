@@ -18,7 +18,7 @@ It converts a declarative scene description into pixels. It does not decide *wha
 - Gradients, images, glyph run rasterization
 - CPU rasterization (v1), GPU backend (post-v1)
 - Rendering into a caller-provided buffer or surface
-- **Vector output** (PDF, SVG) from the same scene, with partial fidelity — see §6
+- **Vector output interface** — a public, stable way for outside projects to read a scene with curves kept as curves, layers, clips, paints, source text, tags and print colours; plus rasterizing part of a scene for what a format cannot express — see §6
 - **Unit-aware scenes** — logical, pixel, point, or millimetre — see Doc 02 §2
 - **Optional front-end crates** that turn a drawing description into a scene — see §1.1
 
@@ -32,10 +32,11 @@ It converts a declarative scene description into pixels. It does not decide *wha
 | Widgets, event handling, hit testing | Consumer |
 | Windowing, event loop, input | Consumer |
 | Animation and timing | Consumer |
-| Accessibility | Consumer |
+| Accessibility semantics | Consumer — the scene only carries content tags through (Doc 02 §5) |
 | Font enumeration and matching | `otf-fonts` |
 | Reading document formats (PDF, SVG) into scenes | The format's own project — §1.1 |
-| Decoding and encoding image files | Consumer (Pixels in this ecosystem) |
+| Decoding and encoding image files | Consumer (`otf-pixels` in this ecosystem) |
+| Writing vector formats (PDF, SVG) | `otf-pdf` and `otf-svg` — §6, D-61 |
 
 2D-Engine never owns a window, never opens a file, never blocks, and never spawns a thread the caller didn't authorise.
 
@@ -65,10 +66,22 @@ Rules:
 - **Document formats are not front-ends here.** A renderer for a file format
   needs that format's parser, so it lives in the format's project and builds
   scenes through the public API: PDF in `otf-pdf-render` (PDF repository), SVG
-  per Q-09. 2D-Engine never depends on them. What they need from the engine is
+  in `otf-svg`. 2D-Engine never depends on them. What they need from the engine is
   planned in milestone MD.
 
-In the ecosystem: Pixels draws `otf-2d-engine-draw` scenes over images, tile by
+### 1.2 Sibling projects
+
+| Project | Relation to 2D-Engine |
+|---|---|
+| `otf-fonts` | Fonts, shaping, layout. `otf-fonts-core` is a core dependency; the rest serve front-ends only (D-59) |
+| `otf-pixels` | Image codecs and processing. A consumer: draws `otf-2d-engine-draw` scenes over images |
+| `otf-pdf` | Reads and writes PDF. Renders PDF into scenes (`otf-pdf-render`) and writes scenes out as PDF through the vector interface (D-61) |
+| `otf-svg` | Planned. Renders SVG into scenes and writes scenes out as SVG through the vector interface (D-61) |
+| `otf-compress` | Compression. Not a 2D-Engine dependency |
+
+No arrow points from 2D-Engine to any of them except `otf-fonts-core`.
+
+In the ecosystem: `otf-pixels` draws `otf-2d-engine-draw` scenes over images, tile by
 tile (its `draw` feature); ES-Runtime exposes them through `runtime:images`, and
 later Canvas through `otf-2d-engine-canvas`.
 
@@ -232,14 +245,16 @@ Known ceiling: parallel efficiency degrades past roughly 4–8 workers when a sc
 
 ## 6. Backend abstraction
 
-There are **two seams**, because vector and raster backends diverge at different points.
+There are **two seams**, because vector and raster outputs diverge at different points.
 
 ```
 Stage 1 encode → Stage 2 resolve
                       │
-                      ├──▶ VECTOR SEAM: consumes ResolvedScene
-                      │      ├──▶ PdfBackend      geometry preserved
-                      │      └──▶ SvgBackend      geometry preserved
+                      ├──▶ VECTOR SEAM: public read interface over ResolvedScene
+                      │      ├──▶ otf-pdf   (PDF repository)   geometry preserved
+                      │      └──▶ otf-svg   (own project)      geometry preserved
+                      │             │
+                      │             └── region rasterization ◀── what the format can't express
                       │
                       └──▶ Stage 3 flatten → Stage 4 bin
                                  │
@@ -249,20 +264,22 @@ Stage 1 encode → Stage 2 resolve
                                         └──▶ GpuBackend      stages 5–6 compute shaders
 ```
 
-Vector backends attach **before** stage 3. Flattening converts Béziers to line segments, which is precisely the information a vector target needs to keep. Binning is inherently raster — it assigns segments to pixel tiles — so neither stage may run on the vector path.
+Vector outputs attach **before** stage 3. Flattening converts Béziers to line segments, which is precisely the information a vector target needs to keep. Binning is inherently raster — it assigns segments to pixel tiles — so neither stage may run on the vector path.
 
 **Consequence for stage 2:** resolve must not bake device-resolution-dependent values into its output. Curves stay curves. Tolerances are computed in stage 3, not before it.
 
+**2D-Engine writes no vector format (D-61).** The vector seam is a **public, stable read interface** (Doc 02 §7): outside projects walk the resolved scene and get paths as curves, strokes as styles rather than outlines, transforms, clips, layers, paints, glyph runs with their source text, content tags, and colours as the producer gave them. PDF output lives in `otf-pdf` — one PDF writer in the ecosystem, which already handles objects, compression (`otf-compress`) and font subsetting (`otf-fonts`). SVG output lives in `otf-svg`. Neither is a dependency of this repository.
+
 Two trait tiers, sketched in Doc 02 §7:
 
-- `VectorBackend` — consumes `ResolvedScene`, emits drawing operators
+- `VectorBackend` — implemented by outside projects; consumes `ResolvedScene` through the read interface
 - `RasterBackend` — consumes `ResolvedScene + TileBins`, emits pixels
 
-Neither trait abstracts over device or file creation — a GPU backend needs a `wgpu::Device`, a PDF backend needs a sink. Construction is backend-specific; rendering is generic.
+Neither trait abstracts over device or file creation — a GPU backend needs a `wgpu::Device`, a PDF writer needs a document. Construction is backend-specific; rendering is generic.
 
-**One PDF writer in the ecosystem.** otf-pdf already writes PDF (objects, compression, deterministic saves) and will embed fonts through `otf-fonts` subsetting. The PDF backend should emit content through otf-pdf rather than grow a second writer — Q-10.
+**Vector fidelity is partial by nature, and the writer decides (D-62).** Blur, image filters, and blend modes with no target equivalent differ per format — SVG has filters that PDF lacks — so only the writer knows what to fall back on. The engine supplies the mechanism: **region rasterization** renders one layer, or a range of draws, over a given rectangle at a given resolution, and the writer embeds the image. Analytic AA is meaningless on the vector path — the consuming renderer supplies its own. Skia and Cairo handle fallback the same way.
 
-**Vector fidelity is partial by nature.** Blur, image filters, and blend modes with no target equivalent are rasterized into an embedded image for that subtree. Analytic AA is meaningless on the vector path — the consuming renderer supplies its own. Skia and Cairo handle this the same way.
+**Data the raster path carries but never draws.** Source text on glyph runs (D-63) and content tags (D-65) exist for vector writers. They never change a pixel, and a change to them alone costs no raster work (D-66). Print colours (D-64) do change pixels — the raster path converts them — but reach the vector interface unchanged.
 
 **Parity policy:** backends guarantee *visual* equivalence within a stated tolerance, **not** bit-identical output. Pixel-exact CPU/GPU parity is unsolved industry-wide and pursuing it forfeits most of the GPU's advantage. The conformance suite asserts perceptual difference below threshold, not equality.
 
@@ -273,6 +290,7 @@ Neither trait abstracts over device or file creation — a GPU backend needs a `
 - **Internal model:** linear-light, premultiplied alpha, `f32` per channel.
 - **Colour space is data**, carried on the scene and on paints. Not a global.
 - **u8 sRGB fast path** is an optimisation applied when the whole render is provably sRGB, opaque-dominant, and within gamut. It must produce results within tolerance of the f32 path — asserted in CI.
+- **Print colours are carried, not modelled.** CMYK and spot (named separation) colours are scene data (D-64). The raster path converts them to the internal model when it evaluates a paint — CMYK by the naive formula or a caller-supplied table (D-67), a spot through the alternate colour its producer supplies — and the vector interface hands the originals to `otf-pdf` and `otf-svg` unchanged. Overprint is open (Q-11).
 - **Display P3 and HDR** fall out of this design rather than requiring a rewrite. This is the single highest-leverage "get it right by construction" decision in the spec.
 
 ---
@@ -289,7 +307,7 @@ Each of these exists in older renderers for reasons that no longer hold. Excludi
 | Subpixel RGB AA (ClearType/LCD) | Same 96 DPI problem | Breaks under rotation, transparency, and non-RGB-stripe panels (OLED). Removes per-glyph gamma tables and RGB filter kernels — large simplification |
 | sRGB-only 8-bit compositing | Memory was expensive | Blocks wide gamut and HDR permanently |
 | Bitmap font strikes, legacy colour font formats | Predate scalable colour fonts | Variable fonts + COLRv1 natively; legacy formats via fallback only |
-| Strings in the renderer API | Convenience | Shaping must live above layout — see Doc 02 §6 |
+| Strings in the renderer API | Convenience | Shaping must live above layout — see Doc 02 §6. Text the renderer only carries through to vector writers, never reads, is not this (D-63) |
 | Polyline stroke approximation | Cheap | Artifacts at joins, wrong under self-intersection |
 | Dashing as a rasterizer feature | Historical | It's a path transform |
 | Global state, error codes, `errno` patterns | C ABI constraints | `Result` + no statics; required for P2 |

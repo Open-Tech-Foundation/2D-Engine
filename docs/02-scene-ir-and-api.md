@@ -28,6 +28,7 @@ otf-2d-engine/
 - Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves.
 - Shaping, bidi and font fallback come from the sibling project `otf-fonts`, not from a crate here (D-59).
 - No crate in the v1 set depends on `wgpu`, `winit`, or any windowing crate.
+- No crate here writes PDF or SVG (D-61). Vector writers (`otf-pdf`, `otf-svg`) depend on `otf-2d-engine-scene` for the read interface and on `otf-2d-engine-cpu` for region rasterization (§7).
 
 ### External dependencies (v1)
 
@@ -76,6 +77,15 @@ pub struct Scene {
     layers:     Vec<LayerDesc>,
     /// Content hashes for structural sharing (Doc 03).
     node_hashes: Vec<NodeHash>,
+    /// CMYK and spot colours as the producer gave them (§4, D-64).
+    print_colors: Vec<PrintColorDesc>,
+    /// UTF-8: glyph-run source text, spot names, tag roles and IDs.
+    /// Carried for vector writers; never read by the raster path.
+    text:       Vec<u8>,
+    /// Glyph → source-text cluster offsets, one per glyph (§6, D-63).
+    clusters:   Vec<u32>,
+    /// Content tag push/pop records (§5, D-65).
+    tags:       Vec<TagDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
 }
@@ -113,6 +123,9 @@ Inches and metres are conversions, not variants:
 impl SceneUnit {
     pub fn inches(v: f64) -> f64 { v * 72.0 }      // → points
     pub fn meters(v: f64) -> f64 { v * 1000.0 }    // → millimetres
+    /// Pixels per scene unit at `dpi`. `None` for `Logical`, `Some(1.0)` for `Pixel`.
+    /// Used by region rasterization (§7).
+    pub fn pixels_per_unit(self, dpi: f64) -> Option<f64>;
 }
 ```
 
@@ -216,7 +229,7 @@ impl PathBuilder {
 
 ```rust
 pub enum Paint {
-    Solid(Color),
+    Solid(PaintColor),
     LinearGradient { start: Point, end: Point, stops: StopsRef, extend: Extend },
     RadialGradient { center: Point, radius: f32, focal: Option<Point>,
                      stops: StopsRef, extend: Extend },
@@ -227,6 +240,8 @@ pub enum Extend { Pad, Repeat, Reflect }
 
 pub enum Sampling { Nearest, Bilinear }
 ```
+
+Gradient stops carry a `PaintColor` too, so a gradient between two CMYK colours reaches a PDF writer as one. `Paint::Solid` takes a `PaintColor`; `From<Color>` keeps the RGB case a one-word change.
 
 Deferred to P5: conic/sweep gradients, mesh gradients, pattern paints, `Sampling::Bicubic`, mipmapped image sampling.
 
@@ -249,6 +264,50 @@ impl Color {
 ```
 
 Colour space travels with the colour, per Doc 01 §7. There is no global colour context.
+
+### Print colours
+
+CMYK and spot colours are scene data the engine does not composite in (D-64). The raster path converts them when it evaluates the paint; the vector interface (§7) returns them unchanged.
+
+```rust
+// otf-2d-engine-color
+/// Device CMYK, components in 0..=1, straight (not premultiplied) alpha.
+pub struct Cmyk { pub c: f32, pub m: f32, pub y: f32, pub k: f32, pub a: f32 }
+
+pub enum ProcessColor { Rgb(Color), Cmyk(Cmyk) }
+
+// otf-2d-engine-scene
+pub enum PaintColor {
+    Process(ProcessColor),
+    /// A named separation at a tint. `alternate` is the colour at this tint,
+    /// already evaluated by the producer (a PDF tint transform is a function
+    /// the engine does not run). It is what the raster path draws.
+    Spot { spot: SpotRef, tint: f32, alternate: ProcessColor },
+}
+
+impl SceneBuilder<'_> {
+    /// Interns a separation name. Same name, same `SpotRef`.
+    pub fn spot(&mut self, name: &str) -> Result<SpotRef, EncodeError>;
+}
+```
+
+- **CMYK → RGB** (D-67) is the naive formula into sRGB unless the caller supplies a table:
+
+```rust
+pub struct RenderParams {
+    // ...
+    /// CMYK → linear RGB. `None` = the naive formula into sRGB.
+    pub cmyk: Option<&CmykConversion>,
+}
+
+/// A 4-D grid over C, M, Y, K, sampled at `grid` points per axis, each
+/// entry a linear-light RGB triple in `space`. Built by the caller (e.g.
+/// `otf-pdf` from an output-intent ICC profile); the engine only interpolates.
+pub struct CmykConversion<'t> { pub grid: u8, pub space: ColorSpace, pub table: &'t [[f32; 3]] }
+```
+- **DeviceN** (several named colorants at once) is not in this set; add it only when a writer needs it.
+- **Images** stay in the caller's registry, so a writer embeds the caller's original pixels; nothing here converts them.
+- **Overprint** is Q-11.
 
 ---
 
@@ -291,6 +350,8 @@ impl<'a> SceneBuilder<'a> {
         paint:     &Paint,
         glyphs:    &[Glyph],
         options:   GlyphOptions,
+        /// What the run was shaped from, for vector writers — §6.
+        text:      Option<SourceText<'_>>,
     ) -> Result<(), EncodeError>;
 
     // ---- Images ----
@@ -315,6 +376,14 @@ impl<'a> SceneBuilder<'a> {
 
     pub fn pop_layer(&mut self) -> Result<(), EncodeError>;
 
+    // ---- Content tags (D-65) ----
+
+    /// Mark the draws until the matching `pop_tag` with a role and/or ID.
+    /// Tags nest strictly with layers and with each other. Never drawn.
+    pub fn push_tag(&mut self, tag: &ContentTag<'_>) -> Result<(), EncodeError>;
+
+    pub fn pop_tag(&mut self) -> Result<(), EncodeError>;
+
     // ---- Structural sharing (Doc 03) ----
 
     /// Begin a reusable subtree with a caller-supplied stable identity.
@@ -334,10 +403,38 @@ pub enum EncodeError {
     LayerDepthExceeded { max: u32 },
     PathTooLarge { limit: usize },
     InvalidGlyphRun,
+    /// Cluster count is neither 0 nor the glyph count, or an offset is past
+    /// the text or not on a `char` boundary.
+    InvalidSourceText,
+    /// `pop_tag` with no open tag, or a tag and a layer crossing.
+    UnbalancedTag,
+    /// A tag with neither role nor ID.
+    /// (`alt` and `lang` qualify a tag; alone they are not one.)
+    EmptyTag,
+    /// Tint outside 0..=1, or a CMYK component outside 0..=1.
+    InvalidColor,
 }
 ```
 
 Validation happens at encode time. A `Scene` that encoded without error is guaranteed rasterizable — no mid-render failure, no partial output, no panic. This matters because consumers encode on a worker thread where a panic is expensive.
+
+### Content tags
+
+```rust
+pub struct ContentTag<'t> {
+    /// Structure role, e.g. "P", "H1", "Figure", "Artifact". Tagged PDF uses
+    /// it as the structure type; SVG may map it to `role`. Not interpreted here.
+    pub role: Option<&'t str>,
+    /// Stable identifier, e.g. an SVG element `id`.
+    pub id:   Option<&'t str>,
+    /// Alternate text, e.g. PDF `/Alt` on a figure, SVG `<title>` (D-68).
+    pub alt:  Option<&'t str>,
+    /// BCP 47 language tag, e.g. "ta-IN", where it differs from the document's.
+    pub lang: Option<&'t str>,
+}
+```
+
+Tags and layers nest strictly: a tag pushed inside a layer is popped before the layer. That maps onto PDF marked content (which cannot cross a transparency group) and onto SVG `<g>` alike. Dropping a builder closes open tags as it closes layers (D-25). Tags are never drawn and never cost raster work (D-66).
 
 ### Stroke style
 
@@ -370,6 +467,7 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 | `Glyph` | **core** | The draw primitive |
 | `GlyphRun` | **core** | Batch sharing font, size, transform, paint |
 | `GlyphOptions` | **core** | Affects outline extraction, not shaping |
+| `SourceText` | **core** | Carried to vector writers; never read by the raster path (D-63) |
 | `TextStyle` | `otf-fonts` | Shaping policy: family, features, language |
 | `TextLayout` | **consumer** | Line breaking interleaves with box layout |
 
@@ -402,6 +500,22 @@ pub struct GlyphOptions {
 }
 ```
 
+### Source text
+
+A glyph run may carry the text it was shaped from, so a PDF made from the scene has searchable, copyable text (D-63).
+
+```rust
+pub struct SourceText<'t> {
+    pub text: &'t str,
+    /// Byte offset into `text` of each glyph's cluster, one per glyph, as
+    /// the shaper emits it (`otf-fonts` does). Empty = the whole run maps to
+    /// the whole text (PDF `ActualText`).
+    pub clusters: &'t [u32],
+}
+```
+
+This does not loosen §6's boundary. The engine never shapes, measures or reads the text; it stores it and hands it back through the vector interface. A run with and without source text rasterizes byte-identically.
+
 ### Why this boundary
 
 Three reasons, in order of importance:
@@ -416,7 +530,7 @@ Three reasons, in order of importance:
 
 Consumers that don't want to build a text stack use `otf-fonts`, a sibling
 project (D-59). It used to be planned here as `otf-2d-engine-text`; it moved out
-because PDF creation, PDF text extraction and Pixels need fonts without needing a
+because PDF creation, PDF text extraction and `otf-pixels` need fonts without needing a
 renderer.
 
 Responsibilities: script/bidi itemization, font fallback chains, shaping
@@ -490,69 +604,101 @@ pub trait RasterBackend {
     fn capabilities(&self) -> Capabilities;
 }
 
-/// Attaches after stage 2. Consumes unflattened geometry, emits
-/// drawing operators. Curves stay curves.
+/// Attaches after stage 2. Implemented by outside projects (`otf-pdf`,
+/// `otf-svg`), never here (D-61). Curves stay curves.
 pub trait VectorBackend {
     type Sink;
-    type Error;
+    type Error: From<UnitRequired>;
 
     fn emit(
         &mut self,
         resolved: &ResolvedScene,
         sink:     &mut Self::Sink,
         params:   &VectorParams,
-    ) -> Result<VectorStats, Self::Error>;
-
-    fn capabilities(&self) -> Capabilities;
+    ) -> Result<(), Self::Error>;
 }
 
 pub struct VectorParams {
     /// Page or canvas extent, in the scene's unit.
     pub extent: Size,
-    /// How to handle constructs the target cannot express.
-    pub fallback: VectorFallback,
 }
 
-pub enum VectorFallback {
-    /// Rasterize the offending subtree and embed it as an image.
-    Rasterize { dpi: f32 },
-    /// Fail instead, listing what could not be represented.
-    Error,
-}
-
-pub enum VectorError {
-    /// scene.unit == SceneUnit::Logical
-    UnitRequired,
-    /// Fallback was Error and something was unrepresentable.
-    Unrepresentable(Vec<UnrepresentableFeature>),
-    Sink(std::io::Error),
-}
+/// The scene's unit is `Logical`; a vector writer cannot know its physical size.
+pub struct UnitRequired;
 ```
 
-Neither trait abstracts over construction. A GPU backend needs a `wgpu::Device`; a PDF backend needs a sink and document metadata. Forcing a common constructor produces an abstraction that leaks immediately.
+Neither trait abstracts over construction. A GPU backend needs a `wgpu::Device`; a PDF writer needs a document and its metadata. Forcing a common constructor produces an abstraction that leaks immediately.
 
-### Vector fidelity
+### Vector read interface
 
-These have no PDF/SVG equivalent and take the `VectorFallback` path:
-
-| Construct | Reason |
-|---|---|
-| Blur, drop shadow | No target operator |
-| Image filters | No target operator |
-| Non-representable blend modes | Target supports a subset |
-| Some layer effects | Depends on target's transparency-group support |
-
-Preserved as real geometry: paths, strokes, transforms, clips, gradients, images, and glyph runs.
-
-`VectorStats` reports what fell back, so a consumer can detect silent quality loss:
+The public, stable way for outside projects to read a scene (D-61). It lives in `otf-2d-engine-scene`, beside stage 2 (D-26), and returns **views**, never the arena's buffers — so the encoding format stays internal (§8).
 
 ```rust
-pub struct VectorStats {
-    pub operators_emitted:   u32,
-    pub subtrees_rasterized: u32,
-    pub fallbacks:           Vec<UnrepresentableFeature>,
+impl<'a> ResolvedScene<'a> {
+    pub fn unit(&self) -> SceneUnit;
+    /// Errors with `UnitRequired` for `Logical`.
+    pub fn physical_unit(&self) -> Result<SceneUnit, UnitRequired>;
+    /// Draw items in paint order.
+    pub fn items(&self) -> impl Iterator<Item = DrawItem<'a>> + 'a;
+    pub fn stops(&self, stops: StopsRef) -> &'a [ColorStop];
+    pub fn spot_name(&self, spot: SpotRef) -> &'a str;
+}
+
+#[non_exhaustive]
+pub enum DrawItem<'a> {
+    Fill   { rule: FillRule, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
+    /// The stroke as a style, not its expanded outline.
+    Stroke { style: StrokeView<'a>, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
+    Glyphs { run: GlyphRunView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a> },
+    Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
+    EndLayer   { layer: LayerIndex },
+    BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
+    EndTag,
 }
 ```
+
+- `PathView` yields `PathEl`s with cubics and quads intact.
+- `ClipView` yields the clip paths in effect, outermost first, each with its transform; a rectangular clip is reported as a rect.
+- `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
+- Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).
+- Adding a `DrawItem` variant is a minor change (`#[non_exhaustive]`); changing one is major.
+
+### Region rasterization
+
+For what a format cannot express — blur, filters, blend modes the target lacks — the writer rasterizes that part of the scene and embeds the image (D-62). Which constructs fall back is the writer's decision; the engine only renders.
+
+```rust
+impl<B: RasterBackend> Renderer<B> {
+    pub fn render_region(
+        &mut self,
+        scene:  &Scene,
+        part:   ScenePart,
+        params: &RegionParams,
+        target: &mut B::Target,
+    ) -> Result<RenderStats, RenderError>;
+}
+
+pub enum ScenePart {
+    /// One layer and its content, with its blend and alpha, over transparent.
+    Layer(LayerIndex),
+    /// A range of `DrawItem`s, e.g. `0..end` to flatten a layer together with
+    /// the backdrop its blend mode reads. The range must nest (no half layers).
+    Items(core::ops::Range<u32>),
+}
+
+pub struct RegionParams<'p> {
+    /// The rectangle to render, in scene units and page space.
+    pub region: Rect,
+    /// Target pixels per scene unit. `SceneUnit::pixels_per_unit(dpi)`
+    /// derives it for physical units; `Logical` scenes give it directly.
+    pub pixels_per_unit: f64,
+    pub pipeline: Pipeline,
+    pub threads:  Option<&'p ThreadPool>,
+}
+```
+
+The image covers exactly `region`, so the writer places it with one transform. Output is premultiplied and transparent where nothing was drawn.
 
 ### CPU target
 
@@ -581,7 +727,7 @@ impl Pixmap {
 | Crate | v1 commitment |
 |---|---|
 | `otf-2d-engine-geom`, `otf-2d-engine-color` | Stable at 1.0. Breaking changes are major-version events |
-| `otf-2d-engine-scene` | Stable at 1.0 for the builder API; the encoding format is internal and may change freely |
+| `otf-2d-engine-scene` | Stable at 1.0 for the builder API **and the vector read interface** (§7), which is how `otf-pdf` and `otf-svg` read scenes; the encoding format is internal and may change freely |
 | `otf-2d-engine-raster`, `otf-2d-engine-cpu` | Semver, but internals explicitly unstable |
 | `otf-2d-engine-cache` | Unstable through v1 |
 | `otf-2d-engine-draw`, `otf-2d-engine-canvas` | Independent versioning |

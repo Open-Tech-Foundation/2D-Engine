@@ -425,6 +425,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Docs: 2D-Engine writes no vector format (D-61). TV.3 (SVG output) and TV.4
+  (PDF output) are dropped; TV.1–TV.2 become a public, stable read interface
+  over the resolved scene — curves as curves, with layers, clips and paints
+  (Doc 02 §7) — and SVG and PDF output move to `otf-svg` and `otf-pdf`,
+  closing Q-09 and Q-10. TV.5 becomes region rasterization, a helper writers
+  use to embed what their format cannot express (D-62, superseding D-20). New
+  tasks: TV.6 source text and cluster offsets on glyph runs, for searchable
+  PDF text (D-63); TV.7 CMYK and spot colours carried through to writers and
+  converted only when rasterizing (D-64); TV.8 content tags
+  with a role and/or ID, for tagged PDF and SVG IDs (D-65). Carried-only data
+  is in the node hash and out of the tile hash (D-66). CMYK converts by the
+  naive formula unless the caller supplies a lookup table (D-67, closes
+  Q-12); tags also carry alternate text and language (D-68). Q-11 narrows to
+  overprint. Doc 01 §1.2 lists the sibling projects: `otf-fonts`,
+  `otf-pixels`, `otf-pdf`, `otf-svg`, `otf-compress`.
 - Docs: 2D-Engine is the ecosystem's generic drawing home. Higher-level drawing
   APIs are optional front-end crates in this repository: `otf-2d-engine-draw`
   (drawing steps as data → scene, TF.1) and later `otf-2d-engine-canvas` (the

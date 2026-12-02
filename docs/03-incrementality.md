@@ -99,6 +99,7 @@ Hash computed on `NodeScope` drop, over the byte ranges the node contributed to 
 - **Non-cryptographic, 64-bit** (`rustc-hash` or `xxhash`). Collision probability at realistic node counts (~10⁵) is negligible; we are not defending against adversarial input.
 - **Incremental**: parent hash combines child hashes with its own local content. Nested reuse works without rehashing descendants.
 - **Transform-independent**: the transform is *excluded* from the hash and applied at reuse. A panel that only moved is a cache hit with a different transform — a very common case during scroll.
+- **Covers carried-only data**: source text and content tags (Doc 02 §5–6) are part of a node's content, because vector writers read them from the reused subtree.
 
 ### Storage
 
@@ -156,6 +157,8 @@ struct TileCache {
     stats:   TileCacheStats,
 }
 ```
+
+The tile hash covers only what reaches pixels. Source text and content tags are excluded, so editing them alone rasterizes nothing (D-66). Print colours are included: a changed CMYK value changes the converted colour.
 
 ### Pipeline integration
 

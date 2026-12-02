@@ -267,44 +267,74 @@ Shaping, fallback and bidi are `otf-fonts`' work (its phase F2), not a crate her
 
 ---
 
-## MV — Vector backends
+## MV — Vector output interface
 
-**May run any time after M3.** Independent of M5/M6 — it attaches at the stage-2 seam and touches no caching or rasterizer code. Schedule against consumer demand.
+**May run any time after M3.** Independent of M5/M6 — it attaches at the stage-2 seam and touches no caching or rasterizer code, except TV.5, which renders through the existing raster path. Schedule against `otf-pdf` and `otf-svg` demand.
+
+2D-Engine writes no vector format (D-61). This milestone gives outside projects a public, stable way to read a scene, and a way to rasterize the parts their format cannot express. SVG output is `otf-svg`'s work; PDF output is `otf-pdf`'s.
 
 ### TV.1 Trait split
 Separate `RasterBackend` and `VectorBackend` per Doc 02 §7. Refactor existing CPU backend onto `RasterBackend`.
 
 **Done when** existing golden corpus passes unchanged after the refactor.
 
-### TV.2 `VectorBackend` scaffolding
-`VectorParams`, `VectorFallback`, `VectorStats`, `VectorError`.
-
-**Done when** a `Logical`-unit scene returns `VectorError::UnitRequired`, and every `UnrepresentableFeature` variant is reachable in a test.
-
-### TV.3 SVG backend
-Simpler target, do it first. Paths, transforms, clips, gradients, images, glyph runs as geometry.
+### TV.2 Vector read interface
+`ResolvedScene` views, `DrawItem`, `PathView`, `ClipView`, `StrokeView`, `GlyphRunView`, `VectorParams`, `UnitRequired` — Doc 02 §7. Public and stable at 1.0 (Doc 02 §8).
 
 **Done when**
-- Emitted SVG, rendered by an independent renderer, matches our raster output within tolerance
-- Output validates against the SVG schema
-- Curves appear as `C`/`Q` commands, **not** flattened polylines *(grep gate on output)*
+- A `Logical`-unit scene returns `UnitRequired` from `physical_unit()`
+- Round trip: a test reads every `DrawItem` from a resolved scene, rebuilds it through `SceneBuilder`, and the rebuilt scene resolves to an equal `ResolvedScene` — over the golden corpus and a proptest of random scenes
+- Curves come out as `CubicTo`/`QuadTo`, strokes as styles, never flattened or expanded *(assert on items read)*
+- Every `DrawItem` variant is reached by a test
+- `#![deny(missing_docs)]` holds on the interface module; no arena buffer type appears in its public signatures *(grep gate)*
 
-### TV.4 PDF backend
-Points as the physical unit, transparency groups for layers, font embedding and subsetting.
+### ~~TV.3 SVG backend~~ — removed (D-61)
+SVG output lives in `otf-svg` (closes Q-09).
+
+### ~~TV.4 PDF backend~~ — removed (D-61)
+PDF output lives in `otf-pdf` (closes Q-10).
+
+### TV.5 Region rasterization
+`Renderer::render_region`, `ScenePart`, `RegionParams` — Doc 02 §7. A helper for vector writers, not a fallback policy (D-62).
 
 **Done when**
-- Output opens in ≥2 independent PDF readers
-- Physical dimensions correct: a 210 × 297 mm scene measures A4
-- Embedded fonts subset correctly; text is selectable and searchable
-- Curves are native PDF operators, not flattened
+- `ScenePart::Items(0..n)` over the full extent at 1 pixel per unit is byte-identical to `Renderer::render` of the same scene
+- `ScenePart::Layer(l)` is byte-identical to rendering a scene that contains only that layer
+- A 1-inch square in `Point` and `Millimeter` scenes renders 300 × 300 pixels at `pixels_per_unit(300.0)`; `Logical` gives `None`
+- A range that cuts a layer in half is a typed error, never a panic (I-8)
+- I-6 holds: `bypass_caches` true and false are byte-equal
 
-### TV.5 Rasterization fallback
-Blur, filters, and unrepresentable blend modes rasterized per-subtree and embedded.
+### TV.6 Source text on glyph runs
+`SourceText` on `draw_glyphs`, the `text` and `clusters` buffers — Doc 02 §6, D-63.
 
 **Done when**
-- `VectorFallback::Error` reports every unrepresentable construct rather than silently degrading
-- `VectorFallback::Rasterize` produces correct output at the requested DPI
-- `VectorStats::fallbacks` is populated accurately
+- Text and clusters read back through `GlyphRunView` unchanged, including RTL runs whose cluster offsets decrease
+- Each `InvalidSourceText` case is a test: wrong cluster count, offset past the text, offset inside a UTF-8 sequence
+- A run with and without source text rasterizes byte-identically *(golden)*
+- Reset-and-re-encode with source text allocates nothing (I-9)
+- The builder fuzz target covers source text
+
+### TV.7 Print colours
+`Cmyk`, `ProcessColor`, `PaintColor`, `SceneBuilder::spot`, the `print_colors` buffer, `CmykConversion` — Doc 02 §4, D-64, D-67.
+
+**Done when**
+- CMYK values, spot names, tints and alternates read back through the interface bit-exact, in solids and gradient stops
+- A spot renders byte-identically to its alternate drawn as a plain colour
+- CMYK golden cases match the naive conversion; a caller table that encodes the naive formula renders byte-identically to no table, and an identity-shaped table is honoured over the default
+- A malformed table (wrong grid size, non-finite entry) is a typed error before rendering (I-8)
+- `spot` interns: the same name twice gives the same `SpotRef`
+- `InvalidColor` is reachable for out-of-range tints and components
+
+### TV.8 Content tags
+`push_tag`/`pop_tag`, `ContentTag`, the `tags` buffer — Doc 02 §5, D-65.
+
+**Done when**
+- Tags read back as `BeginTag`/`EndTag`, nested as pushed
+- `UnbalancedTag` (stray pop, tag crossing a layer) and `EmptyTag` are each a test
+- `alt` and `lang` read back unchanged; a tag with only `alt` or `lang` is `EmptyTag` (they qualify a role or ID, they are not one)
+- Dropping the builder with tags open closes them and `finish()` reports it (D-25)
+- A scene with and without tags rasterizes byte-identically *(golden)*
+- Changing only tags or source text changes no tile hash — checked once T5.1 exists (D-66)
 
 ---
 
@@ -342,7 +372,7 @@ The Canvas 2D adapter. After TF.1 and M4; reuses TF.1's helpers. Canvas state li
 
 ## MD — Document-renderer support
 
-**Schedule against consumer demand: `otf-pdf-render` (PDF repository) and the SVG renderer (Q-09).** These are engine features that PDF and SVG rendering need and that no earlier task provides. Each is reached through `SceneBuilder`; none adds a stateful API.
+**Schedule against consumer demand: `otf-pdf-render` (PDF repository) and `otf-svg`.** These are engine features that PDF and SVG rendering need and that no earlier task provides. Each is reached through `SceneBuilder`; none adds a stateful API.
 
 ### TD.1 Soft masks
 Luminosity and alpha masks from a subtree (PDF `SMask`, SVG `<mask>`).
@@ -361,7 +391,7 @@ PDF shading types 4–7. Deferred in Doc 02 §4.
 
 **Done when** (each task) golden cases match a reference renderer within the parity tolerance: pdfium or poppler for PDF constructs, resvg for SVG ones.
 
-Not engine features unless Q-11 decides otherwise: CMYK, spot colours and overprint. `otf-pdf-render` converts them before building scenes.
+CMYK and spot colours are carried by the scene and converted when rasterizing (TV.7, D-64). Overprint is open (Q-11).
 
 ---
 
@@ -407,7 +437,7 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-17 | Two backend seams: vector after stage 2, raster after stage 4 | Flattening destroys what vector targets need |
 | D-18 | Stage 2 output is resolution-independent | Prerequisite for D-17 |
 | D-19 | `SceneUnit` on the scene; vector backends reject `Logical` | Guessing a physical unit produces silently wrong output on paper |
-| D-20 | Vector fidelity is partial, with rasterization fallback | Blur and filters have no PDF equivalent; Skia and Cairo do the same |
+| D-20 | ~~Vector fidelity is partial, with rasterization fallback~~ **Superseded by D-62** | Blur and filters have no PDF equivalent; Skia and Cairo do the same |
 | D-21 | `Scene` stores coordinates as `f64`; narrowing to `f32` happens in stage 2 | Doc 02 §2 and §3 contradicted each other. §3 carries the rationale — world coordinates are unbounded, a page can be 100k logical pixels tall — and D-17/D-18 depend on stage 2's input being device-independent. Costs 2× on `path_data` only |
 | D-22 | The arena carries `path_verbs`, `strokes`, `dash_data` and `variations` buffers beyond the Doc 02 §2 sketch | `StrokeStyle`, `Dash` and `VariationsRef` are in the documented public API (Doc 02 §5, §6) and have nowhere else to live. Same SoA rules apply |
 | D-23 | `StopsRef` and `VariationsRef` index run tables (`stop_runs`, `variation_runs`) rather than the data buffers directly | A handle that does not carry its own length forces the caller to pass the count alongside it, and a mismatched pair is a bounds error nothing can catch. The alternative — the builder keeping a side table — would allocate per frame and break I-9 |
@@ -448,6 +478,14 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-58 | Higher-level drawing APIs are optional front-end crates in this repository (`otf-2d-engine-draw`, `otf-2d-engine-canvas`), built on the public `SceneBuilder` | 2D-Engine is the ecosystem's generic drawing home. Front-ends give consumers convenience without moving the core boundary (R4); the core never depends on them, and I-3 holds because the Canvas adapter keeps its own state. Signed off 2026-12-01 |
 | D-59 | Shaping, bidi, fallback and font matching come from the sibling project `otf-fonts`, which replaces the planned `otf-2d-engine-text` | PDF creation, PDF text extraction and Pixels need fonts without a renderer; a crate here would force them to depend on 2D-Engine. One font stack, over Fontations and HarfRust, serves every project |
 | D-60 | Renderers for document formats (PDF, SVG) live in their format's project and build scenes through the public API | They need that format's parser and hostile-input handling. 2D-Engine depending on otf-pdf, or carrying an XML/CSS parser, would break Doc 01 §1. What they need from the engine is milestone MD |
+| D-61 | 2D-Engine writes no vector format. TV.1–TV.2 become a public, stable read interface over the resolved scene; SVG output lives in `otf-svg` and PDF output in `otf-pdf`. TV.3 and TV.4 are dropped. Closes Q-09 and Q-10 | One writer per format in the ecosystem. A PDF writer needs objects, compression (`otf-compress`) and font subsetting (`otf-fonts`); depending on them would break Doc 01 §1. Signed off 2026-12-02 |
+| D-62 | Which constructs fall back to an image is the vector writer's decision; the engine offers region rasterization (TV.5) as a helper | Only the writer knows its target — SVG has filters PDF lacks. Supersedes D-20's fallback inside the engine. Signed off 2026-12-02 |
+| D-63 | A glyph run may carry its source text and per-glyph cluster offsets, carried to vector writers and never read by the raster path | PDF needs it for searchable, copyable text, and the cluster map exists only at shaping time. This refines D-07 and "strings in the renderer API": strings the renderer would interpret stay out; strings it only carries are allowed. New arena buffers, as D-22; existing ones unchanged. Signed off 2026-12-02 |
+| D-64 | CMYK and spot colours are scene data. The raster path converts them when it evaluates a paint; the vector interface returns them unchanged. A spot carries its alternate already evaluated at its tint | Converting before the scene loses the separations a print PDF must keep. Tint transforms are PDF functions — evaluating them is the producer's work, not the engine's. Settles the colour half of Q-11. Signed off 2026-12-02 |
+| D-65 | Content tags (role and/or ID) via `push_tag`/`pop_tag`, nesting strictly with layers, never drawn | Tagged, accessible PDF needs structure roles; SVG keeps element IDs. Strict nesting maps onto PDF marked content, which cannot cross a transparency group, and onto SVG `<g>`. Signed off 2026-12-02 |
+| D-66 | Carried-only data (source text, tags) is in the node hash and out of the tile hash | Vector writers read it from reused subtrees, so node reuse must see it; it changes no pixel, so editing it alone must rasterize nothing |
+| D-67 | CMYK converts to sRGB by the naive formula (`r = (1−c)(1−k)`, likewise g, b) unless the caller supplies a 4-D lookup table on `RenderParams` | Correct print proofing needs the output-intent ICC profile, but a colour-management module is a large dependency the engine need not carry: `otf-pdf` can build the table from the profile and the engine only interpolates. Closes Q-12. Signed off 2026-12-02 |
+| D-68 | Content tags also carry optional alternate text and language | PDF/UA requires alternate text on figures and a language where it differs from the document's; without them a tagged PDF is tagged but not accessible. SVG maps them to `<title>` and `xml:lang`. Signed off 2026-12-02 |
 
 ---
 
@@ -465,6 +503,7 @@ Human decisions. **Stop and ask** if a task requires one that is unresolved.
 | ~~Q-06~~ | ~~Licence~~ | **Closed:** MIT or Apache-2.0, matching org convention. Pick one at T0.1 |
 | ~~Q-07~~ | ~~Public or internal~~ | **Closed:** public. Doc 02 §8 stability policy is a public commitment |
 | ~~Q-08~~ | ~~Is wasm a target, and when~~ | **Closed:** not in v1; M8 as already planned. D-16's caller-supplied pool already covers single-threaded wasm, and SIMD128 is a compile-time feature rather than runtime dispatch, so nothing is retrofitted by deferring |
-| Q-09 | SVG renderer's home: its own project (`otf-svg`), or a crate in this repository (`otf-2d-engine-svg`)? | MD scheduling — recommend its own project, per D-60 |
-| Q-10 | Does TV.4's PDF backend write through otf-pdf instead of its own writer? | TV.4 — recommend yes: one PDF writer in the ecosystem (Doc 01 §6) |
-| Q-11 | CMYK, spot colours and overprint: engine features, or converted in `otf-pdf-render`? | MD — recommend converting in `otf-pdf-render` |
+| ~~Q-09~~ | ~~SVG renderer's home~~ | **Closed:** its own project, `otf-svg`, for both reading and writing SVG (D-60, D-61) |
+| ~~Q-10~~ | ~~Does TV.4's PDF backend write through otf-pdf?~~ | **Closed:** PDF output lives in `otf-pdf`; TV.4 is removed (D-61) |
+| Q-11 | Overprint: engine feature, or simulated in `otf-pdf-render`? CMYK and spot are settled by D-64 | MD — recommend simulating in `otf-pdf-render` until a print consumer needs it |
+| ~~Q-12~~ | ~~How the raster path converts CMYK to RGB~~ | **Closed** (D-67): the naive formula into sRGB by default; an optional caller-supplied 4-D lookup table on `RenderParams` overrides it |
