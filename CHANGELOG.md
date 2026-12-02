@@ -411,6 +411,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Flattener` holds its `Stroker` behind a `Box` (D-70). Fills never touch
+  the stroker, but held inline its size reached them: adding 88 bytes to it —
+  the T3.3 dash state, or padding nothing reads — made
+  `fill/rounded_rects_1080p` 39.1 to 43.6 ms and `fill/circles_1080p` 60.1 to
+  65.2 ms, measured side by side on the same machine. Boxed, they are 39.0 and
+  58.1 ms, and the `stroke` group is unchanged (polylines 13.5 ms, rings 40.1,
+  ribbons 23.4). Placing the field last, the T3.2 fix, could not have held:
+  Rust reorders struct fields, so declaration order is no promise of layout.
+  The box is allocated once, with the flattener, so steady state stays
+  allocation-free (I-9).
 - `ci/invariants.sh` no longer greps comment lines. A rule whose own
   explanation trips it is a rule nobody can document.
 

@@ -30,6 +30,7 @@
 //! scaled 10× gets more segments and one scaled 0.1× gets fewer, without the
 //! caller doing anything (Doc 01 §4).
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Vec2};
@@ -115,10 +116,14 @@ pub struct Flattener {
     current: Point,
     current_device: Point,
     transform: Affine,
-    /// Last, because a fill never touches it: the buffers a stroke needs are
-    /// several times the size of everything above them, and in front of them
-    /// they push the fields that *are* read on every emitted point along.
-    stroker: Stroker,
+    /// Boxed, because a fill never touches it and its size must not reach
+    /// the fill path (D-70). Held inline, the stroker's buffers made the
+    /// renderer around them large enough that adding 88 bytes to it — the
+    /// dash state of T3.3, or plain padding nothing reads — cost curved fills
+    /// 11%. Behind a pointer the flattener's size is fixed however the stroke
+    /// state grows; the box is allocated once, with the flattener, and a
+    /// stroke follows it once per draw, not per point.
+    stroker: Box<Stroker>,
 }
 
 impl Flattener {
@@ -177,7 +182,7 @@ impl Flattener {
         let local_tolerance = self.begin(transform, tolerance);
         // Out of `self` while the outline is being built, so that emitting can
         // borrow the flattener and the stroker's buffers at the same time.
-        let mut stroker = core::mem::take(&mut self.stroker);
+        let mut stroker = core::mem::take(&mut *self.stroker);
         stroker.expand(
             verbs,
             points,
@@ -194,7 +199,7 @@ impl Flattener {
             },
         );
         self.close_subpath();
-        self.stroker = stroker;
+        *self.stroker = stroker;
     }
 
     /// Sets the transform and returns the tolerance in path coordinates.
