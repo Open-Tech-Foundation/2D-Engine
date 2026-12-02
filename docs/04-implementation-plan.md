@@ -422,7 +422,7 @@ CMYK and spot colours are carried by the scene and converted when rasterizing (T
 
 ## M8 — Hardening
 
-Ongoing, no gate. HDR, wide gamut completeness, wasm SIMD, image decode, conformance expansion, fuzzing at scale, API stabilisation to 1.0.
+Ongoing, no gate. HDR, wide gamut completeness, wasm SIMD, conformance expansion, fuzzing at scale, API stabilisation to 1.0.
 
 ---
 
@@ -515,6 +515,7 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-81 | `RasterBackend` attaches after stage 2, not stage 4: `rasterize(resolved, target, params)`, plus `capabilities()` and `memory_usage()`. A generic `Renderer<B>` in `otf-2d-engine-raster` owns stage 2 and runs it before the backend; `RenderParams`, `RenderStats`, `RenderError` and `Pipeline` move there as the types every backend shares, and `CpuRenderer` is `Renderer<CpuBackend>` | The CPU backend runs stages 3–6 per draw, so no frame-wide `TileBins` exists to hand over; inventing one now would restructure the pipeline under TV.1's "goldens unchanged" check. Frame-level binning is due anyway — threaded dispatch per draw costs more than it saves on many-draw scenes, and M5's tile cache needs whole-frame bins — and the seam moves to stage 4 with it. The alias keeps every caller compiling |
 | D-82 | Benchmarks run locally only; CI runs the checks that are the same on any machine, as `tsr` tasks from `tasks.toml` like the sibling projects | The baseline is recorded on a known machine, and a shared CI runner differs in CPU and neighbours, so a timing gate there failed or passed by the runner, not by the code. Locally the gate still blocks a regression, measured on a quiet machine with an A/B when close. One task file means what CI runs and what a contributor runs cannot drift; it replaces `ci/check.sh`. CI keeps the siblings' jobs plus `no_std`; `cross`, `package`, the exhaustive suites and benchmarks are local |
 | D-83 | Shipped crates take no third-party dependency unless it comes from a top-tier provider and writing it would be a project of its own — the organisation's rule, as in `otf-compress`. Every crate uses `std`; `no_std` support is dropped. `bytemuck`, `smallvec` and `rustc-hash` are replaced by our own code, and `libm` goes with `no_std` | Every consumer runs on an operating system, `wasm32` included, so `no_std` served no one and needed `libm` for float maths. What the three crates did here is small: field-by-field little-endian encoding of plain records, a fixed-capacity inline array, and the FxHash function. Owning it removes six proc-macro build dependencies and every `unsafe` block outside the AVX2 kernel from the graph. Supersedes the `no_std` part of D-02 |
+| D-84 | Image decoding and encoding are never part of the engine, now or after 1.0: they belong to `otf-pixels`. The engine draws pixels the caller has already decoded, lent through the image source in `RenderParams` (T3.6), and vector writers embed the caller's originals | `otf-pixels` already decodes PNG, JPEG, WebP, AVIF, JPEG XL, TIFF and GIF; a second set of decoders here would duplicate it. Doc 01 §1 already gives decoding to the consumer; the post-1.0 list contradicted it |
 
 ---
 

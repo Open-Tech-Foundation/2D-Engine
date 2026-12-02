@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **Image decoding from the roadmap** (D-84). It belongs to `otf-pixels`,
+  which already decodes every format the engine would meet; the engine draws
+  pixels the caller has decoded.
 - **`no_std` support and the `libm` dependency** (D-83). Every crate now uses
   `std`: each consumer in the organisation runs on an operating system, and
   `wasm32` has `std` too. The `std` and `libm` features are gone, geometry and
