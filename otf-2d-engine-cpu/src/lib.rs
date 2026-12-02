@@ -16,3 +16,8 @@ pub use otf_2d_engine_raster::{
 pub use otf_2d_engine_raster::{FineTables, PixelFormat, Simd, TargetError, TargetMut, ThreadPool};
 pub use pixmap::Pixmap;
 pub use render::{CpuBackend, CpuRenderer};
+
+// The root README's example runs as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct ReadmeDoctests;

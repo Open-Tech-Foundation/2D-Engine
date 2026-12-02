@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The root README is rewritten in the sibling projects' layout: what the
+  engine is for, a runnable example (a doctest in `otf-2d-engine-cpu`), how it
+  compares with tiny-skia and vello_cpu, honest speed numbers, what it draws
+  today, the crates and which are on crates.io, the design and the docs.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
