@@ -104,7 +104,9 @@ impl FineTables {
         (((level * 255) + (LINEAR_SCALE / 2)) >> LINEAR_SHIFT) as u8
     }
 
-    /// The raw tables, for the SIMD kernel's gathers.
+    /// The raw tables, for the SIMD kernel's gathers. Compiled only where
+    /// that kernel is.
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
     #[inline]
     pub(crate) fn raw(&self) -> (&[u32; 256], &[u32; 256], &[u32; ENCODE_WORDS]) {
         (&self.decode, &self.alpha, &self.encode)

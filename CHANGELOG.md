@@ -423,6 +423,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scalar/AVX2 bit-identity checks pass as before — and the fixed-size chunks
   also brought `fill/rounded_rects_1080p` from +11% back inside the 5%
   benchmark threshold (41.9 ms to 39.5 ms against a 37.8 ms baseline).
+- `FineTables::raw` is compiled only alongside the AVX2 kernel that reads
+  it, so the `no_std` and aarch64 builds no longer warn about dead code.
 - `otf-2d-engine-raster`, `-cpu`, `-cache`, `-text` and the `otf-2d-engine`
   facade now forward `std` and `libm` to their dependencies. Without it, the
   workspace only built because feature unification across `--workspace` turned
