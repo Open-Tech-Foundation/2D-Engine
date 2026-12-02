@@ -454,6 +454,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Five golden cases** (`gradient_*`) cover each extend mode, linear and
   radial, focal points inside and outside, hard stops over translucency, and
   a gradient on a transformed stroke.
+- **T3.5** — Clipping to arbitrary paths. A clip that is not an axis-aligned
+  rect becomes a `CoverageMask`: one byte per pixel over the clip's bounding
+  rect, rasterized by stages 3–5 (filled non-zero, D-73) into a buffer the
+  renderer reuses, nested clips multiplied in, and built once for however
+  many consecutive draws share the clip. Stage 6 multiplies it into each
+  pixel's coverage, for solids (`render_solid_masked`) and gradients alike,
+  through one per-pixel loop for every `Simd` choice. Rect clips keep the
+  exact geometric path and never build a mask. `ResolvedClip` gains
+  `exact`, the rect clips without the mask bounds (D-74), so no clip edge is
+  applied twice; `RenderStats` gains `clip_masks` and `draws_masked`.
+  **Unit tests** cover coverage multiplication and mask bounds; **four raster
+  tests** build masks from strips; a **resolver test** checks `exact`;
+  **thirteen end-to-end tests** cover a disc's area within the flattening
+  bound, four nested path clips against the analytic intersection, rect and
+  path clips mixed, rect clips (including an exact quarter turn) building no
+  mask, a rotated rect's area, a path-spelled rect matching the rect clip to
+  the byte, non-zero clip filling, mask sharing between draws and siblings,
+  clip and draw transforms, strokes and gradients under clips, empty and
+  off-surface clips, thread and SIMD independence, and **a second clipped
+  frame allocating nothing**. **Three golden cases** (`clip_*`). The mask is
+  boxed in the renderer (D-75): inline, it slowed unclipped fills by 7.5%.
 
 ### Changed
 

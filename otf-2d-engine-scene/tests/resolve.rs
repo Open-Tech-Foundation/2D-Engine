@@ -456,6 +456,55 @@ fn a_non_rectangular_clip_becomes_a_mask() {
 }
 
 #[test]
+fn the_exact_rect_keeps_rect_clips_and_leaves_out_mask_bounds() {
+    // A rect clip, then a path clip inside it, then a rect clip that cuts
+    // across both. `rect` is everything; `exact` only the two rects, because
+    // only their edges are real clip edges.
+    let rounded = PathBuilder::new()
+        .rounded_rect(Rect::new(20.5, 20.5, 60.5, 60.5), RectRadii::uniform(8.0))
+        .build();
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        for clip in [
+            rect_path(Rect::new(10.25, 10.0, 90.0, 90.0)),
+            rounded,
+            rect_path(Rect::new(0.0, 30.75, 100.0, 100.0)),
+        ] {
+            sb.push_layer(BlendMode::SrcOver, 1.0, Affine::IDENTITY, Some(&clip))
+                .expect("push");
+        }
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &black(),
+            &rect_path(Rect::new(0.0, 0.0, 100.0, 100.0)),
+        )
+        .expect("fill");
+        for _ in 0..3 {
+            sb.pop_layer().expect("pop");
+        }
+        sb.finish().expect("balanced");
+    }
+
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(&scene, &ResolveParams::new(target()));
+    let fill = resolved
+        .draws()
+        .iter()
+        .find(|d| matches!(d.kind, ResolvedKind::Fill { .. }))
+        .expect("the fill");
+    let clip = resolved.clip(fill);
+    assert_eq!(resolved.clip_masks(&clip).len(), 1);
+    assert_eq!(clip.rect, Rect::new(20.5, 30.75, 60.5, 60.5));
+    assert_eq!(clip.exact, Rect::new(10.25, 30.75, 90.0, 90.0));
+
+    // With no mask anywhere, the two are the same rectangle.
+    let root = resolved.clips()[0];
+    assert_eq!(root.exact, root.rect);
+}
+
+#[test]
 fn a_rotated_rect_clip_cannot_collapse_to_a_rect() {
     let mut scene = Scene::new();
     {

@@ -15,6 +15,7 @@ mod binning;
 mod euler;
 mod fine;
 mod flatten;
+mod mask;
 mod math;
 mod pixels;
 mod segment;
@@ -26,9 +27,10 @@ pub use binning::{BinStats, Binner, SurfaceSize, TileBins, TileEntry, TileGeomet
 pub use fine::{
     FineStats, FineTables, GradientGeometry, GradientPaint, GradientStop, LINEAR_LEVELS,
     LINEAR_SCALE, LINEAR_SHIFT, Simd, SolidPaint, render_gradient, render_solid,
-    render_solid_paint,
+    render_solid_masked, render_solid_paint,
 };
 pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
+pub use mask::CoverageMask;
 pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color};
 pub use segment::Segment;
 pub use strips::{Strip, StripKind, StripStats, Striper, Strips};

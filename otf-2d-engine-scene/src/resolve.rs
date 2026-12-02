@@ -111,9 +111,16 @@ pub struct ResolvedLayer {
 /// becomes a mask, and masks accumulate in a flat list rather than a chain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedClip {
-    /// Intersection of the target, the damage region and every rectangular
-    /// clip in scope.
+    /// Intersection of the target, the damage region, every rectangular clip
+    /// in scope and the bounds of every mask: nothing outside it is visible.
+    /// What culling and layer sizing use.
     pub rect: Rect,
+    /// The same without the mask bounds: the target, the damage region and
+    /// the rectangular clips alone, so every edge of it is a real clip edge.
+    /// A mask's bounds are only a box around its path, and cutting geometry
+    /// on one would apply the path's edge twice — once as the cut, once in
+    /// the mask. Equal to `rect` when the clip has no mask.
+    pub exact: Rect,
     /// Range into [`ResolvedScene::masks`].
     pub mask_offset: u32,
     pub mask_len: u32,
@@ -332,6 +339,7 @@ impl Resolver {
         // clip, so nothing downstream needs an "unclipped" branch.
         self.clips.push(ResolvedClip {
             rect: params.visible_region(),
+            exact: params.visible_region(),
             mask_offset: 0,
             mask_len: 0,
         });
@@ -577,6 +585,11 @@ impl Resolver {
 
         self.clips.push(ResolvedClip {
             rect: parent_clip.rect.intersect(bounds),
+            exact: if rectangular {
+                parent_clip.exact.intersect(bounds)
+            } else {
+                parent_clip.exact
+            },
             mask_offset,
             mask_len,
         });

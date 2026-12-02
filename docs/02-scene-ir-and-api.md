@@ -578,6 +578,10 @@ pub struct RenderStats {
     pub segments_flattened: u32,
     pub peak_memory:       usize,
     pub stage_timings:     [Duration; 7],
+    /// Clip masks rasterized; rectangular clips never build one (T3.5).
+    pub clip_masks:        u32,
+    /// Draws composited through a clip mask.
+    pub draws_masked:      u32,
 }
 ```
 

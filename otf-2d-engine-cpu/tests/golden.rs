@@ -1,5 +1,5 @@
 //! The golden-image corpus for solid fills (T2.6), strokes (T3.2), dashes
-//! (T3.3) and gradients (T3.4).
+//! (T3.3), gradients (T3.4) and path clips (T3.5).
 //!
 //! Cases are registered explicitly — no macro registry, no link-time
 //! collection — so the corpus is a list you can read. Each renders twice, with
@@ -359,6 +359,67 @@ fn suite() -> GoldenSuite {
                 .build();
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &path);
             let _ = sb.stroke(&StrokeStyle::new(6.0), Affine::IDENTITY, &ink(), &path);
+        };
+
+        // ---- Path clips (T3.5) ----
+        clip_circle_over_stripes (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Stripes crossing a disc clip: every stripe edge meets the
+            // antialiased arc.
+            let disc = PathBuilder::new().circle(Point::new(48.0, 48.0), 34.5).build();
+            let _ = sb.push_layer(otf_2d_engine_color::BlendMode::SrcOver, 1.0, Affine::IDENTITY, Some(&disc));
+            for index in 0..8 {
+                let x = index as f64 * 12.0;
+                let paint = if index % 2 == 0 { ink() } else { accent() };
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(x, 0.0, x + 12.0, 96.0));
+            }
+            let _ = sb.pop_layer();
+        };
+        clip_nested_four_deep (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // A star, a rotated square, a disc and a rect, nested: the
+            // painted region is the intersection of all four.
+            let square = PathBuilder::new().rect(Rect::new(-30.0, -30.0, 30.0, 30.0)).build();
+            let disc = PathBuilder::new().circle(Point::new(56.0, 44.0), 32.0).build();
+            let clips = [
+                (Affine::IDENTITY, star((48.0, 48.0), 46.0, 5)),
+                (Affine::rotate(0.35).then(Affine::translate(Vec2::new(48.0, 50.0))), square),
+                (Affine::IDENTITY, disc),
+                (Affine::IDENTITY, rect(6.0, 20.5, 90.0, 96.0)),
+            ];
+            for (transform, path) in &clips {
+                let _ = sb.push_layer(otf_2d_engine_color::BlendMode::SrcOver, 1.0, *transform, Some(path));
+            }
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &accent(), &rect(0.0, 0.0, 96.0, 96.0));
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &ink(), &rect(0.0, 56.0, 96.0, 64.0));
+            for _ in 0..clips.len() {
+                let _ = sb.pop_layer();
+            }
+        };
+        clip_gradient_and_stroke (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // A rounded rect under a skew clips a radial gradient and a thick
+            // curved stroke that runs out of it on both sides.
+            let card = PathBuilder::new()
+                .rounded_rect(Rect::new(14.0, 18.0, 82.0, 78.0), RectRadii::uniform(14.0))
+                .build();
+            let _ = sb.push_layer(
+                otf_2d_engine_color::BlendMode::SrcOver,
+                1.0,
+                Affine::skew(0.25, 0.0).then(Affine::translate(Vec2::new(-12.0, 0.0))),
+                Some(&card),
+            );
+            let stops = sunset(sb);
+            let paint = Paint::RadialGradient {
+                center: Point::new(40.0, 40.0),
+                radius: 40.0,
+                focal: Some(Point::new(30.0, 34.0)),
+                stops,
+                extend: Extend::Pad,
+            };
+            let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(0.0, 0.0, 96.0, 96.0));
+            let mut wave = PathBuilder::new();
+            wave.move_to(Point::new(0.0, 70.0));
+            wave.curve_to(Point::new(30.0, 10.0), Point::new(64.0, 100.0), Point::new(96.0, 30.0));
+            let _ = sb.stroke(&StrokeStyle::new(8.0), Affine::IDENTITY, &ink(), &wave.build());
+            let _ = sb.pop_layer();
         };
 
         // ---- Gradients (T3.4) ----

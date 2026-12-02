@@ -36,6 +36,7 @@ pub use dispatch::Simd;
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 
+use crate::mask::{CoverageMask, mul_coverage};
 use crate::pixels::{PixelFormat, TargetMut, quantize};
 use crate::strips::{StripKind, Strips};
 use crate::threads::{SerialPool, ThreadPool};
@@ -141,34 +142,92 @@ pub fn render_solid_paint(
     stats
 }
 
-/// Composites a gradient through `strips` into `target`.
+/// Composites a gradient through `strips` into `target`, under `mask` when
+/// the draw has a non-rectangular clip.
 ///
 /// Evaluated pixel by pixel inside the loop, never into a buffer first (Doc 01
 /// §4). There is one implementation for every [`Simd`] choice — see the
 /// `gradient` module — so the statistics report the choice made and the
 /// pixels cannot depend on it.
+#[allow(clippy::too_many_arguments)]
 pub fn render_gradient(
     target: &mut TargetMut<'_>,
     strips: &Strips<'_>,
     paint: &GradientPaint<'_>,
+    mask: Option<&CoverageMask>,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+}
+
+/// Composites a solid paint through `strips` under a clip `mask`.
+///
+/// The mask makes coverage vary pixel by pixel even inside a shape, so the
+/// span kernels do not apply; this runs the per-pixel loop gradients use, one
+/// implementation for every [`Simd`] choice. Rectangular clips never come
+/// here — they are folded into the geometry — so the fast path stays the
+/// common one.
+pub fn render_solid_masked(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &SolidPaint,
+    mask: &CoverageMask,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render_per_pixel(target, strips, paint, Some(mask), tables, simd, pool)
+}
+
+/// A paint that supplies its own levels at each pixel.
+pub(crate) trait PixelSource: Sync {
+    /// Premultiplied linear levels in target byte order at `(x, y)`, or
+    /// `None` where nothing is painted.
+    fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]>;
+}
+
+impl PixelSource for SolidPaint {
+    #[inline]
+    fn levels_at(&self, _: u32, _: u32, _: &FineTables) -> Option<[u32; 4]> {
+        (self.levels[3] != 0).then_some(self.levels)
+    }
+}
+
+impl PixelSource for GradientPaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
+        GradientPaint::levels_at(self, x, y, tables)
+    }
+}
+
+/// The per-pixel stage 6: paint evaluated, and the clip mask applied, at
+/// every pixel the strips reach.
+fn render_per_pixel<P: PixelSource>(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &P,
+    mask: Option<&CoverageMask>,
     tables: &FineTables,
     simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     let simd = simd.resolve();
     let width = target.width();
-    // A gradient is never stored straight: its colour changes pixel to pixel,
-    // and even an opaque one goes through the blend.
+    // Paint and mask both vary pixel to pixel, so nothing is stored straight:
+    // every pixel the strips reach goes through the blend.
     let stats = count(strips, width, false, simd);
     let band_height = strips.geometry().height as u32;
     dispatch_bands(target, strips, pool, &move |rows, stride, band| {
-        render_gradient_band(
+        render_pixel_band(
             rows,
             stride,
             width,
             band_height,
             strips,
             paint,
+            mask,
             tables,
             band,
         );
@@ -218,15 +277,16 @@ fn dispatch_bands(
     }
 }
 
-/// Renders one band of a gradient into its own rows.
+/// Renders one band of a per-pixel paint into its own rows.
 #[allow(clippy::too_many_arguments)]
-fn render_gradient_band(
+fn render_pixel_band<P: PixelSource>(
     rows: &mut [u8],
     stride: usize,
     width: u32,
     band_height: u32,
     strips: &Strips<'_>,
-    paint: &GradientPaint<'_>,
+    paint: &P,
+    mask: Option<&CoverageMask>,
     tables: &FineTables,
     band: u32,
 ) {
@@ -245,33 +305,36 @@ fn render_gradient_band(
             };
             let y = band * band_height + row as u32;
             let pixels = span.as_chunks_mut::<4>().0;
-            match strip.kind {
-                StripKind::Uniform { .. } => {
-                    let coverage = alphas.get(row).copied().unwrap_or(0);
-                    if coverage == 0 {
-                        continue;
-                    }
-                    let cov = tables.coverage(coverage);
-                    for (column, pixel) in pixels.iter_mut().enumerate() {
-                        if let Some(levels) = paint.levels_at(strip.x + column as u32, y, tables) {
-                            blend_levels(pixel, &levels, tables, cov);
-                        }
-                    }
-                }
+            let row_alphas = match strip.kind {
+                StripKind::Uniform { .. } => match alphas.get(row) {
+                    Some(&0) | None => continue,
+                    Some(alpha) => core::slice::from_ref(alpha),
+                },
                 StripKind::Alpha { .. } => {
                     let row_start = row * strip.width as usize;
-                    let row_end = row_start + span_width as usize;
-                    let Some(coverage) = alphas.get(row_start..row_end) else {
-                        continue;
-                    };
-                    for (column, (pixel, &alpha)) in pixels.iter_mut().zip(coverage).enumerate() {
-                        if alpha == 0 {
-                            continue;
-                        }
-                        if let Some(levels) = paint.levels_at(strip.x + column as u32, y, tables) {
-                            blend_levels(pixel, &levels, tables, tables.coverage(alpha));
-                        }
+                    match alphas.get(row_start..row_start + span_width as usize) {
+                        Some(coverage) => coverage,
+                        None => continue,
                     }
+                }
+            };
+            for (column, pixel) in pixels.iter_mut().enumerate() {
+                // A uniform strip has one alpha for the whole row.
+                let alpha = if row_alphas.len() == 1 {
+                    row_alphas[0]
+                } else {
+                    row_alphas[column]
+                };
+                let x = strip.x + column as u32;
+                let alpha = match mask {
+                    Some(mask) => mul_coverage(alpha, mask.at(x, y)),
+                    None => alpha,
+                };
+                if alpha == 0 {
+                    continue;
+                }
+                if let Some(levels) = paint.levels_at(x, y, tables) {
+                    blend_levels(pixel, &levels, tables, tables.coverage(alpha));
                 }
             }
         }

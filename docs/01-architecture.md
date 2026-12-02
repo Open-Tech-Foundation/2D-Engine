@@ -158,7 +158,7 @@ Encoding is pure CPU work with no device dependency, so it can happen on a worke
 **Output:** `ResolvedScene` — flattened draw list.
 
 - Collapse the transform stack: every draw carries its final absolute affine.
-- Collapse the clip stack: each draw carries a clip reference. Rectangular clips (the overwhelming majority in UI) become a simple bounding rect. Non-rectangular clips become a mask allocation.
+- Collapse the clip stack: each draw carries a clip reference. Rectangular clips (the overwhelming majority in UI) become a simple bounding rect. Non-rectangular clips become a coverage mask over their bounding rect, rasterized once per clip into a reused buffer and multiplied into each draw's coverage in stage 6 (D-73, D-74).
 - Cull draws whose bounds fall outside the target or outside the current damage region.
 - Resolve layer boundaries into an explicit begin/end structure with known bounds.
 

@@ -251,7 +251,7 @@ impl<'a> GradientPaint<'a> {
     /// The paint at pixel `(x, y)` as premultiplied linear levels in target
     /// byte order, ready for the blend; `None` where nothing is painted.
     #[inline]
-    pub(crate) fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
+    pub(super) fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
         let color = if self.shape == Shape::Last {
             // Not `t = 1` through the extend mode: repeat would fold that
             // back to the first stop.

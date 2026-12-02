@@ -6,9 +6,10 @@ use core::fmt;
 use otf_2d_engine_color::{Color, ColorSpace};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::{
-    Binner, DEFAULT_TOLERANCE, DashSpec, FineStats, FineTables, Flattener, GradientGeometry,
-    GradientPaint, GradientStop, Segment, Simd, SolidPaint, Striper, StrokeSpec, SurfaceSize,
-    TargetMut, ThreadPool, TileGeometry, clip_segments, render_gradient, render_solid_paint,
+    Binner, CoverageMask, DEFAULT_TOLERANCE, DashSpec, FineStats, FineTables, Flattener,
+    GradientGeometry, GradientPaint, GradientStop, Segment, Simd, SolidPaint, Striper, StrokeSpec,
+    SurfaceSize, TargetMut, ThreadPool, TileGeometry, clip_segments, render_gradient,
+    render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
     Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, PAINT_FLAG_HAS_FOCAL, PaintDesc,
@@ -132,6 +133,12 @@ pub struct RenderStats {
     pub solid_pixels: usize,
     pub peak_memory: usize,
     pub simd: Simd,
+    /// Clip masks rasterized. A rectangular clip is folded into the geometry
+    /// and never builds one, so this counts only path clips — and each once,
+    /// however many consecutive draws share it.
+    pub clip_masks: usize,
+    /// Draws composited through a clip mask.
+    pub draws_masked: usize,
 }
 
 /// The CPU backend, with every stage's workspace held for reuse.
@@ -149,6 +156,14 @@ pub struct CpuRenderer {
     /// The current gradient's stops, prepared. Reused across draws, so a
     /// gradient costs no allocation once it has grown (I-9).
     stops: Vec<GradientStop>,
+    /// The clip mask of the current non-rectangular clip, reused across
+    /// draws and frames. Boxed for the reason the stroker is (D-70, D-75):
+    /// inline, its 64 bytes moved the hot workspaces and cost unclipped
+    /// fills 7%, measured side by side.
+    mask: alloc::boxed::Box<CoverageMask>,
+    /// Which resolved clip `mask` holds this frame, so consecutive draws
+    /// under one clip rasterize it once.
+    mask_clip: Option<u32>,
 }
 
 impl CpuRenderer {
@@ -199,6 +214,7 @@ impl CpuRenderer {
         }
         let resolved = self.resolver.resolve(scene, &resolve);
         stats.draws_culled = resolved.stats().culled;
+        self.mask_clip = None;
 
         for draw in resolved.draws() {
             let geometry = match draw.kind {
@@ -234,6 +250,52 @@ impl CpuRenderer {
                 continue;
             };
 
+            // The clip's rectangular part — the target, the damage region and
+            // every rect clip, plus the bounds of any path clips.
+            let resolved_clip = resolved.clip(draw);
+            let clip = resolved_clip.rect.intersect(bounds);
+            if clip.is_empty() {
+                continue;
+            }
+
+            // A path clip becomes a coverage mask over that rectangle, built
+            // before the draw's own geometry because it borrows the same
+            // stage 3–5 workspaces.
+            let masked = !resolved_clip.is_rectangular();
+            // Without a mask the rect clips exactly. With one, the draw is
+            // cut to the rect clips alone, and to the mask's bounds only on
+            // whole pixels, where a cut changes no coverage; the mask carries
+            // the path's edge (see `ResolvedClip::exact`).
+            let cut = if masked {
+                resolved_clip
+                    .exact
+                    .intersect(bounds)
+                    .intersect(pixel_bounds(clip))
+            } else {
+                clip
+            };
+            if cut.is_empty() {
+                continue;
+            }
+            if masked && self.mask_clip != Some(draw.clip) {
+                build_mask(
+                    MaskWorkspace {
+                        mask: &mut self.mask,
+                        flattener: &mut self.flattener,
+                        clipped: &mut self.clipped,
+                        binner: &mut self.binner,
+                        striper: &mut self.striper,
+                    },
+                    &resolved,
+                    &resolved_clip,
+                    pixel_bounds(clip),
+                    params,
+                    surface,
+                );
+                self.mask_clip = Some(draw.clip);
+                stats.clip_masks += 1;
+            }
+
             // Stage 3.
             self.flattener.reset();
             match stroke {
@@ -252,20 +314,16 @@ impl CpuRenderer {
                 ),
             }
 
-            // The clip is a rectangle, so clipping is exact: fold the geometry
-            // into the rect and the antialiasing of its edges falls out of the
-            // same coverage the fill already computes. Stage 6 needs no notion
-            // of clipping at all.
-            let clip = resolved.clip(draw).rect.intersect(bounds);
-            if clip.is_empty() {
-                continue;
-            }
+            // The rectangle clips exactly: fold the geometry into it and the
+            // antialiasing of its edges falls out of the same coverage the
+            // fill already computes. Stage 6 hears of a clip only when it has
+            // a mask.
             clip_segments(
                 self.flattener.segments(),
-                clip.x0 as f32,
-                clip.y0 as f32,
-                clip.x1 as f32,
-                clip.y1 as f32,
+                cut.x0 as f32,
+                cut.y0 as f32,
+                cut.x1 as f32,
+                cut.y1 as f32,
                 &mut self.clipped,
             );
             stats.segments_flattened += self.clipped.len();
@@ -279,10 +337,30 @@ impl CpuRenderer {
             let strips = self.striper.generate(&bins, rule);
 
             // Stage 6.
+            let mask = masked.then_some(&*self.mask);
+            if masked {
+                stats.draws_masked += 1;
+            }
             let fine = match paint {
-                DrawPaint::Solid(paint) => {
-                    render_solid_paint(target, &strips, &paint, &self.tables, simd, params.threads)
-                }
+                DrawPaint::Solid(paint) => match mask {
+                    None => render_solid_paint(
+                        target,
+                        &strips,
+                        &paint,
+                        &self.tables,
+                        simd,
+                        params.threads,
+                    ),
+                    Some(mask) => render_solid_masked(
+                        target,
+                        &strips,
+                        &paint,
+                        mask,
+                        &self.tables,
+                        simd,
+                        params.threads,
+                    ),
+                },
                 DrawPaint::Gradient {
                     geometry,
                     extend,
@@ -305,6 +383,7 @@ impl CpuRenderer {
                             target,
                             &strips,
                             &gradient,
+                            mask,
                             &self.tables,
                             simd,
                             params.threads,
@@ -332,6 +411,7 @@ impl CpuRenderer {
             + self.binner.memory_usage()
             + self.striper.memory_usage()
             + self.stops.capacity() * core::mem::size_of::<GradientStop>()
+            + self.mask.memory_usage()
     }
 }
 
@@ -366,6 +446,75 @@ fn cap_from(discriminant: u32) -> Cap {
         1 => Cap::Round,
         2 => Cap::Square,
         _ => Cap::Butt,
+    }
+}
+
+/// The whole pixels `rect` touches. `rect` is non-empty and inside the
+/// target.
+fn pixel_bounds(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x0.floor(),
+        rect.y0.floor(),
+        rect.x1.ceil(),
+        rect.y1.ceil(),
+    )
+}
+
+/// The stage 3–5 workspaces a clip mask is rasterized with, borrowed apart
+/// from the resolver whose output it reads.
+struct MaskWorkspace<'a> {
+    mask: &'a mut CoverageMask,
+    flattener: &'a mut Flattener,
+    clipped: &'a mut Vec<Segment>,
+    binner: &'a mut Binner,
+    striper: &'a mut Striper,
+}
+
+/// Rasterizes the path clips of `resolved_clip` into `work.mask`, over
+/// the pixels of `rect`, which lies on whole pixels.
+///
+/// Each path is filled non-zero (D-73) under its own transform by stages
+/// 3–5 and multiplied in: nested clips intersect. Cutting a path to `rect`
+/// changes no coverage inside it, because `rect` is pixel-aligned; the rect
+/// clips' own fractional edges are applied once, to the draw.
+fn build_mask(
+    work: MaskWorkspace<'_>,
+    resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
+    resolved_clip: &otf_2d_engine_scene::ResolvedClip,
+    rect: Rect,
+    params: &RenderParams<'_>,
+    surface: SurfaceSize,
+) {
+    // `rect` is whole pixels inside the target, so the casts are exact.
+    let x0 = rect.x0 as u32;
+    let y0 = rect.y0 as u32;
+    let x1 = (rect.x1 as u32).min(surface.width);
+    let y1 = (rect.y1 as u32).min(surface.height);
+    work.mask
+        .reset(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
+
+    for clip_mask in resolved.clip_masks(resolved_clip) {
+        let Some(view) = resolved.scene().path(clip_mask.path) else {
+            continue;
+        };
+        work.flattener.reset();
+        work.flattener.add_path(
+            view.raw_verbs(),
+            view.raw_points(),
+            clip_mask.transform,
+            params.tolerance,
+        );
+        clip_segments(
+            work.flattener.segments(),
+            rect.x0 as f32,
+            rect.y0 as f32,
+            rect.x1 as f32,
+            rect.y1 as f32,
+            work.clipped,
+        );
+        let bins = work.binner.bin(work.clipped, params.tile, surface);
+        let strips = work.striper.generate(&bins, FillRule::NonZero);
+        work.mask.intersect(&strips);
     }
 }
 
