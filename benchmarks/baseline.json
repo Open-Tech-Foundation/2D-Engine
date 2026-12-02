@@ -3,7 +3,7 @@
   "records": {
     "fill/circles_1080p": {
       "name": "fill/circles_1080p",
-      "wall_nanos": 60150941.4,
+      "wall_nanos": 60242907.0,
       "stage_nanos": [
         0.0,
         0.0,
@@ -16,7 +16,7 @@
     },
     "fill/rounded_rects_1080p": {
       "name": "fill/rounded_rects_1080p",
-      "wall_nanos": 37784712.62,
+      "wall_nanos": 39523103.645,
       "stage_nanos": [
         0.0,
         0.0,
@@ -29,7 +29,72 @@
     },
     "fill/solid_rect_1080p": {
       "name": "fill/solid_rect_1080p",
-      "wall_nanos": 2109129.2320833327,
+      "wall_nanos": 2044108.3936,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "fill/varied_curvature_1080p": {
+      "name": "fill/varied_curvature_1080p",
+      "wall_nanos": 19234668.493333336,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "stroke/dashed_ribbons_1080p": {
+      "name": "stroke/dashed_ribbons_1080p",
+      "wall_nanos": 26283857.93,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "stroke/polylines_1080p": {
+      "name": "stroke/polylines_1080p",
+      "wall_nanos": 13469609.005,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "stroke/ribbons_1080p": {
+      "name": "stroke/ribbons_1080p",
+      "wall_nanos": 24204350.236666676,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "stroke/rings_1080p": {
+      "name": "stroke/rings_1080p",
+      "wall_nanos": 40403817.41,
       "stage_nanos": [
         0.0,
         0.0,
