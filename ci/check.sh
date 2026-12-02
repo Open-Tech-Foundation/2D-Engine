@@ -94,6 +94,16 @@ step_cross() {
     done
 }
 
+# TP.1 / D-78: the crates published at 0.x, in dependency order. Packages
+# each with only its sources, README and LICENSE, builds it against the others
+# as packaged, and uploads nothing. --allow-dirty so it runs before a commit.
+PUBLISHED_CRATES=(otf-2d-engine-geom otf-2d-engine-color otf-2d-engine-scene)
+step_package() {
+    local args=() crate
+    for crate in "${PUBLISHED_CRATES[@]}"; do args+=(-p "$crate"); done
+    cargo publish --dry-run --allow-dirty "${args[@]}"
+}
+
 # docs/00-rules.md: benchmarks run on every commit, compared against the tracked
 # baseline. A regression beyond threshold fails the build.
 step_bench() {
@@ -120,7 +130,7 @@ step_invariants() {
 
 # ---------------------------------------------------------------- driver
 
-steps=(fmt clippy build test docs no_std cross msrv bench invariants)
+steps=(fmt clippy build test docs no_std cross msrv package bench invariants)
 if [ $# -gt 0 ]; then steps=("$@"); fi
 
 for s in "${steps[@]}"; do

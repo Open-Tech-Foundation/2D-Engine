@@ -1,0 +1,57 @@
+adapters = ["crates.io"]
+tag_format = "{name}@{version}"
+provider = "github"
+default_branch = "main"
+changelog_strategy = "curated"
+changelog_scope = "root"
+github_release_notes = "curated-changelog"
+
+[hooks]
+
+# Changes here never reach a published crate (see `include` in each
+# Cargo.toml), so on their own they need no release.
+[publish.ignore_paths]
+otf-2d-engine-geom = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+]
+otf-2d-engine-color = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+]
+otf-2d-engine-scene = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+]
+
+# In dependency order: geom, then color, then scene, which needs both.
+# The rest of the workspace is `publish = false` until 1.0 (D-78).
+[[package]]
+name = "otf-2d-engine-geom"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-geom/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-color"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-color/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-scene"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-scene/Cargo.toml"

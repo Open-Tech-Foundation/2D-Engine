@@ -1,8 +1,9 @@
 //! Immutable scene IR and encoder for 2D-Engine.
 //!
-//! See `docs/02-scene-ir-and-api.md` §2 and §5. The scene is a set of parallel
+//! See [Doc 02 §2 and §5](https://github.com/open-tech-foundation/2D-Engine/blob/main/docs/02-scene-ir-and-api.md). The scene is a set of parallel
 //! arena buffers referenced by `u32` handles; it has no interior mutability and
-//! is `Send + Sync` (invariants I-1 and I-2 in `docs/00-rules.md`).
+//! is `Send + Sync` (invariants I-1 and I-2 in
+//! [the rules](https://github.com/open-tech-foundation/2D-Engine/blob/main/docs/00-rules.md)).
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
@@ -47,3 +48,8 @@ pub use vector::{
     ClipElement, ClipView, DrawItem, GlyphRunView, Items, LayerIndex, PathView, Stops, StrokeView,
     UnitRequired, VectorBackend, VectorParams,
 };
+
+// The README examples run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

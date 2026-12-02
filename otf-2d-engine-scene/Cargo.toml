@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+readme = "README.md"
+keywords = ["vector-graphics", "scene", "2d", "rendering", "no-std"]
+categories = ["graphics", "rendering::data-formats", "no-std"]
+# Only what a dependent builds against: no tests, benches or goldens.
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = ["std"]

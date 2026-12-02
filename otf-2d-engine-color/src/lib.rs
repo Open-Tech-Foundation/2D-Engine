@@ -1,6 +1,6 @@
 //! Colour spaces, conversion and blend math for 2D-Engine.
 //!
-//! See `docs/01-architecture.md` §7. The internal model is linear-light,
+//! See [Doc 01 §7](https://github.com/open-tech-foundation/2D-Engine/blob/main/docs/01-architecture.md). The internal model is linear-light,
 //! premultiplied `f32`, and `u8` sRGB is a fast path at the edges — never the
 //! model. Colour space is data carried on each colour, so there is no global
 //! colour context to get out of sync.
@@ -27,3 +27,8 @@ pub use srgb::{
     SRGB8_TO_LINEAR, alpha8_to_f32, f32_to_alpha8, linear_to_srgb, linear_to_srgb8, srgb_to_linear,
     srgb8_to_linear,
 };
+
+// The README examples run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

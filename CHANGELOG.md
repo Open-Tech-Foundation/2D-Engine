@@ -613,6 +613,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the params' surface, damage and transform, and that its own error
   type reaches the caller; capabilities; memory accounting. The golden
   corpus passes unchanged.
+- **TP.1 (prepared, not published)** — `otf-2d-engine-geom`, `-color` and
+  `-scene` are ready for crates.io at 0.1.0 (D-78): a README for each (its
+  example runs as a doctest), keywords, categories, a LICENSE copy, and an
+  `include` list so each packages only its sources — no tests, benches or
+  goldens. `release.toml` for the org `release` tool lists them in
+  dependency order. The other crates carry `publish = false` until 1.0.
+  Crate docs link to the design documents on GitHub rather than to paths
+  that do not exist on docs.rs. A new **`package` step in `ci/check.sh`**
+  runs `cargo publish --dry-run` over the three, in order, uploading
+  nothing. The maintainer runs the release.
   **Cost:** the renderer's hot code is unchanged, and `PathView` keeps its
   record and decodes the shape only when asked, as before. Alternating runs
   against TV.8 on one machine still show about 2% on fill and stroke
@@ -621,6 +631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Workspace version 0.0.0 → 0.1.0 (TP.1).
 - `RenderParams`, `RenderStats`, `RenderError` and `Pipeline` moved from
   `otf-2d-engine-cpu` to `otf-2d-engine-raster`, which every raster backend
   shares (D-81); `otf-2d-engine-cpu` re-exports them.
