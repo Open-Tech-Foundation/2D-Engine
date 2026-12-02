@@ -10,7 +10,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-otf-2d-engine-raster = { workspace = true, features = ["std"] }
+otf-2d-engine-raster.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -41,11 +41,6 @@ assert!(turned.control_bounds().width() > 120.0);
   (`PathShape`), so a renderer can take a fast path and a vector writer can
   emit `re` or `<rect>` instead of curves.
 
-## Features
-
-- `std` (default)
-- `libm`: float maths without `std`, for `no_std` targets
-
 ## Status
 
 0.x: the API may change between minor versions. It becomes a stability

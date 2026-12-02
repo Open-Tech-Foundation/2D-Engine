@@ -27,7 +27,7 @@ mod dispatch;
 mod gradient;
 mod tables;
 
-#[cfg(all(feature = "std", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod avx2;
 
 use otf_2d_engine_color::{Color, ColorSpace};
@@ -427,7 +427,7 @@ fn count(strips: &Strips<'_>, width: u32, opaque: bool, simd: Simd) -> FineStats
     reason = "dispatches to the AVX2 kernel after runtime detection"
 )]
 fn fill(span: &mut [u8], bytes: [u8; 4], simd: Simd) {
-    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     if simd == Simd::Avx2 {
         // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
         unsafe { avx2::fill(span, bytes) };
@@ -461,7 +461,7 @@ fn blend_uniform(
         return;
     }
 
-    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     if simd == Simd::Avx2 {
         // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
         unsafe { avx2::blend_uniform(span, paint, tables, coverage) };
@@ -526,7 +526,7 @@ fn blend_coverage(
     coverage: &[u8],
     simd: Simd,
 ) {
-    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     if simd == Simd::Avx2 {
         // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
         unsafe { avx2::blend_coverage(span, paint, tables, coverage) };

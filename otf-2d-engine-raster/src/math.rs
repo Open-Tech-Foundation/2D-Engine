@@ -1,57 +1,30 @@
-//! Float math that works with and without `std`.
+//! Free-function spellings of `f64`'s maths, for the formula-heavy stages.
 //!
-//! The same shim `otf-2d-engine-geom` carries, for the same reason: `f64::sqrt`
-//! and friends live in `std`, and this crate builds `no_std` (Doc 02 §1). Only
-//! the functions the flattener needs are here — a shim grows a maintenance cost
-//! per entry, and there is no point paying it for functions nobody calls.
+//! Flattening, the Euler-spiral fit and stroking read like the derivations
+//! they implement — `atan2(y, x)`, `sqrt(a * a + b * b)` — and these keep them
+//! that way. Each is `f64`'s own method; nothing here changes a result.
 
-#[cfg(all(not(feature = "std"), not(feature = "libm")))]
-compile_error!(
-    "otf-2d-engine-raster needs float math: enable the `std` feature, or `libm` for no_std targets"
-);
-
-/// `unary!(name => libm_name)` and `binary!(name => libm_name)`.
 macro_rules! unary {
-    ($($name:ident => $libm:ident;)*) => {
+    ($($name:ident),* $(,)?) => {
         $(
             #[inline]
-            #[allow(unused)]
-            pub fn $name(x: f64) -> f64 {
-                #[cfg(feature = "std")]
-                { f64::$name(x) }
-                #[cfg(not(feature = "std"))]
-                { libm::$libm(x) }
+            pub(crate) fn $name(x: f64) -> f64 {
+                x.$name()
             }
         )*
     };
 }
 
 macro_rules! binary {
-    ($($name:ident => $libm:ident;)*) => {
+    ($($name:ident),* $(,)?) => {
         $(
             #[inline]
-            #[allow(unused)]
-            pub fn $name(a: f64, b: f64) -> f64 {
-                #[cfg(feature = "std")]
-                { f64::$name(a, b) }
-                #[cfg(not(feature = "std"))]
-                { libm::$libm(a, b) }
+            pub(crate) fn $name(a: f64, b: f64) -> f64 {
+                a.$name(b)
             }
         )*
     };
 }
 
-unary! {
-    sqrt => sqrt;
-    cbrt => cbrt;
-    abs => fabs;
-    sin => sin;
-    cos => cos;
-    ceil => ceil;
-    floor => floor;
-}
-
-binary! {
-    atan2 => atan2;
-    copysign => copysign;
-}
+unary!(sqrt, cbrt, abs, sin, cos, ceil, floor);
+binary!(atan2, copysign);

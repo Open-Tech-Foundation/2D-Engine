@@ -8,18 +8,12 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "README.md"
-keywords = ["color", "colour", "cmyk", "srgb", "no-std"]
-categories = ["graphics", "multimedia::images", "no-std"]
+keywords = ["color", "colour", "cmyk", "srgb", "color-space"]
+categories = ["graphics", "multimedia::images"]
 # Only what a dependent builds against: no tests, benches or goldens.
 include = ["src/**/*.rs", "Cargo.toml", "README.md", "LICENSE"]
 
-[features]
-default = ["std"]
-std = []
-libm = ["dep:libm"]
-
 [dependencies]
-libm = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

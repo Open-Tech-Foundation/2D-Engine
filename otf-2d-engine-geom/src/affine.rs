@@ -2,7 +2,6 @@
 
 use core::ops::Mul;
 
-use crate::math;
 use crate::point::{Point, Vec2};
 use crate::rect::Rect;
 
@@ -58,7 +57,7 @@ impl Affine {
     /// which is clockwise on screen because y points down.
     #[inline]
     pub fn rotate(radians: f64) -> Affine {
-        let (s, c) = (math::sin(radians), math::cos(radians));
+        let (s, c) = (radians.sin(), radians.cos());
         Affine([c, s, -s, c, 0.0, 0.0])
     }
 
@@ -144,7 +143,7 @@ impl Affine {
         let f = (a - d) * 0.5;
         let g = (b + c) * 0.5;
         let h = (b - c) * 0.5;
-        math::hypot(e, h) + math::hypot(f, g)
+        e.hypot(h) + f.hypot(g)
     }
 
     /// The smallest singular value: how much the transform can *compress* a
@@ -155,7 +154,7 @@ impl Affine {
         let f = (a - d) * 0.5;
         let g = (b + c) * 0.5;
         let h = (b - c) * 0.5;
-        math::abs(math::hypot(e, h) - math::hypot(f, g))
+        (e.hypot(h) - f.hypot(g)).abs()
     }
 
     /// The translation component.

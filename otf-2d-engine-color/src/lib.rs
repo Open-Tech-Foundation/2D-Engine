@@ -4,17 +4,12 @@
 //! premultiplied `f32`, and `u8` sRGB is a fast path at the edges — never the
 //! model. Colour space is data carried on each colour, so there is no global
 //! colour context to get out of sync.
-//!
-//! The crate is `no_std`-capable. Enable the `libm` feature in place of `std`
-//! on targets without a float math library.
-#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
 mod blend;
 mod color;
-mod math;
 mod print;
 mod space;
 mod srgb;

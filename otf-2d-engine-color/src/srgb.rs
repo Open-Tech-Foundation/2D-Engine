@@ -4,8 +4,6 @@
 //! edges. Everything here converts between the two; nothing here decides which
 //! one a buffer is in.
 
-use crate::math;
-
 /// The knee below which sRGB is a straight line rather than a power curve.
 const LINEAR_THRESHOLD: f32 = 0.003_130_8;
 const ENCODED_THRESHOLD: f32 = 0.040_45;
@@ -25,7 +23,7 @@ pub fn srgb_to_linear(encoded: f32) -> f32 {
     let linear = if e <= ENCODED_THRESHOLD {
         e / SLOPE
     } else {
-        math::powf((e + ALPHA) / (1.0 + ALPHA), GAMMA)
+        ((e + ALPHA) / (1.0 + ALPHA)).powf(GAMMA)
     };
     linear * sign
 }
@@ -38,7 +36,7 @@ pub fn linear_to_srgb(linear: f32) -> f32 {
     let encoded = if l <= LINEAR_THRESHOLD {
         l * SLOPE
     } else {
-        (1.0 + ALPHA) * math::powf(l, 1.0 / GAMMA) - ALPHA
+        (1.0 + ALPHA) * l.powf(1.0 / GAMMA) - ALPHA
     };
     encoded * sign
 }

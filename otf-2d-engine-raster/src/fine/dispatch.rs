@@ -45,14 +45,13 @@ impl Simd {
     }
 }
 
-#[cfg(all(feature = "std", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn avx2_available() -> bool {
     std::arch::is_x86_feature_detected!("avx2")
 }
 
-/// Feature detection needs `std`. Without it there is no way to ask the CPU
-/// what it supports, so the portable path is the only safe answer.
-#[cfg(not(all(feature = "std", target_arch = "x86_64")))]
+/// AVX2 exists only on x86-64.
+#[cfg(not(target_arch = "x86_64"))]
 fn avx2_available() -> bool {
     false
 }

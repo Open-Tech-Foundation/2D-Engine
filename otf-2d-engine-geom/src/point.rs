@@ -7,8 +7,6 @@
 
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
-use crate::math;
-
 /// A position in 2D space.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Point {
@@ -52,7 +50,7 @@ impl Point {
 
     #[inline]
     pub fn distance(self, other: Point) -> f64 {
-        math::hypot(self.x - other.x, self.y - other.y)
+        (self.x - other.x).hypot(self.y - other.y)
     }
 
     /// Linear interpolation; `t = 0` is `self`, `t = 1` is `other`.
@@ -95,7 +93,7 @@ impl Vec2 {
 
     #[inline]
     pub fn length(self) -> f64 {
-        math::hypot(self.x, self.y)
+        self.x.hypot(self.y)
     }
 
     #[inline]
@@ -138,7 +136,7 @@ impl Vec2 {
 
     #[inline]
     pub fn atan2(self) -> f64 {
-        math::atan2(self.y, self.x)
+        self.y.atan2(self.x)
     }
 
     #[inline]

@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 📄 **Vector output without a second model** | `ResolvedScene::items()` hands PDF and SVG writers curves as curves, strokes as styles with their dashes, clips, layers, glyph runs with their source text, and content tags. |
 | 🖨️ **Print colours** | CMYK and spot colours with per-draw overprint, carried as given for vector writers and converted only when rasterizing — naively or through a table from an output-intent profile. |
 | 🌗 **Correct blending** | Colours blend in linear light, premultiplied, then encode to sRGB: no dark fringes on antialiased edges or translucent overlaps. |
-| 🧩 **Embeddable** | The engine spawns no threads (the caller lends a pool), reads no files, and decodes no images. Geometry, colour, scene and rasterizer crates build `no_std`. |
+| 🧩 **Embeddable** | The engine spawns no threads (the caller lends a pool), reads no files, and decodes no images. No required third-party crates (D-83). |
 | 🔁 **Steady-state frames allocate nothing** | Every stage keeps its workspace across frames; tests count allocations to hold it. |
 | 🦀 **Safe Rust** | `unsafe` is forbidden in every crate except the AVX2 kernel, whose output is tested bit-identical to the scalar one. |
 
@@ -123,10 +123,6 @@ Requires Rust 1.98.1+. The renderer is not on crates.io yet:
 otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" }
 ```
 
-| Feature | Effect |
-| --- | --- |
-| `std` (default) | Standard library; runtime SIMD detection |
-| `libm` | Float maths without `std`, for `no_std` targets |
 
 ## What it draws
 
@@ -181,7 +177,6 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 
 ```sh
 tsr ci            # what a pull request must pass: fmt, clippy, invariants, tests, doctests, docs
-tsr no_std        # geometry, colour, scene and raster on a target with no std
 tsr msrv          # Rust 1.98.1
 tsr bench         # benchmarks, local only: fails any more than 5% slower than the baseline
 tsr bench:bless   # re-record the baseline, with a reason in the commit

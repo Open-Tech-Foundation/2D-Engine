@@ -41,11 +41,10 @@ Keep this list short and defend additions.
 | `rustc-hash` | Fast non-cryptographic hashing | Cache keys |
 | `otf-fonts-core` | Font loading and outline extraction | Sibling OTF project over Fontations (`skrifa`, `read-fonts`); do not write a font parser. Closes Q-03 |
 | `otf-fonts-shape`, `otf-fonts-layout` | Shaping and text boxes | **Front-end crates only**; never a core dependency |
-| `libm` *(optional)* | `no_std` float math | Embedded/wasm targets |
 
 Explicitly **not** taken as dependencies in v1: `kurbo`, `peniko`, `lyon`, `tiny-skia`. Geometry types are ours, because they are the public API surface and must be stable independent of upstream churn.
 
-`no_std` + `alloc` support is a target for `otf-2d-engine-geom`, `otf-2d-engine-color`, and `otf-2d-engine-scene`. `otf-2d-engine-raster` may require `std` when threading is enabled.
+Every crate uses `std` (D-83). Each consumer in the organisation — `otf-pdf`, `otf-pixels`, `otf-fonts`, ES-Runtime — runs on an operating system, and `wasm32` has `std` too; a `no_std` build would only serve bare-metal targets no one asked for, at the cost of a float-maths dependency.
 
 ---
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **`no_std` support and the `libm` dependency** (D-83). Every crate now uses
+  `std`: each consumer in the organisation runs on an operating system, and
+  `wasm32` has `std` too. The `std` and `libm` features are gone, geometry and
+  colour call `f64`'s maths directly, the rasterizer's `math` module is a thin
+  set of free functions over it, and the `no_std` CI job and task are removed.
+  Pixels, statistics and the 407 tests are unchanged.
+
 ### Fixed
 
 - The crate READMEs linked `LICENSE` relatively, which breaks on crates.io;

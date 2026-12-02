@@ -42,11 +42,6 @@ assert!(preview.r > preview.b);
   through the naive formula or a table built from an output-intent profile
 - `BlendMode` and the Porter-Duff source-over arithmetic, premultiplied
 
-## Features
-
-- `std` (default)
-- `libm`: float maths without `std`, for `no_std` targets
-
 ## Status
 
 0.x: the API may change between minor versions. It becomes a stability

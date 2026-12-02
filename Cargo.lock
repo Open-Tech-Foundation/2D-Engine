@@ -307,12 +307,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -402,7 +396,6 @@ dependencies = [
 name = "otf-2d-engine-color"
 version = "0.1.0"
 dependencies = [
- "libm",
  "proptest",
  "static_assertions",
 ]
@@ -424,7 +417,6 @@ dependencies = [
 name = "otf-2d-engine-geom"
 version = "0.1.0"
 dependencies = [
- "libm",
  "proptest",
  "static_assertions",
 ]
@@ -434,7 +426,6 @@ name = "otf-2d-engine-raster"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "libm",
  "otf-2d-engine-color",
  "otf-2d-engine-geom",
  "otf-2d-engine-scene",

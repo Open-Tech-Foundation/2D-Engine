@@ -67,11 +67,6 @@ for item in resolved.items() {
   in paint order through views that allocate nothing
 - `Scene::to_bytes` and `Scene::from_bytes`, a versioned binary format
 
-## Features
-
-- `std` (default)
-- `libm`: float maths without `std`, for `no_std` targets
-
 ## Status
 
 0.x: the API and the byte format may change between minor versions. Both

@@ -8,7 +8,6 @@
 use alloc::vec::Vec;
 
 use crate::affine::Affine;
-use crate::math;
 use crate::point::{Point, Vec2};
 use crate::rect::{Rect, RectRadii};
 
@@ -634,9 +633,9 @@ impl PathBuilder {
 
 /// A point on an ellipse at parameter `angle`.
 fn arc_point(center: Point, radii: Vec2, x_rotation: f64, angle: f64) -> Point {
-    let (sin_a, cos_a) = (math::sin(angle), math::cos(angle));
+    let (sin_a, cos_a) = (angle.sin(), angle.cos());
     let (x, y) = (radii.x * cos_a, radii.y * sin_a);
-    let (sin_r, cos_r) = (math::sin(x_rotation), math::cos(x_rotation));
+    let (sin_r, cos_r) = (x_rotation.sin(), x_rotation.cos());
     Point::new(
         center.x + x * cos_r - y * sin_r,
         center.y + x * sin_r + y * cos_r,
@@ -645,9 +644,9 @@ fn arc_point(center: Point, radii: Vec2, x_rotation: f64, angle: f64) -> Point {
 
 /// The derivative of [`arc_point`] with respect to `angle`.
 fn arc_derivative(radii: Vec2, x_rotation: f64, angle: f64) -> Vec2 {
-    let (sin_a, cos_a) = (math::sin(angle), math::cos(angle));
+    let (sin_a, cos_a) = (angle.sin(), angle.cos());
     let (dx, dy) = (-radii.x * sin_a, radii.y * cos_a);
-    let (sin_r, cos_r) = (math::sin(x_rotation), math::cos(x_rotation));
+    let (sin_r, cos_r) = (x_rotation.sin(), x_rotation.cos());
     Vec2::new(dx * cos_r - dy * sin_r, dx * sin_r + dy * cos_r)
 }
 
@@ -670,13 +669,13 @@ fn append_arc_cubics(
         return;
     }
     let segments = {
-        let quarters = math::abs(sweep_angle) / core::f64::consts::FRAC_PI_2;
-        (math::ceil(quarters) as usize).max(1)
+        let quarters = sweep_angle.abs() / core::f64::consts::FRAC_PI_2;
+        (quarters.ceil() as usize).max(1)
     };
     let delta = sweep_angle / segments as f64;
     // (4/3)·tan(δ/4), the handle length that makes the cubic meet the arc at
     // both ends with matching tangents.
-    let alpha = (4.0 / 3.0) * math::tan(delta * 0.25);
+    let alpha = (4.0 / 3.0) * (delta * 0.25).tan();
 
     let mut angle = start_angle;
     for _ in 0..segments {

@@ -45,11 +45,6 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 [tasks.invariants]
 run = "./scripts/check-invariants.sh"
 
-# Doc 02 §1: geometry, colour, scene and the rasterizer build without `std`,
-# checked on a target that has no `std` at all, so a stray `use std::` fails.
-[tasks.no_std]
-run = "rustup target add thumbv7em-none-eabi && cargo build --target thumbv7em-none-eabi --no-default-features --features libm -p otf-2d-engine-geom -p otf-2d-engine-color -p otf-2d-engine-scene -p otf-2d-engine-raster"
-
 # Doc 01 §5 / D-12: the rasterizer must build for aarch64 as well as x86-64.
 # Local.
 [tasks.cross]
@@ -83,7 +78,7 @@ env = { OTF_BLESS_BENCH = "1" }
 run = "./scripts/check-package-readmes.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
-# `no_std` and `msrv` install a target or toolchain and run as their own CI
-# jobs. `cross`, `package`, `test:exhaustive` and `bench` are local.
+# `msrv` installs a toolchain and runs as its own CI job. `cross`, `package`,
+# `test:exhaustive` and `bench` are local.
 [tasks.ci]
 deps = ["fmt", "clippy", "invariants", "readmes", "test", "test:doc", "doc"]

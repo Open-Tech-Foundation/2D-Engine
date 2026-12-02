@@ -4,7 +4,6 @@
 //! arena buffers referenced by `u32` handles; it has no interior mutability and
 //! is `Send + Sync` (invariants I-1 and I-2 in
 //! [the rules](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/00-rules.md)).
-#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;

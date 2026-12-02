@@ -362,9 +362,8 @@ fn band_range(lo: f64, hi: f64, size: f64, count: u32) -> (u32, u32) {
     // The adjustment happens before clamping: clamping first would collapse an
     // off-surface upper bound onto the last band and then wrongly retreat from
     // it.
-    // `raw as f64 * size == hi` rather than `(hi / size).fract() == 0.0`:
-    // `fract` needs a float-math backend, and a multiply-and-compare needs
-    // nothing, which keeps this file buildable on a bare `no_std` target.
+    // `raw as f64 * size == hi` asks exactly whether `hi` sits on a band
+    // boundary, with no rounding of its own.
     if hi > lo && hi > 0.0 && raw > 0 && (raw as f64) * size == hi {
         raw -= 1;
     }

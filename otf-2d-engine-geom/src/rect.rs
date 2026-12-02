@@ -1,6 +1,5 @@
 //! Axis-aligned rectangles.
 
-use crate::math;
 use crate::point::{Point, Size, Vec2};
 
 /// An axis-aligned rectangle, stored as two corners.
@@ -194,10 +193,10 @@ impl Rect {
     #[inline]
     pub fn round_out(self) -> Rect {
         Rect::new(
-            math::floor(self.x0),
-            math::floor(self.y0),
-            math::ceil(self.x1),
-            math::ceil(self.y1),
+            self.x0.floor(),
+            self.y0.floor(),
+            self.x1.ceil(),
+            self.y1.ceil(),
         )
     }
 
@@ -205,10 +204,10 @@ impl Rect {
     #[inline]
     pub fn round_in(self) -> Rect {
         Rect::new(
-            math::ceil(self.x0),
-            math::ceil(self.y0),
-            math::floor(self.x1),
-            math::floor(self.y1),
+            self.x0.ceil(),
+            self.y0.ceil(),
+            self.x1.floor(),
+            self.y1.floor(),
         )
     }
 }
