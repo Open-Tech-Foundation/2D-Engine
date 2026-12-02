@@ -625,6 +625,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that do not exist on docs.rs. A new **`package` step in `ci/check.sh`**
   runs `cargo publish --dry-run` over the three, in order, uploading
   nothing. The maintainer runs the release.
+  `.github/workflows/release.yml` is generated from `release.toml` by
+  `release upgrade` (release 0.43.0), the same workflow the sibling
+  repositories run; `release doctor` reports the setup healthy.
   **Cost:** the renderer's hot code is unchanged, and `PathView` keeps its
   record and decodes the shape only when asked, as before. Alternating runs
   against TV.8 on one machine still show about 2% on fill and stroke
