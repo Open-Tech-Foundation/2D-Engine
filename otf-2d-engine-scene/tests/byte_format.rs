@@ -1,0 +1,187 @@
+//! The scene byte format, pinned byte for byte.
+//!
+//! The round-trip tests prove that `from_bytes` reads what `to_bytes` writes;
+//! they would still pass if both changed together. This compares the bytes
+//! of a scene that fills all 22 buffers against a recorded fixture, so a
+//! change to how records are encoded cannot pass unnoticed: it has to bump
+//! `VERSION` and re-record on purpose (`OTF_BLESS_FORMAT=1`).
+//!
+//! The format is host byte order, so the fixture is the little-endian one and
+//! the test runs on little-endian hosts.
+
+#![cfg(target_endian = "little")]
+
+use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
+use otf_2d_engine_scene::{
+    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions,
+    ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene,
+    SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+};
+
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
+const HEADER_COUNTS_AT: usize = 24;
+const BUFFER_COUNT: usize = 22;
+
+fn wave() -> Path {
+    let mut b = PathBuilder::new();
+    b.move_to(Point::new(0.0, 10.0));
+    b.quad_to(Point::new(10.0, 0.0), Point::new(20.0, 10.0));
+    b.curve_to(
+        Point::new(25.0, 20.0),
+        Point::new(35.0, 0.0),
+        Point::new(40.0, 10.0),
+    );
+    b.line_to(Point::new(40.0, 30.0));
+    b.close();
+    b.finish()
+}
+
+/// Every buffer gets at least one element: paths, verbs, transforms, solid
+/// and gradient paints, stops and their runs, a dashed stroke, a glyph run
+/// with variations, source text and clusters, layers, a node, CMYK and spot
+/// print colours, and content tags.
+fn every_buffer() -> Scene {
+    let mut scene = Scene::with_unit(SceneUnit::Millimeter);
+    let node = scene.encode_push_node(NodeId(42), NO_REF);
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        let gold = sb.spot("Gold").unwrap();
+        let stops = sb
+            .intern_stops(&[
+                ColorStop::new(0.0, Color::from_srgb8(200, 30, 40, 128)),
+                ColorStop::new(0.4, Cmyk::new(0.1, 0.2, 0.3, 0.4).with_alpha(0.5)),
+                ColorStop::new(
+                    1.0,
+                    PaintColor::Spot {
+                        spot: gold,
+                        tint: 0.7,
+                        alternate: ProcessColor::Rgb(Color::BLACK),
+                    },
+                ),
+            ])
+            .unwrap();
+        let radial = Paint::RadialGradient {
+            center: Point::new(20.0, 20.0),
+            radius: 15.0,
+            focal: Some(Point::new(18.0, 17.0)),
+            stops,
+            extend: Extend::Repeat,
+        };
+        sb.push_tag(
+            &ContentTag::role("Figure")
+                .with_alt("A wave")
+                .with_id("w1")
+                .with_lang("ta-IN"),
+        )
+        .unwrap();
+        sb.push_layer(
+            BlendMode::SrcOver,
+            0.75,
+            Affine::IDENTITY,
+            Some(
+                &PathBuilder::new()
+                    .rect(Rect::new(0.0, 0.0, 90.0, 90.0))
+                    .build(),
+            ),
+        )
+        .unwrap();
+        sb.fill_with(
+            FillRule::NonZero,
+            Affine::translate(Vec2::new(3.0, 4.0)),
+            &Paint::solid(Cmyk::new(0.0, 0.5, 1.0, 0.0)),
+            &wave(),
+            &DrawOptions::overprint(OverprintMode::Nonzero),
+        )
+        .unwrap();
+        sb.stroke_with(
+            &StrokeStyle {
+                width: 3.0,
+                join: Join::Bevel,
+                start_cap: Cap::Square,
+                end_cap: Cap::Round,
+                dash: Some(Dash::new(&[3.0, 2.0, 1.0, 2.0, 0.5], 1.0)),
+            },
+            Affine::rotate(0.2),
+            &radial,
+            &wave(),
+            &DrawOptions::default(),
+        )
+        .unwrap();
+        let variations = sb.intern_variations(&[400.0, 87.5]).unwrap();
+        sb.draw_glyphs_with(
+            FontRef::new(3),
+            11.5,
+            Affine::translate(Vec2::new(10.0, 60.0)),
+            &Paint::Solid(PaintColor::Spot {
+                spot: gold,
+                tint: 1.0,
+                alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.2, 0.9, 0.1)),
+            }),
+            &[
+                Glyph::new(10, 0.0, 0.0),
+                Glyph::new(11, 6.5, 0.0),
+                Glyph::new(12, 12.0, 0.25),
+            ],
+            GlyphOptions {
+                synthetic_bold: 0.02,
+                synthetic_skew: 0.2,
+                variations,
+                ..GlyphOptions::default()
+            },
+            Some(SourceText::with_clusters("தமிழ்", &[0, 3, 9])),
+            &DrawOptions::default(),
+        )
+        .unwrap();
+        sb.draw_image(
+            ImageRef::new(5),
+            Affine::scale(32.0),
+            Sampling::Nearest,
+            0.9,
+        )
+        .unwrap();
+        sb.pop_layer().unwrap();
+        sb.pop_tag().unwrap();
+        sb.finish().unwrap();
+    }
+    scene.encode_pop_node(node, NodeHash(0x0123_4567_89ab_cdef));
+    scene
+}
+
+#[test]
+fn the_fixture_scene_fills_every_buffer() {
+    let bytes = every_buffer().to_bytes();
+    for index in 0..BUFFER_COUNT {
+        let at = HEADER_COUNTS_AT + index * 8;
+        let count = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        assert!(
+            count > 0,
+            "buffer {index} is empty, so its encoding is untested"
+        );
+    }
+}
+
+#[test]
+fn bytes_match_the_recorded_fixture() {
+    let bytes = every_buffer().to_bytes();
+    if std::env::var_os("OTF_BLESS_FORMAT").is_some() {
+        std::fs::write(FIXTURE, &bytes).expect("write fixture");
+        return;
+    }
+    let recorded = std::fs::read(FIXTURE).expect("fixture missing: run with OTF_BLESS_FORMAT=1");
+    assert_eq!(bytes.len(), recorded.len(), "serialised length changed");
+    if let Some(at) = bytes.iter().zip(&recorded).position(|(a, b)| a != b) {
+        panic!(
+            "byte {at} differs: {:#04x}, recorded {:#04x}",
+            bytes[at], recorded[at]
+        );
+    }
+}
+
+#[test]
+fn the_fixture_decodes_to_the_same_scene() {
+    let recorded = std::fs::read(FIXTURE).expect("fixture");
+    let decoded = Scene::from_bytes(&recorded).expect("decode");
+    assert_eq!(decoded.content_hash(), every_buffer().content_hash());
+    assert_eq!(decoded.to_bytes(), recorded);
+}

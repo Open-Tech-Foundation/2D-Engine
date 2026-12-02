@@ -26,7 +26,10 @@ fn reads_back_exactly_what_it_was_given_at_every_length() {
 fn up_to_four_lengths_allocate_nothing() {
     let lengths = [4.0, 2.0, 1.0, 2.0];
     let (_, warm) = measure(|| DashPattern::from_slice(&[9.0; 8]));
-    assert!(warm.acquisitions() > 0, "the counting allocator is not installed");
+    assert!(
+        warm.acquisitions() > 0,
+        "the counting allocator is not installed"
+    );
     for len in 0..=DashPattern::INLINE {
         let (pattern, counts) = measure(|| DashPattern::from_slice(&lengths[..len]));
         assert_eq!(counts.acquisitions(), 0, "{len} lengths allocated");

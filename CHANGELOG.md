@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The scene byte format is pinned byte for byte.** `tests/byte_format.rs`
+  serialises a scene that fills all 22 buffers and compares it with a
+  recorded fixture, so an encoding change cannot pass just because reading
+  and writing changed together. Re-record with `OTF_BLESS_FORMAT=1`, only
+  alongside a `VERSION` bump.
+
 ### Removed
 
 - **`no_std` support and the `libm` dependency** (D-83). Every crate now uses
