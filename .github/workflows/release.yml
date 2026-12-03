@@ -1,4 +1,4 @@
-# Generated from release.toml by `release` · sha256:7bbee5e1d27bcfeeeae09b64dd7f6c28329a39598fc217203c359f9a62e047c2
+# Generated from release.toml by `release` · sha256:d091b9c7ac8cb0e506dec22f20aadc8901d9834da5d8a2b03deb0e027e7083ba
 name: Release
 
 on:
@@ -24,8 +24,8 @@ jobs:
       - name: Install release
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.43.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.43.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.44.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.44.0/install.sh | bash
       - name: Expose release command
         shell: bash
         run: |
@@ -50,8 +50,8 @@ jobs:
       - name: Install release
         shell: bash
         env:
-          OTF_RELEASE_VERSION: v0.43.0
-        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.43.0/install.sh | bash
+          OTF_RELEASE_VERSION: v0.44.0
+        run: curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/release/v0.44.0/install.sh | bash
       - name: Expose release command
         shell: bash
         run: |
