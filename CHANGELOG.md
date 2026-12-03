@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A showcase illustration, drawn by the engine.** `docs/images/showcase.png`
+  is the README hero: a dusk landscape made from one immutable scene, using
+  linear and radial gradients, dashed strokes, a rectangular clip and
+  translucent colours composited in linear light. Regenerate it with
+  `cargo run --release -p otf-2d-engine-cpu --example showcase`; the source is
+  `otf-2d-engine-cpu/examples/showcase.rs`, and its test checks that the scene
+  is deterministic, draws everything and builds no clip mask.
 - **The scene byte format is pinned byte for byte.** `tests/byte_format.rs`
   serialises a scene that fills all 22 buffers and compares it with a
   recorded fixture, so an encoding change cannot pass just because reading

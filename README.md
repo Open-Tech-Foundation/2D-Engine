@@ -19,6 +19,18 @@
 > print colours by a PDF or SVG writer — one description of a page, two kinds
 > of output.
 
+<div align="center">
+
+<img src="docs/images/showcase.png" alt="A dusk landscape over water: an indigo-to-coral sky, stars, a low sun behind layered hills, its broken reflection on the water, and pines in silhouette — drawn entirely with 2D-Engine" width="100%">
+
+*Rendered from one immutable scene by `otf-2d-engine-cpu`: linear and radial
+gradients, dashed strokes, a rectangular clip, and translucent colours
+composited in linear light. Recreate it with
+`cargo run --release -p otf-2d-engine-cpu --example showcase`; the source is
+[`examples/showcase.rs`](otf-2d-engine-cpu/examples/showcase.rs).*
+
+</div>
+
 ```rust
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
