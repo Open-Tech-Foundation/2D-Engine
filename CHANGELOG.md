@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded fixture, so an encoding change cannot pass just because reading
   and writing changed together. Re-record with `OTF_BLESS_FORMAT=1`, only
   alongside a `VERSION` bump.
+- **Completion checks for T3.6 (images), and how images are sampled** (D-85).
+  The plan now lists what finishes the task: golden cases for nearest and
+  bilinear sampling, exact reproduction at identity, a `tiny-skia` reference
+  check, no allocation in steady state, errors rather than panics on bad
+  images, and a benchmark. D-85 settles the open points: callers lend
+  premultiplied 8-bit sRGB pixels through `RenderParams::images`, bilinear
+  filters the gamma-encoded bytes (as gradients do), the image covers exactly
+  its own rectangle, and a missing or malformed image is a `RenderError`
+  before anything is drawn.
 
 ### Removed
 
