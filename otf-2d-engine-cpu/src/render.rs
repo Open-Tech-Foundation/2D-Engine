@@ -4,18 +4,18 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
-use otf_2d_engine_geom::{PathVerb, Point, Rect};
+use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
     GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
-    RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, Simd, SolidPaint,
-    Striper, StrokeSpec, SurfaceSize, TargetMut, clip_segments, render_gradient, render_image,
-    render_solid_masked, render_solid_paint,
+    PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, Simd,
+    SolidPaint, Striper, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_layer,
+    render_gradient, render_image, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
     Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL,
-    PaintDesc, PaintKind, PathRef, ResolvedKind, ResolvedScene, Sampling, Scene, StrokeDesc,
-    TransformRef, color_from_record,
+    PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene, Sampling, Scene,
+    StrokeDesc, TransformRef, color_from_record,
 };
 
 /// The CPU renderer: stage 2 and the CPU backend.
@@ -44,6 +44,9 @@ pub struct CpuBackend {
     /// Which resolved clip `mask` holds this frame, so consecutive draws
     /// under one clip rasterize it once.
     mask_clip: Option<u32>,
+    /// Buffers for layers with group opacity (T3.7). Boxed for the reason
+    /// `mask` is: it keeps the hot workspaces where they were.
+    layers: alloc::boxed::Box<LayerStack>,
 }
 
 impl Default for CpuBackend {
@@ -64,6 +67,7 @@ impl CpuBackend {
             stops: Vec::new(),
             mask: alloc::boxed::Box::default(),
             mask_clip: None,
+            layers: alloc::boxed::Box::default(),
         }
     }
 
@@ -81,6 +85,265 @@ impl CpuBackend {
             + self.striper.memory_usage()
             + self.stops.capacity() * core::mem::size_of::<GradientStop>()
             + self.mask.memory_usage()
+            + self.layers.memory_usage()
+    }
+}
+
+impl CpuBackend {
+    /// Stages 3 to 6 for one draw, into `target`, whose top-left pixel is
+    /// device pixel `origin`: the surface itself, or a layer's buffer.
+    ///
+    /// Everything in device space — the draw's transform, its clip rects
+    /// and masks — is moved by `-origin` once, here, so the stages below
+    /// work in the destination's own pixels and know nothing of layers.
+    #[allow(clippy::too_many_arguments)]
+    fn render_draw(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draw: &ResolvedDraw,
+        target: &mut TargetMut<'_>,
+        origin: (u32, u32),
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
+        let offset = Vec2::new(-(origin.0 as f64), -(origin.1 as f64));
+        let shift = Affine::translate(offset);
+        let draw_transform = draw.transform.then(shift);
+        let transform = draw_transform;
+        let surface = SurfaceSize::new(target.width(), target.height());
+        let bounds = Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64);
+
+        let geometry = match draw.kind {
+            ResolvedKind::Fill { rule, path } => Some((rule, Outline::Path(path), None)),
+            // A stroke is a fill of its own outline, and the outline is
+            // wound so that non-zero is the only rule that describes it:
+            // the two sides of a bend overlap, and even-odd would punch
+            // the overlap back out.
+            ResolvedKind::Stroke { style, path } => resolved
+                .scene()
+                .strokes()
+                .get(style.index() as usize)
+                .map(|desc| (FillRule::NonZero, Outline::Path(path), Some(desc))),
+            // An image draw fills the image's own rectangle, so its edge
+            // is antialiased by the same coverage as any other shape.
+            ResolvedKind::Image { image, .. } => {
+                Some((FillRule::NonZero, Outline::Image(image), None))
+            }
+            _ => None,
+        };
+        let Some((rule, outline, stroke)) = geometry else {
+            // Glyphs arrive in M4. A draw this build cannot honour is
+            // counted, never guessed at.
+            stats.draws_skipped += 1;
+            return;
+        };
+        // The image rectangle's corners, when the outline is one.
+        let corners: [f64; 8];
+        let (verbs, points) = match outline {
+            Outline::Path(path) => match resolved.scene().path(path) {
+                Some(view) => (view.raw_verbs(), view.raw_points()),
+                None => {
+                    stats.draws_skipped += 1;
+                    return;
+                }
+            },
+            Outline::Image(image) => match image_size(params.images, image) {
+                Some((width, height)) => {
+                    corners = [0.0, 0.0, width, 0.0, width, height, 0.0, height];
+                    (&RECT_VERBS[..], &corners[..])
+                }
+                None => {
+                    stats.draws_skipped += 1;
+                    return;
+                }
+            },
+        };
+        let Some(paint) = draw_paint(resolved, draw, target, &self.tables, params.cmyk) else {
+            stats.draws_skipped += 1;
+            return;
+        };
+
+        // The clip's rectangular part — the target, the damage region and
+        // every rect clip, plus the bounds of any path clips.
+        let mut resolved_clip = resolved.clip(draw);
+        resolved_clip.rect = resolved_clip.rect.translate(offset);
+        resolved_clip.exact = resolved_clip.exact.translate(offset);
+        let clip = resolved_clip.rect.intersect(bounds);
+        if clip.is_empty() {
+            return;
+        }
+
+        // A path clip becomes a coverage mask over that rectangle, built
+        // before the draw's own geometry because it borrows the same
+        // stage 3–5 workspaces.
+        let masked = !resolved_clip.is_rectangular();
+        // Without a mask the rect clips exactly. With one, the draw is
+        // cut to the rect clips alone, and to the mask's bounds only on
+        // whole pixels, where a cut changes no coverage; the mask carries
+        // the path's edge (see `ResolvedClip::exact`).
+        let cut = if masked {
+            resolved_clip
+                .exact
+                .intersect(bounds)
+                .intersect(pixel_bounds(clip))
+        } else {
+            clip
+        };
+        if cut.is_empty() {
+            return;
+        }
+        if masked && self.mask_clip != Some(draw.clip) {
+            build_mask(
+                MaskWorkspace {
+                    mask: &mut self.mask,
+                    flattener: &mut self.flattener,
+                    clipped: &mut self.clipped,
+                    binner: &mut self.binner,
+                    striper: &mut self.striper,
+                },
+                resolved,
+                &resolved_clip,
+                pixel_bounds(clip),
+                shift,
+                params,
+                surface,
+            );
+            self.mask_clip = Some(draw.clip);
+            stats.clip_masks += 1;
+        }
+
+        // Stage 3.
+        self.flattener.reset();
+        match stroke {
+            None => self
+                .flattener
+                .add_path(verbs, points, transform, params.tolerance),
+            Some(desc) => self.flattener.add_stroke(
+                verbs,
+                points,
+                transform,
+                params.tolerance,
+                &stroke_spec(desc, resolved.scene().stroke_dash(desc)),
+            ),
+        }
+
+        // The rectangle clips exactly: fold the geometry into it and the
+        // antialiasing of its edges falls out of the same coverage the
+        // fill already computes. Stage 6 hears of a clip only when it has
+        // a mask.
+        clip_segments(
+            self.flattener.segments(),
+            cut.x0 as f32,
+            cut.y0 as f32,
+            cut.x1 as f32,
+            cut.y1 as f32,
+            &mut self.clipped,
+        );
+        stats.segments_flattened += self.clipped.len();
+        if self.clipped.is_empty() {
+            return;
+        }
+
+        // Stages 4 and 5.
+        let bins = self.binner.bin(&self.clipped, params.tile, surface);
+        stats.tiles_rasterized += bins.stats().tiles;
+        let strips = self.striper.generate(&bins, rule);
+
+        // Stage 6.
+        let mask = masked.then_some(&*self.mask);
+        if masked {
+            stats.draws_masked += 1;
+        }
+        let fine = match paint {
+            DrawPaint::Solid(paint) => match mask {
+                None => {
+                    render_solid_paint(target, &strips, &paint, &self.tables, simd, params.threads)
+                }
+                Some(mask) => render_solid_masked(
+                    target,
+                    &strips,
+                    &paint,
+                    mask,
+                    &self.tables,
+                    simd,
+                    params.threads,
+                ),
+            },
+            DrawPaint::Gradient {
+                geometry,
+                extend,
+                desc,
+            } => {
+                GradientStop::prepare_into(
+                    resolved.scene().paint_stops(desc).iter().map(|stop| {
+                        let color = if stop.print_color == NO_REF {
+                            color_from_record(stop.color, stop.color_space)
+                        } else {
+                            print_to_rgb(resolved.scene().stop_color(stop), params.cmyk)
+                        };
+                        (stop.offset, color)
+                    }),
+                    &mut self.stops,
+                );
+                match GradientPaint::new(geometry, extend, transform, &self.stops, target.format())
+                {
+                    Some(gradient) => render_gradient(
+                        target,
+                        &strips,
+                        &gradient,
+                        mask,
+                        &self.tables,
+                        simd,
+                        params.threads,
+                    ),
+                    // No stops, or a transform with no inverse: nothing to
+                    // paint, and the draw covered nothing anyway.
+                    None => FineStats::default(),
+                }
+            }
+            DrawPaint::Image {
+                image,
+                sampling,
+                transform,
+            } => {
+                // An image draw is placed by the draw's own transform and
+                // shows its edge texels out to its antialiased rim; an
+                // image paint is placed inside the path's space and shows
+                // nothing beyond the image (D-85).
+                let (transform, alpha, edge) = match draw.kind {
+                    ResolvedKind::Image { alpha, .. } => (draw_transform, alpha, ImageEdge::Clamp),
+                    _ => (
+                        resolved.scene().transform(transform).then(draw_transform),
+                        1.0,
+                        ImageEdge::Transparent,
+                    ),
+                };
+                let paint = params
+                    .images
+                    .and_then(|images| images.image(image))
+                    .and_then(|view| {
+                        ImagePaint::new(view, transform, sampling, alpha, edge, target.format())
+                    });
+                match paint {
+                    Some(paint) => render_image(
+                        target,
+                        &strips,
+                        &paint,
+                        mask,
+                        &self.tables,
+                        simd,
+                        params.threads,
+                    ),
+                    // Faded to nothing, or placed by a transform with no
+                    // inverse: there is nothing to paint.
+                    None => FineStats::default(),
+                }
+            }
+        };
+        stats.alpha_pixels += fine.pixels_blended;
+        stats.solid_pixels += fine.pixels_stored;
+        stats.draws_resolved += 1;
     }
 }
 
@@ -115,259 +378,76 @@ impl RasterBackend for CpuBackend {
             ..RenderStats::default()
         };
 
-        let surface = SurfaceSize::new(params.width, params.height);
-        let bounds = Rect::new(0.0, 0.0, params.width as f64, params.height as f64);
         target.clear(params.base_color, &self.tables);
 
         stats.draws_culled = resolved.stats().culled;
         self.mask_clip = None;
 
-        for draw in resolved.draws() {
-            let geometry = match draw.kind {
-                ResolvedKind::Fill { rule, path } => Some((rule, Outline::Path(path), None)),
-                // A stroke is a fill of its own outline, and the outline is
-                // wound so that non-zero is the only rule that describes it:
-                // the two sides of a bend overlap, and even-odd would punch
-                // the overlap back out.
-                ResolvedKind::Stroke { style, path } => resolved
-                    .scene()
-                    .strokes()
-                    .get(style.index() as usize)
-                    .map(|desc| (FillRule::NonZero, Outline::Path(path), Some(desc))),
-                // An image draw fills the image's own rectangle, so its edge
-                // is antialiased by the same coverage as any other shape.
-                ResolvedKind::Image { image, .. } => {
-                    Some((FillRule::NonZero, Outline::Image(image), None))
-                }
-                _ => None,
-            };
-            let Some((rule, outline, stroke)) = geometry else {
-                // Glyphs arrive in M4 and layers in T3.7. A draw this build
-                // cannot honour is counted, never guessed at.
-                if !matches!(
-                    draw.kind,
-                    ResolvedKind::BeginLayer { .. } | ResolvedKind::EndLayer { .. }
-                ) {
-                    stats.draws_skipped += 1;
-                }
-                continue;
-            };
-            // The image rectangle's corners, when the outline is one.
-            let corners: [f64; 8];
-            let (verbs, points) = match outline {
-                Outline::Path(path) => match resolved.scene().path(path) {
-                    Some(view) => (view.raw_verbs(), view.raw_points()),
-                    None => {
-                        stats.draws_skipped += 1;
+        let mut layers = core::mem::take(&mut *self.layers);
+        layers.open.clear();
+        let draws = resolved.draws();
+        let mut index = 0;
+        while let Some(draw) = draws.get(index) {
+            index += 1;
+            match draw.kind {
+                ResolvedKind::BeginLayer { layer } => {
+                    let Some(desc) = resolved.layers().get(layer as usize) else {
                         continue;
-                    }
-                },
-                Outline::Image(image) => match image_size(params.images, image) {
-                    Some((width, height)) => {
-                        corners = [0.0, 0.0, width, 0.0, width, height, 0.0, height];
-                        (&RECT_VERBS[..], &corners[..])
-                    }
-                    None => {
-                        stats.draws_skipped += 1;
-                        continue;
-                    }
-                },
-            };
-            let Some(paint) = draw_paint(resolved, draw, target, &self.tables, params.cmyk) else {
-                stats.draws_skipped += 1;
-                continue;
-            };
-
-            // The clip's rectangular part — the target, the damage region and
-            // every rect clip, plus the bounds of any path clips.
-            let resolved_clip = resolved.clip(draw);
-            let clip = resolved_clip.rect.intersect(bounds);
-            if clip.is_empty() {
-                continue;
-            }
-
-            // A path clip becomes a coverage mask over that rectangle, built
-            // before the draw's own geometry because it borrows the same
-            // stage 3–5 workspaces.
-            let masked = !resolved_clip.is_rectangular();
-            // Without a mask the rect clips exactly. With one, the draw is
-            // cut to the rect clips alone, and to the mask's bounds only on
-            // whole pixels, where a cut changes no coverage; the mask carries
-            // the path's edge (see `ResolvedClip::exact`).
-            let cut = if masked {
-                resolved_clip
-                    .exact
-                    .intersect(bounds)
-                    .intersect(pixel_bounds(clip))
-            } else {
-                clip
-            };
-            if cut.is_empty() {
-                continue;
-            }
-            if masked && self.mask_clip != Some(draw.clip) {
-                build_mask(
-                    MaskWorkspace {
-                        mask: &mut self.mask,
-                        flattener: &mut self.flattener,
-                        clipped: &mut self.clipped,
-                        binner: &mut self.binner,
-                        striper: &mut self.striper,
-                    },
-                    resolved,
-                    &resolved_clip,
-                    pixel_bounds(clip),
-                    params,
-                    surface,
-                );
-                self.mask_clip = Some(draw.clip);
-                stats.clip_masks += 1;
-            }
-
-            // Stage 3.
-            self.flattener.reset();
-            match stroke {
-                None => self
-                    .flattener
-                    .add_path(verbs, points, draw.transform, params.tolerance),
-                Some(desc) => self.flattener.add_stroke(
-                    verbs,
-                    points,
-                    draw.transform,
-                    params.tolerance,
-                    &stroke_spec(desc, resolved.scene().stroke_dash(desc)),
-                ),
-            }
-
-            // The rectangle clips exactly: fold the geometry into it and the
-            // antialiasing of its edges falls out of the same coverage the
-            // fill already computes. Stage 6 hears of a clip only when it has
-            // a mask.
-            clip_segments(
-                self.flattener.segments(),
-                cut.x0 as f32,
-                cut.y0 as f32,
-                cut.x1 as f32,
-                cut.y1 as f32,
-                &mut self.clipped,
-            );
-            stats.segments_flattened += self.clipped.len();
-            if self.clipped.is_empty() {
-                continue;
-            }
-
-            // Stages 4 and 5.
-            let bins = self.binner.bin(&self.clipped, params.tile, surface);
-            stats.tiles_rasterized += bins.stats().tiles;
-            let strips = self.striper.generate(&bins, rule);
-
-            // Stage 6.
-            let mask = masked.then_some(&*self.mask);
-            if masked {
-                stats.draws_masked += 1;
-            }
-            let fine = match paint {
-                DrawPaint::Solid(paint) => match mask {
-                    None => render_solid_paint(
-                        target,
-                        &strips,
-                        &paint,
-                        &self.tables,
-                        simd,
-                        params.threads,
-                    ),
-                    Some(mask) => render_solid_masked(
-                        target,
-                        &strips,
-                        &paint,
-                        mask,
-                        &self.tables,
-                        simd,
-                        params.threads,
-                    ),
-                },
-                DrawPaint::Gradient {
-                    geometry,
-                    extend,
-                    desc,
-                } => {
-                    GradientStop::prepare_into(
-                        resolved.scene().paint_stops(desc).iter().map(|stop| {
-                            let color = if stop.print_color == NO_REF {
-                                color_from_record(stop.color, stop.color_space)
-                            } else {
-                                print_to_rgb(resolved.scene().stop_color(stop), params.cmyk)
-                            };
-                            (stop.offset, color)
-                        }),
-                        &mut self.stops,
-                    );
-                    match GradientPaint::new(
-                        geometry,
-                        extend,
-                        draw.transform,
-                        &self.stops,
-                        target.format(),
-                    ) {
-                        Some(gradient) => render_gradient(
-                            target,
-                            &strips,
-                            &gradient,
-                            mask,
-                            &self.tables,
-                            simd,
-                            params.threads,
-                        ),
-                        // No stops, or a transform with no inverse: nothing to
-                        // paint, and the draw covered nothing anyway.
-                        None => FineStats::default(),
-                    }
-                }
-                DrawPaint::Image {
-                    image,
-                    sampling,
-                    transform,
-                } => {
-                    // An image draw is placed by the draw's own transform and
-                    // shows its edge texels out to its antialiased rim; an
-                    // image paint is placed inside the path's space and shows
-                    // nothing beyond the image (D-85).
-                    let (transform, alpha, edge) = match draw.kind {
-                        ResolvedKind::Image { alpha, .. } => {
-                            (draw.transform, alpha, ImageEdge::Clamp)
-                        }
-                        _ => (
-                            resolved.scene().transform(transform).then(draw.transform),
-                            1.0,
-                            ImageEdge::Transparent,
-                        ),
                     };
-                    let paint = params
-                        .images
-                        .and_then(|images| images.image(image))
-                        .and_then(|view| {
-                            ImagePaint::new(view, transform, sampling, alpha, edge, target.format())
-                        });
-                    match paint {
-                        Some(paint) => render_image(
-                            target,
-                            &strips,
-                            &paint,
-                            mask,
-                            &self.tables,
-                            simd,
-                            params.threads,
-                        ),
-                        // Faded to nothing, or placed by a transform with no
-                        // inverse: there is nothing to paint.
-                        None => FineStats::default(),
+                    // The draw after this layer's `EndLayer`.
+                    let past = (desc.first_draw as usize)
+                        .saturating_add(desc.draw_len as usize)
+                        .max(index);
+                    let alpha = desc.alpha;
+                    if alpha.is_nan() || alpha <= 0.0 {
+                        // Faded to nothing: nothing inside can show.
+                        index = past;
+                        continue;
+                    }
+                    if alpha >= 1.0 {
+                        // Source-over at full opacity composites exactly as
+                        // its draws would on their own: no buffer (D-86).
+                        continue;
+                    }
+                    let within = layers.open.last().map_or(
+                        Rect::new(0.0, 0.0, params.width as f64, params.height as f64),
+                        OpenLayer::device_rect,
+                    );
+                    let region = desc.bounds.intersect(within);
+                    if region.is_empty() {
+                        index = past;
+                        continue;
+                    }
+                    layers.open_layer(layer, pixel_bounds(region), alpha);
+                    self.mask_clip = None;
+                }
+                ResolvedKind::EndLayer { layer } => {
+                    if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                        stats.layers_composited += 1;
+                        self.mask_clip = None;
                     }
                 }
-            };
-            stats.alpha_pixels += fine.pixels_blended;
-            stats.solid_pixels += fine.pixels_stored;
-            stats.draws_resolved += 1;
+                _ => match layers.open.last().copied() {
+                    None => {
+                        self.render_draw(resolved, draw, target, (0, 0), params, simd, &mut stats)
+                    }
+                    Some(open) => {
+                        let mut buffer = open.target(&mut layers.buffers, target.format());
+                        self.render_draw(
+                            resolved,
+                            draw,
+                            &mut buffer,
+                            (open.x, open.y),
+                            params,
+                            simd,
+                            &mut stats,
+                        );
+                    }
+                },
+            }
         }
+        *self.layers = layers;
 
         stats.peak_memory = self.memory_usage();
         Ok(stats)
@@ -380,6 +460,7 @@ impl RasterBackend for CpuBackend {
         capabilities.strokes = true;
         capabilities.gradients = true;
         capabilities.images = true;
+        capabilities.layers = true;
         capabilities.threads = true;
         capabilities.simd = Simd::detect().resolve();
         capabilities
@@ -421,6 +502,130 @@ fn cap_from(discriminant: u32) -> Cap {
         1 => Cap::Round,
         2 => Cap::Square,
         _ => Cap::Butt,
+    }
+}
+
+/// Offscreen buffers for layers with group opacity (Doc 01 stage 7, D-86).
+///
+/// One buffer per nesting depth, kept across frames: a layer is drawn into
+/// the buffer of its depth, sized to its own bounds in whole pixels — never
+/// the surface — and composited down when it closes. Once the buffers have
+/// grown, a frame allocates nothing (I-9).
+#[derive(Debug, Default)]
+struct LayerStack {
+    buffers: Vec<Vec<u8>>,
+    /// The layers open now, innermost last; layer `i` draws into
+    /// `buffers[i]`.
+    open: Vec<OpenLayer>,
+}
+
+/// A layer being drawn into its buffer.
+#[derive(Debug, Clone, Copy)]
+struct OpenLayer {
+    /// The resolved layer's index, matched against its `EndLayer`.
+    layer: u32,
+    /// The buffer's top-left pixel, in device space.
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    alpha: f32,
+    /// Which of the stack's buffers it draws into.
+    slot: usize,
+}
+
+impl OpenLayer {
+    fn device_rect(&self) -> Rect {
+        Rect::new(
+            self.x as f64,
+            self.y as f64,
+            (self.x + self.width) as f64,
+            (self.y + self.height) as f64,
+        )
+    }
+
+    fn len(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+
+    /// The buffer as a render target.
+    fn target<'b>(&self, buffers: &'b mut [Vec<u8>], format: PixelFormat) -> TargetMut<'b> {
+        let len = self.len();
+        TargetMut::new(
+            &mut buffers[self.slot][..len],
+            self.width,
+            self.height,
+            format,
+        )
+        .expect("a layer buffer is sized for its layer")
+    }
+}
+
+impl LayerStack {
+    /// Opens `layer` over `region`, which is whole pixels inside the
+    /// surface, with a cleared buffer.
+    fn open_layer(&mut self, layer: u32, region: Rect, alpha: f32) {
+        let slot = self.open.len();
+        if self.buffers.len() <= slot {
+            self.buffers.push(Vec::new());
+        }
+        let open = OpenLayer {
+            layer,
+            x: region.x0 as u32,
+            y: region.y0 as u32,
+            width: region.width() as u32,
+            height: region.height() as u32,
+            alpha,
+            slot,
+        };
+        let buffer = &mut self.buffers[slot];
+        buffer.clear();
+        buffer.resize(open.len(), 0);
+        self.open.push(open);
+    }
+
+    /// Closes the innermost layer, compositing it onto its parent's buffer
+    /// or onto `target`. Returns the pixels blended.
+    fn close_layer(&mut self, target: &mut TargetMut<'_>, tables: &FineTables) -> usize {
+        let Some(child) = self.open.pop() else {
+            return 0;
+        };
+        let format = target.format();
+        let (below, above) = self.buffers.split_at_mut(child.slot);
+        let pixels = &above[0][..child.len()];
+        match self.open.last() {
+            None => composite_layer(
+                target,
+                child.x,
+                child.y,
+                pixels,
+                child.width,
+                child.height,
+                child.alpha,
+                tables,
+            ),
+            Some(parent) => {
+                // Inside its parent's bounds, since a layer's bounds are
+                // part of its parent's.
+                let mut parent_target = parent.target(below, format);
+                composite_layer(
+                    &mut parent_target,
+                    child.x.saturating_sub(parent.x),
+                    child.y.saturating_sub(parent.y),
+                    pixels,
+                    child.width,
+                    child.height,
+                    child.alpha,
+                    tables,
+                )
+            }
+        }
+    }
+
+    fn memory_usage(&self) -> usize {
+        self.buffers.iter().map(Vec::capacity).sum::<usize>()
+            + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
+            + self.open.capacity() * core::mem::size_of::<OpenLayer>()
     }
 }
 
@@ -500,6 +705,7 @@ fn build_mask(
     resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
     resolved_clip: &otf_2d_engine_scene::ResolvedClip,
     rect: Rect,
+    shift: Affine,
     params: &RenderParams<'_>,
     surface: SurfaceSize,
 ) {
@@ -519,7 +725,7 @@ fn build_mask(
         work.flattener.add_path(
             view.raw_verbs(),
             view.raw_points(),
-            clip_mask.transform,
+            clip_mask.transform.then(shift),
             params.tolerance,
         );
         clip_segments(

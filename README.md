@@ -146,7 +146,8 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | Rectangular and arbitrary path clips, nested | ✅ |
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
-| Layers with opacity and blend | ⏳ next (T3.7) |
+| Layers with group opacity (`src-over`) | ✅ |
+| f32 pipeline for wide gamut and heavy compositing | ⏳ next (T3.8) |
 | Text: glyph runs from `otf-fonts`, glyph cache | Planned (M4) |
 | Tile cache and incremental redraw | Planned (M5) |
 | Blend modes, blur, conic gradients | Planned (M6) |

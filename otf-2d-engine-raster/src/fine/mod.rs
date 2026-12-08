@@ -183,6 +183,70 @@ pub fn render_image(
     render_per_pixel(target, strips, paint, mask, tables, simd, pool)
 }
 
+/// Composites a layer's pixels down onto `target` with group opacity (Doc 01
+/// stage 7, T3.7, D-86).
+///
+/// `layer` holds `width × height` pixels, packed, in `target`'s format, and
+/// lands with its top-left corner at `(x, y)` in `target`; whatever falls
+/// outside `target` is dropped. Each pixel is decoded to premultiplied linear
+/// levels, scaled by `alpha` and blended source-over — the same blend every
+/// draw ends in. One implementation for every kernel choice, so I-5 holds by
+/// construction. Returns the pixels blended.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_layer(
+    target: &mut TargetMut<'_>,
+    x: u32,
+    y: u32,
+    layer: &[u8],
+    width: u32,
+    height: u32,
+    alpha: f32,
+    tables: &FineTables,
+) -> usize {
+    let alpha = quantize(alpha);
+    if alpha == 0 {
+        return 0;
+    }
+    let columns = width.min(target.width().saturating_sub(x)) as usize;
+    let mut blended = 0;
+    for row in 0..height {
+        let Some(destination) = target.row_mut(y.saturating_add(row)) else {
+            break;
+        };
+        let start = row as usize * width as usize * 4;
+        let (Some(source), Some(destination)) = (
+            layer.get(start..start + columns * 4),
+            destination.get_mut(x as usize * 4..(x as usize + columns) * 4),
+        ) else {
+            continue;
+        };
+        let pairs = source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(destination.as_chunks_mut::<4>().0);
+        for (source, pixel) in pairs {
+            if source[3] == 0 && source[..3] == [0, 0, 0] {
+                continue;
+            }
+            let mut levels = [
+                tables.decode(source[0]),
+                tables.decode(source[1]),
+                tables.decode(source[2]),
+                tables.decode_alpha(source[3]),
+            ];
+            if alpha < LINEAR_SCALE {
+                for level in &mut levels {
+                    *level = scale(*level, alpha);
+                }
+            }
+            blend_levels(pixel, &levels, tables, LINEAR_SCALE);
+            blended += 1;
+        }
+    }
+    blended
+}
+
 /// Composites a solid paint through `strips` under a clip `mask`.
 ///
 /// The mask makes coverage vary pixel by pixel even inside a shape, so the

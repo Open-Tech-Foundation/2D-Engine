@@ -223,7 +223,7 @@ The hot loop. Design constraints:
 
 An explicit layer stack. `push_layer(clip, blend_mode, alpha)` allocates an offscreen region sized to the layer's resolved bounds — *not* full-screen. `pop_layer` composites it down.
 
-v1 supports `src-over` and group opacity. The layer machinery is designed for the full Porter-Duff set, separable blend modes, and filters — those land in P5 without structural change.
+v1 supports `src-over` and group opacity. The layer machinery is designed for the full Porter-Duff set, separable blend modes, and filters — those land in P5 without structural change. A layer at full opacity under `src-over` needs no buffer and is drawn straight through; only group opacity allocates one (D-86).
 
 ---
 

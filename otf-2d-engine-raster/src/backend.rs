@@ -160,6 +160,9 @@ pub struct RenderStats {
     pub clip_masks: usize,
     /// Draws composited through a clip mask.
     pub draws_masked: usize,
+    /// Layers drawn into a buffer and composited down: those with group
+    /// opacity. A layer at full opacity needs no buffer and is not counted.
+    pub layers_composited: usize,
 }
 
 /// What a raster backend can draw in this build.

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Layers with group opacity (T3.7, D-86).** A layer with alpha below 1
+  is drawn into a buffer sized to its own bounds — never the surface — and
+  composited down when it closes, so the group fades as one: overlapping
+  draws inside it do not show through each other, and nested opacities
+  multiply. A layer at full opacity needs no buffer and draws straight
+  through, so clips cost what they did and no existing golden moved; a layer
+  faded to nothing is skipped with everything inside. Buffers are kept per
+  nesting depth across frames, so a steady-state frame still allocates
+  nothing. `RenderStats::layers_composited` counts the buffered layers, and
+  `capabilities().layers` is true. Six golden cases; tests for exact bytes,
+  the allocation of a small layer on a 4K surface (2.9 KB in the whole first
+  frame), the buffer's origin, damage, threads and kernels.
 - **Images (T3.6, D-85).** The CPU backend draws `draw_image` and fills and
   strokes with `Paint::Image`, nearest or bilinear, sampled per pixel inside
   the fine loop with no intermediate buffer. The caller lends decoded pixels

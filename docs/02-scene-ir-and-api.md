@@ -647,6 +647,9 @@ pub struct RenderStats {
     pub clip_masks:        u32,
     /// Draws composited through a clip mask.
     pub draws_masked:      u32,
+    /// Layers drawn into a buffer and composited down — those with group
+    /// opacity; a layer at full opacity needs none (D-86).
+    pub layers_composited: u32,
 }
 ```
 
