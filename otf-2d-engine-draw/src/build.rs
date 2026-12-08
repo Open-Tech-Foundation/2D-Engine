@@ -1,0 +1,584 @@
+//! Checking a drawing and encoding it into a scene (Doc 05 §4).
+//!
+//! Two passes over the same tree: [`check`] proves every field sound before
+//! anything is encoded (Doc 05 D3), then [`encode`] maps each step onto
+//! `SceneBuilder` calls. Both carry a [`Trail`], so an error names its field.
+
+use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_scene::{
+    ColorStop, Dash, EncodeError, FillRule, Join, Paint, Scene, SceneBuilder, StrokeStyle,
+};
+
+use crate::error::{BuildError, Problem, Trail};
+use crate::model::{ClipShape, Drawing, Fill, PathData, Radius, Step, Stroke, Style};
+
+/// How much a drawing may ask for (Doc 05 D4).
+///
+/// Drawings often come from JSON over the network; these bound the work one
+/// can cause. Every limit is checked before anything is encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Steps in the whole drawing, those inside groups included.
+    pub steps: usize,
+    /// How deep groups may nest.
+    pub depth: usize,
+    /// Commands in one path, a line's points included.
+    pub path_commands: usize,
+    /// Stops in one gradient.
+    pub stops: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            steps: 10_000,
+            depth: 32,
+            path_commands: 100_000,
+            stops: 256,
+        }
+    }
+}
+
+/// Checks `drawing` and appends it to `scene`.
+///
+/// Every field is checked first; on a validation error nothing is added to
+/// the scene. The only error that can follow a successful check is
+/// [`Problem::Encode`], when the scene runs out of room, and then the scene
+/// holds the steps before the one named.
+pub fn build(drawing: &Drawing, scene: &mut Scene, limits: &Limits) -> Result<(), BuildError> {
+    check(drawing, limits)?;
+    let mut sb = SceneBuilder::new(scene);
+    encode(drawing, &mut sb)?;
+    sb.finish()
+        .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))
+}
+
+/// Checks `drawing` without building it: what [`build`] would refuse, it
+/// refuses here.
+pub fn check(drawing: &Drawing, limits: &Limits) -> Result<(), BuildError> {
+    let root = Trail::ROOT;
+    positive(drawing.width, &root.field("width"))?;
+    positive(drawing.height, &root.field("height"))?;
+    if let Some(fill) = &drawing.background {
+        check_fill(fill, &root.field("background"), limits)?;
+    }
+    let mut count = 0;
+    check_steps(&drawing.steps, &root.field("steps"), 0, &mut count, limits)
+}
+
+// ------------------------------------------------------------ checking
+
+fn finite(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotFinite))
+    }
+}
+
+fn non_negative(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+    finite(value, at)?;
+    if value < 0.0 {
+        Err(at.error(Problem::Negative))
+    } else {
+        Ok(())
+    }
+}
+
+fn positive(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+    finite(value, at)?;
+    if value > 0.0 {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotPositive))
+    }
+}
+
+fn fraction(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+    finite(value, at)?;
+    if (0.0..=1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotAFraction))
+    }
+}
+
+fn point(value: Point, at: &Trail<'_>) -> Result<(), BuildError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotFinite))
+    }
+}
+
+fn transform(value: Affine, at: &Trail<'_>) -> Result<(), BuildError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotFinite))
+    }
+}
+
+fn color(value: Color, at: &Trail<'_>) -> Result<(), BuildError> {
+    for component in [value.r, value.g, value.b] {
+        finite(component, at)?;
+    }
+    fraction(value.a, at)
+}
+
+fn check_steps(
+    steps: &[Step],
+    at: &Trail<'_>,
+    depth: usize,
+    count: &mut usize,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    for (index, step) in steps.iter().enumerate() {
+        let at = at.index(index);
+        *count += 1;
+        if *count > limits.steps {
+            return Err(at.error(Problem::TooMany {
+                limit: limits.steps,
+            }));
+        }
+        check_step(step, &at, depth, count, limits)?;
+    }
+    Ok(())
+}
+
+fn check_step(
+    step: &Step,
+    at: &Trail<'_>,
+    depth: usize,
+    count: &mut usize,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    match step {
+        Step::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+            style,
+        } => {
+            check_rect(*x, *y, *width, *height, radius, at)?;
+            check_style(style, &at.field("style"), limits)
+        }
+        Step::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            style,
+        } => {
+            check_ellipse(*cx, *cy, *rx, *ry, at)?;
+            check_style(style, &at.field("style"), limits)
+        }
+        Step::Line { points, style } => {
+            let at_points = at.field("points");
+            if points.len() < 2 {
+                return Err(at_points.error(Problem::TooFewPoints));
+            }
+            if points.len() > limits.path_commands {
+                return Err(at_points.error(Problem::TooMany {
+                    limit: limits.path_commands,
+                }));
+            }
+            for (index, p) in points.iter().enumerate() {
+                point(*p, &at_points.index(index))?;
+            }
+            if style.fill.is_some() {
+                return Err(at.field("style").field("fill").error(Problem::FillOnLine));
+            }
+            check_style(style, &at.field("style"), limits)
+        }
+        Step::Path { data, style } => {
+            check_path_data(data, &at.field("data"), limits)?;
+            check_style(style, &at.field("style"), limits)
+        }
+        Step::Group {
+            steps,
+            transform: group_transform,
+            opacity,
+            blend: _,
+            clip,
+        } => {
+            if depth >= limits.depth {
+                return Err(at.error(Problem::TooDeep {
+                    limit: limits.depth,
+                }));
+            }
+            transform(*group_transform, &at.field("transform"))?;
+            fraction(*opacity, &at.field("opacity"))?;
+            if let Some(clip) = clip {
+                check_clip(clip, &at.field("clip"), limits)?;
+            }
+            check_steps(steps, &at.field("steps"), depth + 1, count, limits)
+        }
+    }
+}
+
+fn check_rect(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: &Radius,
+    at: &Trail<'_>,
+) -> Result<(), BuildError> {
+    finite(x, &at.field("x"))?;
+    finite(y, &at.field("y"))?;
+    non_negative(width, &at.field("width"))?;
+    non_negative(height, &at.field("height"))?;
+    let at = at.field("radius");
+    match *radius {
+        Radius::None => Ok(()),
+        Radius::All(r) => non_negative(r, &at),
+        Radius::Each { tl, tr, br, bl } => {
+            non_negative(tl, &at.field("tl"))?;
+            non_negative(tr, &at.field("tr"))?;
+            non_negative(br, &at.field("br"))?;
+            non_negative(bl, &at.field("bl"))
+        }
+    }
+}
+
+fn check_ellipse(cx: f32, cy: f32, rx: f32, ry: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+    finite(cx, &at.field("cx"))?;
+    finite(cy, &at.field("cy"))?;
+    non_negative(rx, &at.field("rx"))?;
+    non_negative(ry, &at.field("ry"))
+}
+
+fn check_path_data(data: &PathData, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+    match data {
+        PathData::Path(path) => {
+            if path.verbs().len() > limits.path_commands {
+                return Err(at.error(Problem::TooMany {
+                    limit: limits.path_commands,
+                }));
+            }
+            if !path.is_finite() {
+                return Err(at.error(Problem::NotFinite));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_clip(clip: &ClipShape, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+    match clip {
+        ClipShape::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+        } => check_rect(*x, *y, *width, *height, radius, at),
+        ClipShape::Ellipse { cx, cy, rx, ry } => check_ellipse(*cx, *cy, *rx, *ry, at),
+        ClipShape::Path(data) => check_path_data(data, at, limits),
+    }
+}
+
+fn check_style(style: &Style, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+    if let Some(fill) = &style.fill {
+        check_fill(fill, &at.field("fill"), limits)?;
+    }
+    if let Some(stroke) = &style.stroke {
+        check_stroke(stroke, &at.field("stroke"), limits)?;
+    }
+    fraction(style.opacity, &at.field("opacity"))?;
+    transform(style.transform, &at.field("transform"))
+}
+
+fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+    match fill {
+        Fill::Color(value) => color(*value, at),
+        Fill::Linear {
+            from, to, stops, ..
+        } => {
+            point(*from, &at.field("from"))?;
+            point(*to, &at.field("to"))?;
+            check_stops(stops, &at.field("stops"), limits)
+        }
+        Fill::Radial {
+            center,
+            radius,
+            stops,
+            ..
+        } => {
+            point(*center, &at.field("center"))?;
+            non_negative(*radius, &at.field("radius"))?;
+            check_stops(stops, &at.field("stops"), limits)
+        }
+    }
+}
+
+fn check_stops(
+    stops: &[crate::model::Stop],
+    at: &Trail<'_>,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    if stops.is_empty() {
+        return Err(at.error(Problem::NoStops));
+    }
+    if stops.len() > limits.stops {
+        return Err(at.error(Problem::TooMany {
+            limit: limits.stops,
+        }));
+    }
+    let mut previous = 0.0;
+    for (index, stop) in stops.iter().enumerate() {
+        let at = at.index(index);
+        let at_offset = at.field("offset");
+        fraction(stop.offset, &at_offset)?;
+        if stop.offset < previous {
+            return Err(at_offset.error(Problem::StopsOutOfOrder));
+        }
+        previous = stop.offset;
+        color(stop.color, &at.field("color"))?;
+    }
+    Ok(())
+}
+
+fn check_stroke(stroke: &Stroke, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+    check_fill(&stroke.fill, &at.field("fill"), limits)?;
+    non_negative(stroke.width, &at.field("width"))?;
+    if let Join::Miter { limit } = stroke.join {
+        positive(limit, &at.field("join"))?;
+    }
+    if let Some(Dash { pattern, offset }) = &stroke.dash {
+        let at = at.field("dash");
+        finite(*offset, &at.field("offset"))?;
+        let at_pattern = at.field("pattern");
+        if pattern.len() > limits.path_commands {
+            return Err(at_pattern.error(Problem::TooMany {
+                limit: limits.path_commands,
+            }));
+        }
+        for (index, length) in pattern.iter().enumerate() {
+            non_negative(*length, &at_pattern.index(index))?;
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ encoding
+
+fn encode(drawing: &Drawing, sb: &mut SceneBuilder<'_>) -> Result<(), BuildError> {
+    let root = Trail::ROOT;
+    if let Some(fill) = &drawing.background {
+        let at = root.field("background");
+        let area = PathBuilder::new()
+            .rect(Rect::new(
+                0.0,
+                0.0,
+                drawing.width as f64,
+                drawing.height as f64,
+            ))
+            .build();
+        let paint = paint(sb, fill).map_err(|e| at.error(Problem::Encode(e)))?;
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &area)
+            .map_err(|e| at.error(Problem::Encode(e)))?;
+    }
+    encode_steps(&drawing.steps, &root.field("steps"), Affine::IDENTITY, sb)
+}
+
+fn encode_steps(
+    steps: &[Step],
+    at: &Trail<'_>,
+    outer: Affine,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), BuildError> {
+    for (index, step) in steps.iter().enumerate() {
+        let at = at.index(index);
+        encode_step(step, outer, sb).map_err(|e| at.error(Problem::Encode(e)))?;
+    }
+    Ok(())
+}
+
+fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<(), EncodeError> {
+    match step {
+        Step::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+            style,
+        } => shape(
+            sb,
+            &rect_path(*x, *y, *width, *height, radius),
+            style,
+            outer,
+        ),
+        Step::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            style,
+        } => shape(sb, &ellipse_path(*cx, *cy, *rx, *ry), style, outer),
+        Step::Line { points, style } => {
+            let mut builder = PathBuilder::with_capacity(points.len(), points.len());
+            for (index, &p) in points.iter().enumerate() {
+                if index == 0 {
+                    builder.move_to(p);
+                } else {
+                    builder.line_to(p);
+                }
+            }
+            shape(sb, &builder.build(), style, outer)
+        }
+        Step::Path { data, style } => match data {
+            PathData::Path(path) => shape(sb, path, style, outer),
+        },
+        Step::Group {
+            steps,
+            transform,
+            opacity,
+            blend,
+            clip,
+        } => {
+            if *opacity <= 0.0 {
+                // Faded to nothing: nothing inside can show.
+                return Ok(());
+            }
+            let inner = transform.then(outer);
+            let clip = clip.as_ref().map(clip_path);
+            // At full opacity, source-over and unclipped, a group is only a
+            // transform: no layer (D-86).
+            let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
+            if layered {
+                sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
+            }
+            for step in steps {
+                encode_step(step, inner, sb)?;
+            }
+            if layered {
+                sb.pop_layer()?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Fills then strokes `path`, faded as one when the style has opacity.
+fn shape(
+    sb: &mut SceneBuilder<'_>,
+    path: &Path,
+    style: &Style,
+    outer: Affine,
+) -> Result<(), EncodeError> {
+    if style.opacity <= 0.0 || (style.fill.is_none() && style.stroke.is_none()) {
+        return Ok(());
+    }
+    let transform = style.transform.then(outer);
+    let layered = style.opacity < 1.0 || style.blend != BlendMode::SrcOver;
+    if layered {
+        sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
+    }
+    if let Some(fill) = &style.fill {
+        let paint = paint(sb, fill)?;
+        sb.fill(FillRule::NonZero, transform, &paint, path)?;
+    }
+    if let Some(stroke) = &style.stroke {
+        let paint = paint(sb, &stroke.fill)?;
+        let stroke_style = StrokeStyle {
+            width: stroke.width,
+            join: stroke.join,
+            start_cap: stroke.cap,
+            end_cap: stroke.cap,
+            dash: stroke.dash.clone(),
+        };
+        sb.stroke(&stroke_style, transform, &paint, path)?;
+    }
+    if layered {
+        sb.pop_layer()?;
+    }
+    Ok(())
+}
+
+fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
+    Ok(match fill {
+        Fill::Color(color) => Paint::Solid((*color).into()),
+        Fill::Linear {
+            from,
+            to,
+            stops,
+            extend,
+        } => Paint::LinearGradient {
+            start: *from,
+            end: *to,
+            stops: intern(sb, stops)?,
+            extend: *extend,
+        },
+        Fill::Radial {
+            center,
+            radius,
+            stops,
+            extend,
+        } => Paint::RadialGradient {
+            center: *center,
+            radius: *radius as f64,
+            focal: None,
+            stops: intern(sb, stops)?,
+            extend: *extend,
+        },
+    })
+}
+
+fn intern(
+    sb: &mut SceneBuilder<'_>,
+    stops: &[crate::model::Stop],
+) -> Result<otf_2d_engine_scene::StopsRef, EncodeError> {
+    let stops: Vec<ColorStop> = stops
+        .iter()
+        .map(|stop| ColorStop::new(stop.offset, stop.color))
+        .collect();
+    sb.intern_stops(&stops)
+}
+
+fn rect_path(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> Path {
+    let (x, y) = (x as f64, y as f64);
+    let rect = Rect::new(x, y, x + width as f64, y + height as f64);
+    let radii = match *radius {
+        Radius::None => RectRadii::ZERO,
+        Radius::All(r) => RectRadii::uniform(r as f64),
+        Radius::Each { tl, tr, br, bl } => {
+            RectRadii::new(tl as f64, tr as f64, br as f64, bl as f64)
+        }
+    };
+    let mut builder = PathBuilder::new();
+    if radii == RectRadii::ZERO {
+        builder.rect(rect);
+    } else {
+        builder.rounded_rect(rect, radii);
+    }
+    builder.build()
+}
+
+fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
+    PathBuilder::new()
+        .ellipse(
+            Point::new(cx as f64, cy as f64),
+            Vec2::new(rx as f64, ry as f64),
+        )
+        .build()
+}
+
+fn clip_path(clip: &ClipShape) -> Path {
+    match clip {
+        ClipShape::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+        } => rect_path(*x, *y, *width, *height, radius),
+        ClipShape::Ellipse { cx, cy, rx, ry } => ellipse_path(*cx, *cy, *rx, *ry),
+        ClipShape::Path(PathData::Path(path)) => path.clone(),
+    }
+}

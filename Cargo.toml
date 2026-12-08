@@ -7,6 +7,7 @@ members = [
     "otf-2d-engine-raster",
     "otf-2d-engine-cpu",
     "otf-2d-engine-cache",
+    "otf-2d-engine-draw",
     "otf-2d-engine",
     "otf-2d-engine-testing",
     "otf-2d-engine-bench",
@@ -27,6 +28,7 @@ otf-2d-engine-scene = { path = "otf-2d-engine-scene", version = "0.1.0" }
 otf-2d-engine-raster = { path = "otf-2d-engine-raster", version = "0.1.0" }
 otf-2d-engine-cpu = { path = "otf-2d-engine-cpu", version = "0.1.0" }
 otf-2d-engine-cache = { path = "otf-2d-engine-cache", version = "0.1.0" }
+otf-2d-engine-draw = { path = "otf-2d-engine-draw", version = "0.1.0" }
 otf-2d-engine = { path = "otf-2d-engine", version = "0.1.0" }
 
 static_assertions = "1"

@@ -1,0 +1,22 @@
+[package]
+name = "otf-2d-engine-draw"
+description = "A stateless drawing API for the 2D-Engine vector graphics engine: drawing steps as plain data, built into one scene."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+# Unpublished until 2D-Engine 1.0 (D-78).
+publish = false
+
+[dependencies]
+otf-2d-engine-geom.workspace = true
+otf-2d-engine-color.workspace = true
+otf-2d-engine-scene.workspace = true
+
+[dev-dependencies]
+otf-2d-engine-cpu.workspace = true
+otf-2d-engine-testing.workspace = true
+proptest.workspace = true
+static_assertions.workspace = true

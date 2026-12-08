@@ -1,6 +1,6 @@
 # 2D-Engine — Drawing API (`otf-2d-engine-draw`)
 
-**Status:** Draft for review · 2026-12-08
+**Status:** Draft for review · 2026-12-08 · DA.1 core built (no parsers)
 **Depends on:** Doc 01 §1.1 (front-end crates), Doc 02 (SceneBuilder), TF.1 in Doc 04
 
 ---
@@ -204,6 +204,31 @@ Each phase is part of TF.1 and lands with its golden cases.
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.1 (2026-12-08)
+
+The first build took the simplest reading where §3 is silent; each can be
+revisited before the crate is published.
+
+- **Transform** is `geom::Affine`. A step's transform applies to the shape and
+  its paint; a group's applies to every step inside and to its clip, composed
+  from the inside out.
+- **`ClipShape`** is `Rect { x, y, width, height, radius }`, `Ellipse { cx, cy,
+  rx, ry }` or `Path(PathData)`, in the group's own space.
+- **`Path`** fills with the non-zero rule.
+- **`Line` with a fill** is an error (`a line has no fill; use a stroke`).
+- **Gradient stops** need at least one, with offsets in `0..=1` that never
+  decrease along the list.
+- **Opacity** is checked to be in `0..=1`. A step or group at opacity 0, or a
+  shape with neither fill nor stroke, encodes nothing. A step's fill and stroke
+  fade together in one layer; a group at full opacity, source-over and with no
+  clip adds no layer (D-86).
+- **`build(&drawing, &mut scene, &limits)`** for now: `Resources` joins when
+  images (DA.2) and fonts (DA.4) need it, and the report with them. `check`
+  runs the same validation without building.
+- **Units** are scene units. `Drawing` has no unit field yet.
+- **`PathData`** holds a `geom::Path` only. SVG path strings and the CSS colour
+  parser wait for DQ-1 and DQ-2.
 
 ## 7. Tests
 

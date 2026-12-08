@@ -147,6 +147,7 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
 | Layers with group opacity (`src-over`) | ✅ |
+| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients | 🚧 DA.1 core; images, text, SVG paths and CSS colours to come |
 | f32 pipeline for wide gamut and heavy compositing | ⏳ next (T3.8) |
 | Text: glyph runs from `otf-fonts`, glyph cache | Planned (M4) |
 | Tile cache and incremental redraw | Planned (M5) |

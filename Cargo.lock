@@ -400,6 +400,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "otf-2d-engine-draw"
+version = "0.1.0"
+dependencies = [
+ "otf-2d-engine-color",
+ "otf-2d-engine-cpu",
+ "otf-2d-engine-geom",
+ "otf-2d-engine-scene",
+ "otf-2d-engine-testing",
+ "proptest",
+ "static_assertions",
+]
+
+[[package]]
 name = "otf-2d-engine-geom"
 version = "0.1.0"
 dependencies = [

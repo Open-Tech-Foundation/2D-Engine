@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`otf-2d-engine-draw`, the stateless drawing API — DA.1 core (Doc 05,
+  TF.1).** A `Drawing` is plain data — size, background and steps (`Rect` with
+  corner radii, `Ellipse`, `Line`, `Path`, `Group` with transform, opacity and
+  clip) — styled with colour and gradient fills, strokes, opacity and
+  transforms. `build` checks every field before encoding anything and names
+  the one at fault (`steps[3].style.opacity: must be between 0 and 1`);
+  `Limits` bound steps, nesting, path commands and stops. A drawing renders
+  byte-identical to the scene built by hand with `SceneBuilder`; six golden
+  cases; a property test feeds random drawings, `NaN`s and infinities
+  included, and nothing panics. Unpublished (D-78). Not yet: images (DA.2),
+  SVG path strings and CSS colours (waiting on DQ-1, DQ-2), text (DA.4).
 - **Layers with group opacity (T3.7, D-86).** A layer with alpha below 1
   is drawn into a buffer sized to its own bounds — never the surface — and
   composited down when it closes, so the group fades as one: overlapping

@@ -54,6 +54,7 @@ ALL_SRC=(
     otf-2d-engine-raster/src
     otf-2d-engine-cpu/src
     otf-2d-engine-cache/src
+    otf-2d-engine-draw/src
     otf-2d-engine/src
 )
 

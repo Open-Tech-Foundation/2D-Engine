@@ -1,0 +1,137 @@
+//! Build errors that name the field at fault (Doc 05 §4).
+
+use core::fmt;
+
+use otf_2d_engine_scene::EncodeError;
+
+/// Why a drawing did not build, and where.
+///
+/// `field` is the path to the bad value in the drawing, as a JS caller would
+/// write it: `steps[3].style.opacity`. Nothing was added to the scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildError {
+    pub field: String,
+    pub problem: Problem,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.problem)
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+/// What is wrong with a field.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Problem {
+    /// `NaN` or infinite.
+    NotFinite,
+    /// Below zero where only zero or more makes sense.
+    Negative,
+    /// Zero or below where only more than zero makes sense.
+    NotPositive,
+    /// Outside `0..=1`.
+    NotAFraction,
+    /// A line needs at least two points.
+    TooFewPoints,
+    /// A line is stroked only.
+    FillOnLine,
+    /// A gradient needs at least one stop.
+    NoStops,
+    /// A gradient stop's offset is below the one before it.
+    StopsOutOfOrder,
+    /// More of something than [`Limits`](crate::Limits) allows.
+    TooMany { limit: usize },
+    /// Groups nested deeper than [`Limits`](crate::Limits) allows.
+    TooDeep { limit: usize },
+    /// The scene refused the step. A drawing that passed validation meets
+    /// this only when the scene is out of room.
+    Encode(EncodeError),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::NotFinite => f.write_str("must be a finite number"),
+            Problem::Negative => f.write_str("must not be negative"),
+            Problem::NotPositive => f.write_str("must be greater than 0"),
+            Problem::NotAFraction => f.write_str("must be between 0 and 1"),
+            Problem::TooFewPoints => f.write_str("needs at least 2 points"),
+            Problem::FillOnLine => f.write_str("a line has no fill; use a stroke"),
+            Problem::NoStops => f.write_str("needs at least 1 stop"),
+            Problem::StopsOutOfOrder => {
+                f.write_str("stop offsets must not decrease along the list")
+            }
+            Problem::TooMany { limit } => write!(f, "more than the limit of {limit}"),
+            Problem::TooDeep { limit } => {
+                write!(f, "groups nest deeper than the limit of {limit}")
+            }
+            Problem::Encode(error) => write!(f, "the scene refused it: {error}"),
+        }
+    }
+}
+
+/// Where in the drawing a check is, as a list on the stack: no allocation
+/// until an error needs the path written out.
+#[derive(Clone, Copy)]
+pub(crate) struct Trail<'p> {
+    parent: Option<&'p Trail<'p>>,
+    part: Part,
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    Root,
+    Field(&'static str),
+    Index(usize),
+}
+
+impl<'p> Trail<'p> {
+    pub(crate) const ROOT: Trail<'static> = Trail {
+        parent: None,
+        part: Part::Root,
+    };
+
+    pub(crate) fn field(&'p self, name: &'static str) -> Trail<'p> {
+        Trail {
+            parent: Some(self),
+            part: Part::Field(name),
+        }
+    }
+
+    pub(crate) fn index(&'p self, index: usize) -> Trail<'p> {
+        Trail {
+            parent: Some(self),
+            part: Part::Index(index),
+        }
+    }
+
+    pub(crate) fn error(&self, problem: Problem) -> BuildError {
+        let mut parts = Vec::new();
+        let mut at = Some(self);
+        while let Some(trail) = at {
+            parts.push(trail.part);
+            at = trail.parent;
+        }
+        let mut field = String::new();
+        for part in parts.iter().rev() {
+            match *part {
+                Part::Root => {}
+                Part::Field(name) => {
+                    if !field.is_empty() {
+                        field.push('.');
+                    }
+                    field.push_str(name);
+                }
+                Part::Index(index) => {
+                    field.push('[');
+                    field.push_str(&index.to_string());
+                    field.push(']');
+                }
+            }
+        }
+        BuildError { field, problem }
+    }
+}
