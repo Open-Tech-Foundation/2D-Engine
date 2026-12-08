@@ -1,0 +1,229 @@
+# 2D-Engine — Drawing API (`otf-2d-engine-draw`)
+
+**Status:** Draft for review · 2026-12-08
+**Depends on:** Doc 01 §1.1 (front-end crates), Doc 02 (SceneBuilder), TF.1 in Doc 04
+
+---
+
+## 1. What it is
+
+A small, **stateless** drawing API: a drawing is plain data — a size, an optional
+background and a list of steps — and one call turns it into a `Scene`.
+
+```
+ Drawing (data) ──build()──▶ Scene ──▶ CPU renderer / vector writers
+                    │
+              otf-fonts (text boxes)
+```
+
+It covers drawing people write themselves: social cards, certificates, badges,
+watermarks, labels, annotations, QR codes and placeholders. Running existing
+Canvas libraries is `otf-2d-engine-canvas`'s job (TF.2), not this crate's.
+
+### Consumers
+
+| Consumer | Uses it for |
+|---|---|
+| Pixels (`draw` feature) | Drawing over images, tile by tile; `Image::create` for blank images |
+| ES-Runtime (`runtime:images`) | `Image.open(…).draw([...])`, `Image.create(…)` |
+| `otf-2d-engine-canvas` (TF.2) | Shared helpers: CSS colours, CSS font shorthand, path data, text measuring |
+
+---
+
+## 2. Principles
+
+**D1 — Steps are data.** A `Drawing` is `Clone + PartialEq + Send + Sync`, holds
+no handles to live objects except `ImageRef`/font collection references resolved
+at build time, and can be stored, compared, hashed and generated from templates.
+
+**D2 — No state.** Every step carries all of its own style. There is no current
+colour, transform or path. Groups are the only nesting, and they are explicit.
+
+**D3 — Total validation.** `build()` checks every step before encoding. A drawing
+that builds never fails later (I-8). Errors name the step and field.
+
+**D4 — Hostile input is normal.** Drawings often come from JSON over the network.
+Limits on steps, nesting depth, text length and path commands are enforced and
+configurable.
+
+**D5 — No I/O, no formats.** No files, no image decoding, no font files read by
+this crate. Images arrive as `ImageRef`s from the caller's registry; fonts as an
+`otf-fonts` collection the caller built.
+
+**D6 — Public API only.** Built on `SceneBuilder` like any consumer. The core
+does not know this crate exists (D-58).
+
+**D7 — No new dependencies.** `otf-2d-engine-scene`, `-geom`, `-color` and
+`otf-fonts`. No `serde`: consumers map their own input (JS objects, JSON) onto
+the Rust types.
+
+---
+
+## 3. Data model
+
+```rust
+pub struct Drawing {
+    pub width: f32,
+    pub height: f32,
+    pub background: Option<Fill>,
+    pub steps: Vec<Step>,
+}
+
+pub enum Step {
+    Rect    { x: f32, y: f32, width: f32, height: f32, radius: Radius, style: Style },
+    Ellipse { cx: f32, cy: f32, rx: f32, ry: f32, style: Style },
+    Line    { points: Vec<Point>, style: Style },          // a polyline; stroke only
+    Path    { data: PathData, style: Style },              // SVG path syntax or a geom Path
+    Image   { image: ImageRef, x: f32, y: f32, width: f32, height: f32,
+              fit: Fit, radius: Radius, opacity: f32, sampling: Sampling },
+    Text    (TextBox),
+    Group   { steps: Vec<Step>, transform: Transform, opacity: f32,
+              blend: BlendMode, clip: Option<ClipShape> },
+}
+
+pub struct Style {
+    pub fill: Option<Fill>,
+    pub stroke: Option<Stroke>,
+    pub opacity: f32,                  // 1.0 = opaque
+    pub blend: BlendMode,              // default source-over
+    pub transform: Transform,          // rotate / scale / translate about an origin
+}
+
+pub enum Fill {
+    Color(Color),
+    Linear { from: Point, to: Point, stops: Vec<Stop>, extend: Extend },
+    Radial { center: Point, radius: f32, stops: Vec<Stop>, extend: Extend },
+}
+
+pub struct Stroke { pub fill: Fill, pub width: f32, pub join: Join,
+                    pub cap: Cap, pub dash: Option<Dash> }
+
+pub enum Radius { None, All(f32), Each { tl: f32, tr: f32, br: f32, bl: f32 } }
+pub enum Fit { Fill, Contain, Cover, None }            // as CSS object-fit
+
+pub struct TextBox {
+    pub text: String,
+    pub x: f32, pub y: f32,
+    pub width: Option<f32>,            // None: one line, no wrapping
+    pub height: Option<f32>,           // with valign
+    pub font: FontSpec,                // families (fallback list), size, weight, style
+    pub fill: Fill,
+    pub align: Align,                  // Start | Center | End | Justify
+    pub valign: VAlign,                // Top | Middle | Bottom
+    pub line_height: Option<f32>,
+    pub max_lines: Option<u32>,
+    pub ellipsis: bool,
+    pub direction: Direction,          // Auto | Ltr | Rtl
+    pub background: Option<Fill>,      // label backgrounds (annotations)
+    pub padding: f32,
+    pub style: Style,                  // stroke (outlined text), opacity, blend, transform
+}
+```
+
+Units are scene units — pixels by default. A drawing may declare points or
+millimetres for print, as scenes already allow (Doc 02 §2).
+
+### Shared helpers (also used by Canvas)
+
+| Helper | Why here |
+|---|---|
+| `Color::parse_css` | `"#0f172a"`, `rgb()`, `hsl()`, named colours. Canvas `fillStyle` needs the same |
+| `FontSpec::parse_css` | `"bold 16px Inter, sans-serif"`. Canvas `ctx.font` needs the same |
+| `PathData::parse_svg` | `"M0 0 L10 10 Z"`. Canvas `Path2D` takes the same syntax |
+| `measure_text` | Width, height and lines of a `TextBox` before drawing. Canvas `measureText` builds on it |
+
+---
+
+## 4. Building a scene
+
+```rust
+use otf_2d_engine_draw::{build, Drawing, Limits, Resources};
+
+let report = build(&drawing, &mut scene, &Resources { fonts: &fonts, images: &images },
+                   &Limits::default())?;
+// report: missing glyphs, fonts used by fallback, measured text boxes
+```
+
+How steps map onto `SceneBuilder`:
+
+| Step | Scene calls |
+|---|---|
+| `Rect`, `Ellipse`, `Path` | `fill` and/or `stroke` with a `geom` path |
+| `Line` | `stroke` |
+| `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
+| `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
+| `Text` | `otf-fonts` paragraph layout → one `draw_glyphs` per run, with `SourceText` so vector writers keep the text |
+| `Group` | `push_layer` with its transform and clip |
+
+**Errors** carry the path to the bad field, so a JS caller sees
+`steps[3].font.size: must be greater than 0`.
+
+**Limits** (all configurable): steps (10,000), nesting depth (32), text per box
+(10,000 characters), path commands per path (100,000), stops per gradient (256).
+
+---
+
+## 5. How the consumers use it
+
+### Pixels (`draw` feature)
+- The scene is built once. For each tile Pixels pulls, it renders the scene into
+  a transparent tile-sized buffer shifted to the tile's position, then blends it
+  onto the image tile. Tiles the drawing does not touch pass straight through.
+- `Image::create(w, h, background)` is a drawing with only a background.
+- Pixels registers decoded images and passes their `ImageRef`s.
+
+### ES-Runtime (`runtime:images`)
+- JS objects map one-to-one onto the Rust types (camelCase names).
+- The whole step list crosses into Rust in one call.
+
+```js
+await Image.open("photo.jpg")
+  .draw([
+    { rect: { x: 40, y: 40, width: 400, height: 120, radius: 16, fill: "#0f172acc" } },
+    { text: "வணக்கம் — Hello", x: 60, y: 60, width: 360, maxLines: 2, ellipsis: true,
+      font: "bold 32px Noto Sans Tamil, Inter", fill: "#fff" },
+  ])
+  .toFile("out.jpg");
+```
+
+---
+
+## 6. Phases
+
+Each phase is part of TF.1 and lands with its golden cases.
+
+| Phase | Work | Needs | Ready |
+|---|---|---|---|
+| **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Now |
+| **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Now |
+| **DA.3** | Blend modes beyond source-over | T6.3 | Later |
+| **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | After M4 |
+| **DA.5** | Shadows | T6.4 (blur) | Later |
+| **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
+
+DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
+
+---
+
+## 7. Tests
+
+- Every step type and option has golden cases (TF.1).
+- Every drawing renders byte-identical to the same scene built by hand with
+  `SceneBuilder`.
+- Invalid input — NaN, infinities, negative sizes, empty widths, unknown fonts,
+  over-limit drawings — is a build error naming the field; never a panic.
+- A fuzz target builds random drawings.
+- Text boxes: wrapping, max lines with ellipsis, alignment, RTL, Tamil, mixed
+  scripts with fallback inside one box.
+
+---
+
+## 8. Open questions
+
+| # | Question | Recommendation |
+|---|---|---|
+| DQ-1 | Accept SVG path strings in `Path`? | Yes; Canvas `Path2D` needs the same parser |
+| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | Rust, here; Canvas reuses them |
+| DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
+| DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
+| DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |

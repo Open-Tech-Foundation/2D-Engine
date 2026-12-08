@@ -13,6 +13,7 @@ Engineering rules for 2D-Engine. Read before any task; `AGENTS.md` points here.
 | `02-scene-ir-and-api.md` | Crate layout, memory layout, public API |
 | `03-incrementality.md` | Caching design — the differentiating work |
 | `04-implementation-plan.md` | Ordered tasks with completion criteria |
+| `05-draw-api.md` | The stateless drawing API, `otf-2d-engine-draw` (TF.1) |
 
 Specs are authoritative. If code and spec disagree, the spec is right and the code is a bug — unless the spec is demonstrably wrong, in which case **stop and report**. Do not silently diverge.
 

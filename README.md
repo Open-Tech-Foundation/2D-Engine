@@ -184,6 +184,7 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | [02-scene-ir-and-api.md](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/02-scene-ir-and-api.md) | The scene format and the public API |
 | [03-incrementality.md](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/03-incrementality.md) | Damage tracking and caching |
 | [04-implementation-plan.md](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/04-implementation-plan.md) | Milestones, tasks, decisions, open questions |
+| [05-draw-api.md](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/05-draw-api.md) | The stateless drawing API |
 | [CHANGELOG.md](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/CHANGELOG.md) | What changed, per release |
 
 ## Develop

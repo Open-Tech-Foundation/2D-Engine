@@ -376,7 +376,7 @@ Shaping moved to `otf-fonts` (D-59).
 - Doc 02 §1 matches `Cargo.toml`
 
 ### TF.1 `otf-2d-engine-draw`
-Drawing steps as plain data → one `Scene`. Shapes, images and paints may start after M3; the text box needs M4 and `otf-fonts` F3.
+Drawing steps as plain data → one `Scene`. Designed in Doc 05, built in its phases DA.1–DA.6. Shapes, images and paints may start now (M3's strokes, gradients, clips, images and layers are done); the text box needs M4 and `otf-fonts` F3.
 
 **Done when**
 - Every step type has golden cases, including radius, gradient, opacity, rotation and blend

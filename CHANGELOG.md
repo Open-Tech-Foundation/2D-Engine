@@ -108,6 +108,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Docs: the stateless drawing API is planned (Doc 05).** `otf-2d-engine-draw`
+  takes a drawing as plain data — size, background, a list of steps (rect,
+  ellipse, line, path, image, text box, group) — and builds one `Scene`. It
+  covers the data model, validation and limits, the mapping onto
+  `SceneBuilder`, how Pixels and ES-Runtime use it, and phases DA.1–DA.6;
+  shapes and images can start now. TF.1 points to it.
 - **CI runs `tsr` tasks, like the sibling projects, and no benchmarks**
   (D-82). `tasks.toml` holds every command — `fmt`, `clippy`, `invariants`,
   `test`, `test:doc`, `doc`, `package`, `no_std`, `msrv`, `cross`,
