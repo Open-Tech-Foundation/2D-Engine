@@ -4,9 +4,9 @@
 //! a live object (Doc 05 D1). Every step carries all of its own style; groups
 //! are the only nesting (D2).
 
-use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
-use otf_2d_engine_scene::{Cap, Dash, Extend, Join};
+use otf_2d_engine_scene::{Cap, Dash, Extend, Join, OverprintMode};
 
 /// A whole drawing: a size, an optional background and the steps, painted in
 /// order.
@@ -73,7 +73,34 @@ pub enum Step {
         opacity: f32,
         blend: BlendMode,
         clip: Option<ClipShape>,
+        /// Marks the group for accessibility and vector writers: a PDF
+        /// structure element, an SVG element ID (D-65).
+        tag: Option<Tag>,
     },
+}
+
+/// A content tag: what a group is, for tagged PDF (PDF/UA) and SVG. It
+/// needs a role or an ID; `alt` and `lang` only qualify one.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tag {
+    /// A structure role, e.g. `"Figure"`, `"H1"`, `"Artifact"`.
+    pub role: Option<String>,
+    /// A stable identifier, e.g. an SVG element `id`.
+    pub id: Option<String>,
+    /// Alternate text, e.g. PDF `/Alt`, SVG `<title>`.
+    pub alt: Option<String>,
+    /// A BCP 47 language tag, where it differs from the document's.
+    pub lang: Option<String>,
+}
+
+impl Tag {
+    /// A tag with a structure role.
+    pub fn role(role: impl Into<String>) -> Tag {
+        Tag {
+            role: Some(role.into()),
+            ..Tag::default()
+        }
+    }
 }
 
 /// How a shape is painted.
@@ -89,6 +116,9 @@ pub struct Style {
     /// Applied to the shape and to its paint: a gradient turns with the
     /// shape it fills.
     pub transform: Affine,
+    /// How the fill and stroke overprint in print (D-76). Carried to vector
+    /// writers; rendering ignores it.
+    pub overprint: Option<OverprintMode>,
 }
 
 impl Default for Style {
@@ -99,6 +129,7 @@ impl Default for Style {
             opacity: 1.0,
             blend: BlendMode::SrcOver,
             transform: Affine::IDENTITY,
+            overprint: None,
         }
     }
 }
@@ -124,7 +155,7 @@ impl Style {
 /// A paint.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fill {
-    Color(Color),
+    Color(Ink),
     /// A linear gradient from `from` to `to`, in the shape's own space.
     Linear {
         from: Point,
@@ -141,22 +172,68 @@ pub enum Fill {
     },
 }
 
-impl From<Color> for Fill {
-    fn from(color: Color) -> Fill {
+impl From<Ink> for Fill {
+    fn from(color: Ink) -> Fill {
         Fill::Color(color)
     }
 }
 
+impl From<Color> for Fill {
+    fn from(color: Color) -> Fill {
+        Fill::Color(Ink::Rgb(color))
+    }
+}
+
+impl From<Cmyk> for Fill {
+    fn from(color: Cmyk) -> Fill {
+        Fill::Color(Ink::Cmyk(color))
+    }
+}
+
+/// A colour as print needs it: RGB, device CMYK, or a named spot colour.
+///
+/// CMYK and spots reach vector writers as given — a PDF gets `DeviceCMYK` or
+/// a `Separation` — and are converted to RGB only when rendering to pixels
+/// (D-64).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ink {
+    Rgb(Color),
+    Cmyk(Cmyk),
+    /// A named separation at a tint. `alternate` is the colour at this tint,
+    /// which is what a renderer draws.
+    Spot {
+        name: String,
+        /// `0..=1`.
+        tint: f32,
+        alternate: ProcessColor,
+    },
+}
+
+impl From<Color> for Ink {
+    fn from(color: Color) -> Ink {
+        Ink::Rgb(color)
+    }
+}
+
+impl From<Cmyk> for Ink {
+    fn from(color: Cmyk) -> Ink {
+        Ink::Cmyk(color)
+    }
+}
+
 /// A gradient stop. Offsets are in `0..=1` and never decrease along the list.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Stop {
     pub offset: f32,
-    pub color: Color,
+    pub color: Ink,
 }
 
 impl Stop {
-    pub fn new(offset: f32, color: Color) -> Stop {
-        Stop { offset, color }
+    pub fn new(offset: f32, color: impl Into<Ink>) -> Stop {
+        Stop {
+            offset,
+            color: color.into(),
+        }
     }
 }
 
@@ -172,12 +249,13 @@ pub struct Stroke {
 }
 
 impl Stroke {
-    /// A solid stroke with round joins and butt caps.
+    /// A solid stroke with SVG's defaults: miter joins (limit 4) and butt
+    /// caps.
     pub fn new(fill: impl Into<Fill>, width: f32) -> Stroke {
         Stroke {
             fill: fill.into(),
             width,
-            join: Join::default(),
+            join: Join::DEFAULT_MITER,
             cap: Cap::default(),
             dash: None,
         }

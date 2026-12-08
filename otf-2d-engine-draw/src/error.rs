@@ -40,6 +40,10 @@ pub enum Problem {
     FillOnLine,
     /// A gradient needs at least one stop.
     NoStops,
+    /// A name that must not be empty, such as a spot colour's.
+    Empty,
+    /// A tag with neither a role nor an ID.
+    EmptyTag,
     /// A gradient stop's offset is below the one before it.
     StopsOutOfOrder,
     /// More of something than [`Limits`](crate::Limits) allows.
@@ -61,6 +65,8 @@ impl fmt::Display for Problem {
             Problem::TooFewPoints => f.write_str("needs at least 2 points"),
             Problem::FillOnLine => f.write_str("a line has no fill; use a stroke"),
             Problem::NoStops => f.write_str("needs at least 1 stop"),
+            Problem::Empty => f.write_str("must not be empty"),
+            Problem::EmptyTag => f.write_str("a tag needs a role or an id"),
             Problem::StopsOutOfOrder => {
                 f.write_str("stop offsets must not decrease along the list")
             }

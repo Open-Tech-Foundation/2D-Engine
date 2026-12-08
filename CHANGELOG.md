@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cases; a property test feeds random drawings, `NaN`s and infinities
   included, and nothing panics. Unpublished (D-78). Not yet: images (DA.2),
   SVG path strings and CSS colours (waiting on DQ-1, DQ-2), text (DA.4).
+- **Print colours, overprint and tags in drawings** (requests from the PDF
+  project). Fills and gradient stops take an `Ink` — RGB, CMYK or a named
+  spot colour — carried to vector writers as given; `Style::overprint` sets
+  per-draw overprint; a `Group` takes a `Tag` (role, ID, alt text, language)
+  for tagged PDF and SVG IDs. `Stroke::new` now uses SVG's miter joins, as
+  the scene's `StrokeStyle::new` does; three goldens re-recorded for their
+  square corners. Doc 05 lists PDF as a consumer, requires
+  per-glyph clusters for text boxes, and ties scene and draw releases
+  together.
 - **Layers with group opacity (T3.7, D-86).** A layer with alpha below 1
   is drawn into a buffer sized to its own bounds — never the surface — and
   composited down when it closes, so the group fades as one: overlapping

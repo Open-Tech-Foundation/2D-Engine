@@ -26,6 +26,7 @@ Canvas libraries is `otf-2d-engine-canvas`'s job (TF.2), not this crate's.
 |---|---|
 | Pixels (`draw` feature) | Drawing over images, tile by tile; `Image::create` for blank images |
 | ES-Runtime (`runtime:images`) | `Image.open(…).draw([...])`, `Image.create(…)` |
+| PDF (`otf-pdf-write`) | Any drawing as a vector PDF page, through `PdfWriter::add_scene` on a scene in points or millimetres |
 | `otf-2d-engine-canvas` (TF.2) | Shared helpers: CSS colours, CSS font shorthand, path data, text measuring |
 
 ---
@@ -75,10 +76,18 @@ pub enum Step {
     Line    { points: Vec<Point>, style: Style },          // a polyline; stroke only
     Path    { data: PathData, style: Style },              // SVG path syntax or a geom Path
     Image   { image: ImageRef, x: f32, y: f32, width: f32, height: f32,
-              fit: Fit, radius: Radius, opacity: f32, sampling: Sampling },
+              fit: Fit, radius: Radius, opacity: f32, sampling: Sampling,
+              tag: Option<Tag> },                      // alt text matters most here
     Text    (TextBox),
     Group   { steps: Vec<Step>, transform: Transform, opacity: f32,
-              blend: BlendMode, clip: Option<ClipShape> },
+              blend: BlendMode, clip: Option<ClipShape>, tag: Option<Tag> },
+}
+
+pub struct Tag {                       // content tag (D-65): PDF/UA, SVG ids
+    pub role: Option<String>,          // "Figure", "H1", "Artifact"; role or id required
+    pub id: Option<String>,
+    pub alt: Option<String>,
+    pub lang: Option<String>,
 }
 
 pub struct Style {
@@ -87,12 +96,19 @@ pub struct Style {
     pub opacity: f32,                  // 1.0 = opaque
     pub blend: BlendMode,              // default source-over
     pub transform: Transform,          // rotate / scale / translate about an origin
+    pub overprint: Option<OverprintMode>, // print only (D-76); rendering ignores it
 }
 
 pub enum Fill {
-    Color(Color),
+    Color(Ink),
     Linear { from: Point, to: Point, stops: Vec<Stop>, extend: Extend },
     Radial { center: Point, radius: f32, stops: Vec<Stop>, extend: Extend },
+}
+
+pub enum Ink {                         // also the colour of a gradient Stop
+    Rgb(Color),
+    Cmyk(Cmyk),                        // DeviceCMYK in a PDF
+    Spot { name: String, tint: f32, alternate: ProcessColor },  // a Separation
 }
 
 pub struct Stroke { pub fill: Fill, pub width: f32, pub join: Join,
@@ -152,7 +168,9 @@ How steps map onto `SceneBuilder`:
 | `Line` | `stroke` |
 | `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
 | `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
-| `Text` | `otf-fonts` paragraph layout → one `draw_glyphs` per run, with `SourceText` so vector writers keep the text |
+| `Text` | `otf-fonts` paragraph layout → one `draw_glyphs` per run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact |
+| `tag` on a step | `push_tag` / `pop_tag` around the step, outside its layer |
+| `Ink::Cmyk`, `Ink::Spot`, `overprint` | `PaintColor::Process(Cmyk)`, `PaintColor::Spot` with the name interned, `fill_with` / `stroke_with` and `DrawOptions::overprint` |
 | `Group` | `push_layer` with its transform and clip |
 
 **Errors** carry the path to the bad field, so a JS caller sees
@@ -185,6 +203,20 @@ await Image.open("photo.jpg")
   ])
   .toFile("out.jpg");
 ```
+
+### PDF (`otf-pdf-write`)
+- A drawing built into a scene in points or millimetres becomes a vector PDF
+  page through `PdfWriter::add_scene`; nothing here changes for it.
+- So every step must stay expressible as scene items — paths, paints, layers,
+  glyph runs with `SourceText` — never as pixels.
+- Print colours, overprint and tags reach the PDF as given: `DeviceCMYK`,
+  `Separation`, overprint, and structure elements for tagged PDF (PDF/UA).
+
+### Releases
+The draw crate is unpublished (D-78). PDF must depend on the same
+`otf-2d-engine-scene` version as draw, or the scene types will not match. When
+draw is released, any breaking scene release (0.2) is announced with it, so
+PDF moves in the same round.
 
 ---
 
@@ -227,6 +259,15 @@ revisited before the crate is published.
   images (DA.2) and fonts (DA.4) need it, and the report with them. `check`
   runs the same validation without building.
 - **Units** are scene units. `Drawing` has no unit field yet.
+- **`Stroke::new`** uses SVG's defaults, as the scene's `StrokeStyle::new`
+  does: miter joins with limit 4, butt caps.
+- **Requests from the PDF project (2026-12-08), all accepted:** PDF is a
+  consumer; `Ink` adds CMYK and spot colours to fills and gradient stops, and
+  `Style::overprint` maps to `DrawOptions`; `Group` takes a `Tag` (on `Image`
+  with DA.2, on `Text` with DA.4); text keeps per-glyph clusters; scene and
+  draw releases are announced together. A CMYK component, alpha or tint
+  outside `0..=1`, a spot with an empty name, or a tag with neither role nor
+  ID is a build error.
 - **`PathData`** holds a `geom::Path` only. SVG path strings and the CSS colour
   parser wait for DQ-1 and DQ-2.
 
@@ -248,7 +289,7 @@ revisited before the crate is published.
 | # | Question | Recommendation |
 |---|---|---|
 | DQ-1 | Accept SVG path strings in `Path`? | Yes; Canvas `Path2D` needs the same parser |
-| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | Rust, here; Canvas reuses them |
+| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | Rust, here; Canvas reuses them. Include CSS Color 5 `device-cmyk()`, mapped to `Ink::Cmyk` |
 | DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
 | DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
 | DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |

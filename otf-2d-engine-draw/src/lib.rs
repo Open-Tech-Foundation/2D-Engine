@@ -43,8 +43,8 @@ mod model;
 
 pub use build::{Limits, build, check};
 pub use error::{BuildError, Problem};
-pub use model::{ClipShape, Drawing, Fill, PathData, Radius, Step, Stop, Stroke, Style};
+pub use model::{ClipShape, Drawing, Fill, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag};
 
-pub use otf_2d_engine_color::{BlendMode, Color};
+pub use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 pub use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Vec2};
-pub use otf_2d_engine_scene::{Cap, Dash, Extend, Join};
+pub use otf_2d_engine_scene::{Cap, Dash, Extend, Join, OverprintMode};

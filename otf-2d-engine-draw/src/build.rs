@@ -4,14 +4,17 @@
 //! anything is encoded (Doc 05 D3), then [`encode`] maps each step onto
 //! `SceneBuilder` calls. Both carry a [`Trail`], so an error names its field.
 
-use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, Dash, EncodeError, FillRule, Join, Paint, Scene, SceneBuilder, StrokeStyle,
+    ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join, Paint, PaintColor,
+    Scene, SceneBuilder, StopsRef, StrokeStyle,
 };
 
 use crate::error::{BuildError, Problem, Trail};
-use crate::model::{ClipShape, Drawing, Fill, PathData, Radius, Step, Stroke, Style};
+use crate::model::{
+    ClipShape, Drawing, Fill, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
+};
 
 /// How much a drawing may ask for (Doc 05 D4).
 ///
@@ -120,11 +123,51 @@ fn transform(value: Affine, at: &Trail<'_>) -> Result<(), BuildError> {
     }
 }
 
-fn color(value: Color, at: &Trail<'_>) -> Result<(), BuildError> {
+fn rgb(value: Color, at: &Trail<'_>) -> Result<(), BuildError> {
     for component in [value.r, value.g, value.b] {
         finite(component, at)?;
     }
     fraction(value.a, at)
+}
+
+fn cmyk(value: Cmyk, at: &Trail<'_>) -> Result<(), BuildError> {
+    for component in [value.c, value.m, value.y, value.k, value.a] {
+        fraction(component, at)?;
+    }
+    Ok(())
+}
+
+fn process(value: ProcessColor, at: &Trail<'_>) -> Result<(), BuildError> {
+    match value {
+        ProcessColor::Rgb(value) => rgb(value, at),
+        ProcessColor::Cmyk(value) => cmyk(value, at),
+    }
+}
+
+fn ink(value: &Ink, at: &Trail<'_>) -> Result<(), BuildError> {
+    match value {
+        Ink::Rgb(value) => rgb(*value, at),
+        Ink::Cmyk(value) => cmyk(*value, at),
+        Ink::Spot {
+            name,
+            tint,
+            alternate,
+        } => {
+            if name.is_empty() {
+                return Err(at.field("name").error(Problem::Empty));
+            }
+            fraction(*tint, &at.field("tint"))?;
+            process(*alternate, &at.field("alternate"))
+        }
+    }
+}
+
+fn check_tag(tag: &Tag, at: &Trail<'_>) -> Result<(), BuildError> {
+    if tag.role.is_none() && tag.id.is_none() {
+        Err(at.error(Problem::EmptyTag))
+    } else {
+        Ok(())
+    }
 }
 
 fn check_steps(
@@ -204,6 +247,7 @@ fn check_step(
             opacity,
             blend: _,
             clip,
+            tag,
         } => {
             if depth >= limits.depth {
                 return Err(at.error(Problem::TooDeep {
@@ -214,6 +258,9 @@ fn check_step(
             fraction(*opacity, &at.field("opacity"))?;
             if let Some(clip) = clip {
                 check_clip(clip, &at.field("clip"), limits)?;
+            }
+            if let Some(tag) = tag {
+                check_tag(tag, &at.field("tag"))?;
             }
             check_steps(steps, &at.field("steps"), depth + 1, count, limits)
         }
@@ -295,7 +342,7 @@ fn check_style(style: &Style, at: &Trail<'_>, limits: &Limits) -> Result<(), Bui
 
 fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
     match fill {
-        Fill::Color(value) => color(*value, at),
+        Fill::Color(value) => ink(value, at),
         Fill::Linear {
             from, to, stops, ..
         } => {
@@ -316,11 +363,7 @@ fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildE
     }
 }
 
-fn check_stops(
-    stops: &[crate::model::Stop],
-    at: &Trail<'_>,
-    limits: &Limits,
-) -> Result<(), BuildError> {
+fn check_stops(stops: &[Stop], at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
     if stops.is_empty() {
         return Err(at.error(Problem::NoStops));
     }
@@ -338,7 +381,7 @@ fn check_stops(
             return Err(at_offset.error(Problem::StopsOutOfOrder));
         }
         previous = stop.offset;
-        color(stop.color, &at.field("color"))?;
+        ink(&stop.color, &at.field("color"))?;
     }
     Ok(())
 }
@@ -441,6 +484,7 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
             opacity,
             blend,
             clip,
+            tag,
         } => {
             if *opacity <= 0.0 {
                 // Faded to nothing: nothing inside can show.
@@ -451,6 +495,16 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
             // At full opacity, source-over and unclipped, a group is only a
             // transform: no layer (D-86).
             let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
+            // The tag wraps the layer, so a writer sees the whole group,
+            // clip and fade included, as one structure element.
+            if let Some(tag) = tag {
+                sb.push_tag(&ContentTag {
+                    role: tag.role.as_deref(),
+                    id: tag.id.as_deref(),
+                    alt: tag.alt.as_deref(),
+                    lang: tag.lang.as_deref(),
+                })?;
+            }
             if layered {
                 sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
             }
@@ -459,6 +513,9 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
             }
             if layered {
                 sb.pop_layer()?;
+            }
+            if tag.is_some() {
+                sb.pop_tag()?;
             }
             Ok(())
         }
@@ -480,9 +537,12 @@ fn shape(
     if layered {
         sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
     }
+    let options = style
+        .overprint
+        .map_or_else(DrawOptions::default, DrawOptions::overprint);
     if let Some(fill) = &style.fill {
         let paint = paint(sb, fill)?;
-        sb.fill(FillRule::NonZero, transform, &paint, path)?;
+        sb.fill_with(FillRule::NonZero, transform, &paint, path, &options)?;
     }
     if let Some(stroke) = &style.stroke {
         let paint = paint(sb, &stroke.fill)?;
@@ -493,7 +553,7 @@ fn shape(
             end_cap: stroke.cap,
             dash: stroke.dash.clone(),
         };
-        sb.stroke(&stroke_style, transform, &paint, path)?;
+        sb.stroke_with(&stroke_style, transform, &paint, path, &options)?;
     }
     if layered {
         sb.pop_layer()?;
@@ -503,7 +563,7 @@ fn shape(
 
 fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
     Ok(match fill {
-        Fill::Color(color) => Paint::Solid((*color).into()),
+        Fill::Color(color) => Paint::Solid(paint_color(sb, color)?),
         Fill::Linear {
             from,
             to,
@@ -530,15 +590,28 @@ fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
     })
 }
 
-fn intern(
-    sb: &mut SceneBuilder<'_>,
-    stops: &[crate::model::Stop],
-) -> Result<otf_2d_engine_scene::StopsRef, EncodeError> {
-    let stops: Vec<ColorStop> = stops
-        .iter()
-        .map(|stop| ColorStop::new(stop.offset, stop.color))
-        .collect();
-    sb.intern_stops(&stops)
+fn paint_color(sb: &mut SceneBuilder<'_>, color: &Ink) -> Result<PaintColor, EncodeError> {
+    Ok(match color {
+        Ink::Rgb(color) => PaintColor::Process(ProcessColor::Rgb(*color)),
+        Ink::Cmyk(color) => PaintColor::Process(ProcessColor::Cmyk(*color)),
+        Ink::Spot {
+            name,
+            tint,
+            alternate,
+        } => PaintColor::Spot {
+            spot: sb.spot(name)?,
+            tint: *tint,
+            alternate: *alternate,
+        },
+    })
+}
+
+fn intern(sb: &mut SceneBuilder<'_>, stops: &[Stop]) -> Result<StopsRef, EncodeError> {
+    let mut colors = Vec::with_capacity(stops.len());
+    for stop in stops {
+        colors.push(ColorStop::new(stop.offset, paint_color(sb, &stop.color)?));
+    }
+    sb.intern_stops(&colors)
 }
 
 fn rect_path(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> Path {

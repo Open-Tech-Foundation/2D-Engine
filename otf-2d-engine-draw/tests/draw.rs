@@ -8,11 +8,15 @@
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, BuildError, Cap, ClipShape, Color, Dash, Drawing, Extend, Fill, Join, Limits, Path,
-    PathBuilder, PathData, Point, Problem, Radius, Step, Stop, Stroke, Style, Vec2, build, check,
+    Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Ink, Join,
+    Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor, Radius, Step,
+    Stop, Stroke, Style, Tag, Vec2, build, check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
-use otf_2d_engine_scene::{ColorStop, FillRule, Paint, Scene, SceneBuilder, StrokeStyle};
+use otf_2d_engine_scene::{
+    ColorStop, ContentTag, DrawOptions, FillRule, Paint, PaintColor, Scene, SceneBuilder,
+    StrokeStyle,
+};
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
 use proptest::prelude::*;
@@ -191,6 +195,7 @@ fn a_drawing_renders_as_the_same_scene_built_by_hand() {
                 rx: 40.0,
                 ry: 30.0,
             }),
+            tag: None,
         },
     ]);
 
@@ -288,11 +293,13 @@ fn group_transforms_compose_from_the_inside_out() {
             opacity: 1.0,
             blend: BlendMode::SrcOver,
             clip: None,
+            tag: None,
         }],
         transform: outer,
         opacity: 1.0,
         blend: BlendMode::SrcOver,
         clip: None,
+        tag: None,
     }]);
     let hand = by_hand(|sb| {
         let path = PathBuilder::new()
@@ -317,6 +324,7 @@ fn full_opacity_and_unclipped_groups_add_no_layer() {
         opacity: 1.0,
         blend: BlendMode::SrcOver,
         clip: None,
+        tag: None,
     }]));
     assert_eq!(scene.layers().len(), 0);
     assert!(!scene.is_empty());
@@ -348,7 +356,161 @@ fn what_cannot_show_is_not_encoded() {
         opacity: 0.0,
         blend: BlendMode::SrcOver,
         clip: None,
+        tag: None,
     }]);
+}
+
+// ------------------------------------------------------------ print and tags
+
+fn gold() -> Ink {
+    Ink::Spot {
+        name: "PANTONE 871 C".into(),
+        tint: 0.8,
+        alternate: ProcessColor::Cmyk(Cmyk::new(0.2, 0.3, 0.6, 0.1)),
+    }
+}
+
+#[test]
+fn print_colours_and_overprint_reach_the_scene_as_given() {
+    // CMYK, a spot and overprint are for vector writers: the scene must
+    // carry them exactly as a hand-built one would, not as RGB.
+    let cyan = Cmyk::new(1.0, 0.0, 0.0, 0.0);
+    let ours = Drawing {
+        background: None,
+        ..drawing(vec![rect(
+            8.0,
+            8.0,
+            40.0,
+            30.0,
+            Style {
+                stroke: Some(Stroke::new(gold(), 4.0)),
+                overprint: Some(OverprintMode::Nonzero),
+                ..Style::fill(Fill::Linear {
+                    from: Point::new(8.0, 0.0),
+                    to: Point::new(48.0, 0.0),
+                    stops: vec![Stop::new(0.0, cyan), Stop::new(1.0, gold())],
+                    extend: Extend::Pad,
+                })
+            },
+        )])
+    };
+    let mut hand = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut hand);
+        let path = PathBuilder::new()
+            .rect(Rect::new(8.0, 8.0, 48.0, 38.0))
+            .build();
+        let options = DrawOptions::overprint(OverprintMode::Nonzero);
+        let spot = sb.spot("PANTONE 871 C").unwrap();
+        let gold = PaintColor::Spot {
+            spot,
+            tint: 0.8,
+            alternate: ProcessColor::Cmyk(Cmyk::new(0.2, 0.3, 0.6, 0.1)),
+        };
+        let stops = sb
+            .intern_stops(&[
+                ColorStop::new(0.0, PaintColor::Process(ProcessColor::Cmyk(cyan))),
+                ColorStop::new(1.0, gold),
+            ])
+            .unwrap();
+        let gradient = Paint::LinearGradient {
+            start: Point::new(8.0, 0.0),
+            end: Point::new(48.0, 0.0),
+            stops,
+            extend: Extend::Pad,
+        };
+        sb.fill_with(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &gradient,
+            &path,
+            &options,
+        )
+        .unwrap();
+        sb.spot("PANTONE 871 C").unwrap();
+        sb.stroke_with(
+            &StrokeStyle::new(4.0),
+            Affine::IDENTITY,
+            &Paint::Solid(gold),
+            &path,
+            &options,
+        )
+        .unwrap();
+        sb.finish().unwrap();
+    }
+    assert_eq!(built(&ours), hand);
+    // And it renders: the spot through its alternate, CMYK naively.
+    render(&built(&ours));
+}
+
+#[test]
+fn a_tagged_group_wraps_its_layer_in_the_tag() {
+    let tag = Tag {
+        role: Some("Figure".into()),
+        id: Some("chart".into()),
+        alt: Some("Sales by month".into()),
+        lang: Some("ta-IN".into()),
+    };
+    let ours = Drawing {
+        background: None,
+        ..drawing(vec![
+            Step::Group {
+                steps: vec![rect(0.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
+                transform: Affine::IDENTITY,
+                opacity: 0.5,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: Some(tag),
+            },
+            Step::Group {
+                steps: vec![rect(20.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: Some(Tag::role("Artifact")),
+            },
+        ])
+    };
+    let mut hand = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut hand);
+        let square = |x: f64| {
+            PathBuilder::new()
+                .rect(Rect::new(x, 0.0, x + 10.0, 10.0))
+                .build()
+        };
+        sb.push_tag(&ContentTag {
+            role: Some("Figure"),
+            id: Some("chart"),
+            alt: Some("Sales by month"),
+            lang: Some("ta-IN"),
+        })
+        .unwrap();
+        sb.push_layer(BlendMode::SrcOver, 0.5, Affine::IDENTITY, None)
+            .unwrap();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::Solid(ink().into()),
+            &square(0.0),
+        )
+        .unwrap();
+        sb.pop_layer().unwrap();
+        sb.pop_tag().unwrap();
+        // A tag needs no layer: at full opacity it wraps the draws alone.
+        sb.push_tag(&ContentTag::role("Artifact")).unwrap();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::Solid(ink().into()),
+            &square(20.0),
+        )
+        .unwrap();
+        sb.pop_tag().unwrap();
+        sb.finish().unwrap();
+    }
+    assert_eq!(built(&ours), hand);
 }
 
 // ------------------------------------------------------------ errors
@@ -535,6 +697,7 @@ fn every_bad_field_is_an_error_that_names_it() {
                 opacity: 1.0,
                 blend: BlendMode::SrcOver,
                 clip: None,
+                tag: None,
             }]),
             "steps[0].steps[1].style.stroke.width",
             Problem::NotFinite,
@@ -552,6 +715,7 @@ fn every_bad_field_is_an_error_that_names_it() {
                     height: 1.0,
                     radius: Radius::None,
                 }),
+                tag: None,
             }]),
             "steps[0].clip.width",
             Problem::Negative,
@@ -563,6 +727,7 @@ fn every_bad_field_is_an_error_that_names_it() {
                 opacity: 1.0,
                 blend: BlendMode::SrcOver,
                 clip: None,
+                tag: None,
             }]),
             "steps[0].transform",
             Problem::NotFinite,
@@ -576,6 +741,65 @@ fn every_bad_field_is_an_error_that_names_it() {
             },
             "background",
             Problem::NotAFraction,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                Style::fill(Cmyk::new(0.0, 1.2, 0.0, 0.0)),
+            )]),
+            "steps[0].style.fill",
+            Problem::NotAFraction,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                Style::fill(Ink::Spot {
+                    name: String::new(),
+                    tint: 1.0,
+                    alternate: ProcessColor::Rgb(ink()),
+                }),
+            )]),
+            "steps[0].style.fill.name",
+            Problem::Empty,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                Style::stroke(Stroke::new(
+                    Ink::Spot {
+                        name: "Gold".into(),
+                        tint: f32::NAN,
+                        alternate: ProcessColor::Rgb(ink()),
+                    },
+                    1.0,
+                )),
+            )]),
+            "steps[0].style.stroke.fill.tint",
+            Problem::NotFinite,
+        ),
+        (
+            drawing(vec![Step::Group {
+                steps: vec![],
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: Some(Tag {
+                    alt: Some("no role".into()),
+                    ..Tag::default()
+                }),
+            }]),
+            "steps[0].tag",
+            Problem::EmptyTag,
         ),
     ];
     for (drawing, field, problem) in cases {
@@ -630,6 +854,7 @@ fn limits_hold() {
         opacity: 1.0,
         blend: BlendMode::SrcOver,
         clip: None,
+        tag: None,
     };
 
     // Steps count inside groups too.
@@ -713,13 +938,29 @@ fn any_color() -> BoxedStrategy<Color> {
         .boxed()
 }
 
+fn any_ink() -> BoxedStrategy<Ink> {
+    prop_oneof![
+        any_color().prop_map(Ink::Rgb),
+        (any_f32(), any_f32(), any_f32(), any_f32())
+            .prop_map(|(c, m, y, k)| Ink::Cmyk(Cmyk::new(c, m, y, k))),
+        (prop_oneof![Just(""), Just("Gold")], any_f32(), any_color()).prop_map(
+            |(name, tint, alternate)| Ink::Spot {
+                name: name.into(),
+                tint,
+                alternate: ProcessColor::Rgb(alternate),
+            }
+        ),
+    ]
+    .boxed()
+}
+
 fn any_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
-        any_color().prop_map(Fill::Color),
+        any_ink().prop_map(Fill::Color),
         (
             any_f32(),
             any_f32(),
-            prop::collection::vec((any_f32(), any_color()), 0..4)
+            prop::collection::vec((any_f32(), any_ink()), 0..4)
         )
             .prop_map(|(a, b, stops)| Fill::Linear {
                 from: Point::new(a as f64, 0.0),
@@ -729,7 +970,7 @@ fn any_fill() -> BoxedStrategy<Fill> {
             }),
         (
             any_f32(),
-            prop::collection::vec((any_f32(), any_color()), 0..4)
+            prop::collection::vec((any_f32(), any_ink()), 0..4)
         )
             .prop_map(|(radius, stops)| Fill::Radial {
                 center: Point::new(40.0, 40.0),
@@ -816,6 +1057,7 @@ fn any_step() -> BoxedStrategy<Step> {
                     rx,
                     ry,
                 }),
+                tag: None,
             })
     })
     .boxed()
@@ -934,6 +1176,7 @@ fn draw_golden_corpus() {
                 opacity: 0.7,
                 blend: BlendMode::SrcOver,
                 clip: Some(ClipShape::Rect { x: 16.0, y: 16.0, width: 64.0, height: 64.0, radius: Radius::All(14.0) }),
+                tag: None,
             },
         ]);
         draw_background_gradient = Drawing {
