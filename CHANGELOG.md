@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **The empty `otf-2d-engine-text` crate (TF.0).** Shaping, bidi and font
+  fallback come from `otf-fonts` (D-59); the placeholder crate held no code
+  and was never published. The workspace and the invariant checks no longer
+  name it.
 - **Image decoding from the roadmap** (D-84). It belongs to `otf-pixels`,
   which already decodes every format the engine would meet; the engine draws
   pixels the caller has decoded.

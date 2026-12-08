@@ -441,13 +441,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "otf-2d-engine-text"
-version = "0.1.0"
-dependencies = [
- "otf-2d-engine-scene",
-]
-
-[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"

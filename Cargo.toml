@@ -7,7 +7,6 @@ members = [
     "otf-2d-engine-raster",
     "otf-2d-engine-cpu",
     "otf-2d-engine-cache",
-    "otf-2d-engine-text",
     "otf-2d-engine",
     "otf-2d-engine-testing",
     "otf-2d-engine-bench",
