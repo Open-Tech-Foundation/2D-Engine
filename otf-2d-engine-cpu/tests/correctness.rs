@@ -503,6 +503,100 @@ fn nested_clips_intersect() {
     }
 }
 
+/// Non-zero winding of `polygon` around `(x, y)`.
+fn winding(polygon: &[(f64, f64)], x: f64, y: f64) -> i32 {
+    let mut winding = 0;
+    for (index, &(x0, y0)) in polygon.iter().enumerate() {
+        let (x1, y1) = polygon[(index + 1) % polygon.len()];
+        if (y0 <= y) != (y1 <= y) && x0 + (y - y0) / (y1 - y0) * (x1 - x0) > x {
+            winding += if y1 > y0 { 1 } else { -1 };
+        }
+    }
+    winding
+}
+
+#[test]
+fn path_clips_cut_by_their_mask_rectangle_keep_their_true_edges() {
+    // A star, a turned square and a disc, nested, under a rect clip: each
+    // path's mask is built over the pixels of the intersection of all their
+    // bounds, which cuts their slanted sides partway along. Compared against
+    // the intersection sampled 8×8 per pixel; the sampling itself is off by
+    // up to a few hundredths per edge pixel, the bug this guards against by
+    // whole pixels.
+    let points: Vec<(f64, f64)> = (0..5)
+        .map(|index| {
+            let angle =
+                (index * 2) as f64 * core::f64::consts::TAU / 5.0 - core::f64::consts::FRAC_PI_2;
+            (48.0 + 46.0 * angle.cos(), 48.0 + 46.0 * angle.sin())
+        })
+        .collect();
+    let turn = Affine::rotate(0.35).then(Affine::translate(Vec2::new(48.0, 50.0)));
+    let square: Vec<(f64, f64)> = [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)]
+        .into_iter()
+        .map(|(x, y)| {
+            let p = turn * Point::new(x, y);
+            (p.x, p.y)
+        })
+        .collect();
+    let inside = |x: f64, y: f64| {
+        winding(&points, x, y) != 0
+            && winding(&square, x, y) != 0
+            && (x - 56.0).powi(2) + (y - 44.0).powi(2) <= 32.0 * 32.0
+            && (6.0..=90.0).contains(&x)
+            && (20.5..=96.0).contains(&y)
+    };
+
+    let image = render_case(SIZE, SIZE, |sb: &mut SceneBuilder<'_>| {
+        let clips = [
+            (Affine::IDENTITY, polygon(&points)),
+            (turn, rect(-30.0, -30.0, 30.0, 30.0)),
+            (
+                Affine::IDENTITY,
+                PathBuilder::new()
+                    .circle(Point::new(56.0, 44.0), 32.0)
+                    .build(),
+            ),
+            (Affine::IDENTITY, rect(6.0, 20.5, 90.0, 96.0)),
+        ];
+        for (transform, path) in &clips {
+            sb.push_layer(BlendMode::SrcOver, 1.0, *transform, Some(path))
+                .expect("push");
+        }
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &ink(),
+            &rect(0.0, 0.0, 96.0, 96.0),
+        )
+        .expect("fill");
+        for _ in &clips {
+            sb.pop_layer().expect("pop");
+        }
+    })
+    .expect("render");
+
+    const N: u32 = 8;
+    let mut total = 0.0;
+    let mut worst: f64 = 0.0;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let hits = (0..N * N)
+                .filter(|&sample| {
+                    inside(
+                        x as f64 + ((sample % N) as f64 + 0.5) / N as f64,
+                        y as f64 + ((sample / N) as f64 + 0.5) / N as f64,
+                    )
+                })
+                .count();
+            let error = (coverage(&image, x, y) - hits as f64 / (N * N) as f64).abs();
+            total += error;
+            worst = worst.max(error);
+        }
+    }
+    assert!(total < 15.0, "coverage is off by {total} pixels in all");
+    assert!(worst < 0.35, "a pixel's coverage is off by {worst}");
+}
+
 // ------------------------------------------------------------ surface edges
 
 #[test]
@@ -529,6 +623,57 @@ fn a_shape_running_off_the_surface_is_filled_up_to_the_edge() {
     );
     assert!(white(&image, 61, 30));
     assert!((area(&image) - 60.5 * 60.5).abs() < 1.0);
+}
+
+/// A diamond — a square turned 45° — of half-diagonal 30 centred on
+/// `(cx, 48)`, filled in ink.
+fn diamond(sb: &mut SceneBuilder<'_>, cx: f64) {
+    sb.fill(
+        FillRule::NonZero,
+        Affine::IDENTITY,
+        &ink(),
+        &polygon(&[(cx, 18.0), (cx + 30.0, 48.0), (cx, 78.0), (cx - 30.0, 48.0)]),
+    )
+    .expect("fill");
+}
+
+#[test]
+fn a_shape_crossing_the_surface_edge_on_a_slant_keeps_its_exact_area() {
+    // The diamond's area is 2·30² = 1800. Six pixels from its centre to the
+    // edge, the part beyond is a triangle 24 high either side of its axis
+    // and 24 deep: 576. Its slanted sides cross the edge midway along, which
+    // is where a clip that only clamps each end's x goes wrong.
+    for cx in [6.0, 90.0] {
+        let image = render_case(SIZE, SIZE, |sb| diamond(sb, cx)).expect("render");
+        let covered = area(&image);
+        assert!(
+            (covered - 1224.0).abs() < 0.5,
+            "centred at x = {cx}: area {covered}, expected 1224"
+        );
+    }
+}
+
+#[test]
+fn a_rect_clip_cuts_a_slanted_shape_at_its_exact_area() {
+    // The same diamond centred at x = 48 under a clip whose right side is
+    // at 54: the part kept is again 1800 − 576.
+    let image = render_case(SIZE, SIZE, |sb: &mut SceneBuilder<'_>| {
+        sb.push_layer(
+            BlendMode::SrcOver,
+            1.0,
+            Affine::IDENTITY,
+            Some(&rect(0.0, 0.0, 54.0, 96.0)),
+        )
+        .expect("clip");
+        diamond(sb, 48.0);
+        sb.pop_layer().expect("pop");
+    })
+    .expect("render");
+    let covered = area(&image);
+    assert!(
+        (covered - 1224.0).abs() < 0.5,
+        "area {covered}, expected 1224"
+    );
 }
 
 #[test]

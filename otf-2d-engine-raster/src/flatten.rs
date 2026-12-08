@@ -1165,52 +1165,87 @@ fn de_casteljau(curve: &[Point; 4], t: f64) -> (Point, Point, Point, Point, Poin
     (p01, p12, p23, p012, p123, p012.lerp(p123, t))
 }
 
-/// Clips a segment to an axis-aligned rectangle, preserving winding.
+/// Clips a segment to an axis-aligned rectangle, preserving winding, and
+/// appends what survives to `out`: nothing, or up to three pieces.
 ///
 /// The `y` range is truncated by parameter — the part outside crosses no
-/// scanline inside the rect — and `x` is clamped to the sides, which folds the
-/// off-rect part onto the boundary. Folding rather than dropping is what keeps
-/// a shape that extends past the clip filled up to its edge: winding depends
-/// only on where an edge crosses a scanline, not on how far left it started.
-///
-/// Returns `None` when nothing of the segment survives.
+/// scanline inside the rect. Across `x`, the segment is cut where it crosses
+/// each side, and a piece beyond a side is folded onto it as a vertical edge.
+/// Folding rather than dropping is what keeps a shape that extends past the
+/// clip filled up to its edge: winding depends only on where an edge crosses
+/// a scanline, not on how far left it started. Cutting before folding is what
+/// keeps the piece inside on its true line; clamping the two ends alone would
+/// swap a segment that crosses a side for a different line, and the area
+/// inside would come out wrong.
 ///
 /// This is exact, so a rectangular clip antialiases its own edges for free and
 /// stage 6 needs no notion of clipping at all.
-pub fn clip_segment(segment: Segment, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Segment> {
+pub fn clip_segment(segment: Segment, x0: f32, y0: f32, x1: f32, y1: f32, out: &mut Vec<Segment>) {
     if !segment.is_finite() || x1 <= x0 || y1 <= y0 {
-        return None;
+        return;
     }
     let (top, bottom) = (segment.min_y(), segment.max_y());
     if bottom <= y0 || top >= y1 {
-        return None;
+        return;
     }
 
     let enter = top.max(y0);
     let exit = bottom.min(y1);
     if exit <= enter {
-        return None;
+        return;
     }
 
     // `x_at` works on the infinite line, so evaluating at the clipped `y`
     // bounds gives the sub-segment's endpoints directly.
-    let x_enter = segment.x_at(enter as f64) as f32;
-    let x_exit = segment.x_at(exit as f64) as f32;
+    let x_enter = segment.x_at(enter as f64);
+    let x_exit = segment.x_at(exit as f64);
     let (start, end) = if segment.y0 <= segment.y1 {
-        ((x_enter, enter), (x_exit, exit))
+        ((x_enter, enter as f64), (x_exit, exit as f64))
     } else {
-        ((x_exit, exit), (x_enter, enter))
+        ((x_exit, exit as f64), (x_enter, enter as f64))
     };
 
-    Some(Segment::new(
-        start.0.clamp(x0, x1),
-        start.1,
-        end.0.clamp(x0, x1),
-        end.1,
-    ))
+    // Where the segment crosses a side, by parameter along it. At most two,
+    // one per side, in order.
+    let (left, right) = (x0 as f64, x1 as f64);
+    let dx = end.0 - start.0;
+    let crossing =
+        |side: f64| ((start.0 - side) * (end.0 - side) < 0.0).then(|| (side - start.0) / dx);
+    let mut cuts = [crossing(left), crossing(right)];
+    if let [Some(a), Some(b)] = cuts
+        && b < a
+    {
+        cuts = [Some(b), Some(a)];
+    }
+
+    let point = |t: f64| {
+        if t <= 0.0 {
+            start
+        } else if t >= 1.0 {
+            end
+        } else {
+            (start.0 + dx * t, start.1 + (end.1 - start.1) * t)
+        }
+    };
+    let mut from = 0.0;
+    for to in cuts.into_iter().flatten().chain([1.0]) {
+        let (a, b) = (point(from), point(to));
+        from = to;
+        let piece = Segment::new(
+            (a.0 as f32).clamp(x0, x1),
+            a.1 as f32,
+            (b.0 as f32).clamp(x0, x1),
+            b.1 as f32,
+        );
+        // A piece too short to span any height crosses no scanline.
+        if piece.y0 != piece.y1 {
+            out.push(piece);
+        }
+    }
 }
 
-/// Clips every segment to a rectangle, appending the survivors to `out`.
+/// Clips every segment to a rectangle, replacing what `out` held with the
+/// survivors.
 pub fn clip_segments(
     segments: &[Segment],
     x0: f32,
@@ -1221,9 +1256,70 @@ pub fn clip_segments(
 ) {
     out.clear();
     for &segment in segments {
-        if let Some(clipped) = clip_segment(segment, x0, y0, x1, y1) {
-            out.push(clipped);
-        }
+        clip_segment(segment, x0, y0, x1, y1, out);
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    fn clip(segment: Segment) -> Vec<Segment> {
+        let mut out = Vec::new();
+        clip_segment(segment, 5.0, 0.0, 15.0, 10.0, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_segment_crossing_both_sides_is_cut_where_it_crosses_them() {
+        // Folded onto the left side, its true line inside, folded onto the
+        // right — not one line from (5, 0) to (15, 10), which would move the
+        // edge everywhere between the sides.
+        assert_eq!(
+            clip(Segment::new(0.0, 0.0, 20.0, 10.0)),
+            [
+                Segment::new(5.0, 0.0, 5.0, 2.5),
+                Segment::new(5.0, 2.5, 15.0, 7.5),
+                Segment::new(15.0, 7.5, 15.0, 10.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn cutting_keeps_the_direction_and_so_the_winding() {
+        assert_eq!(
+            clip(Segment::new(20.0, 10.0, 0.0, 0.0)),
+            [
+                Segment::new(15.0, 10.0, 15.0, 7.5),
+                Segment::new(15.0, 7.5, 5.0, 2.5),
+                Segment::new(5.0, 2.5, 5.0, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_segment_beyond_a_side_folds_onto_it_and_one_inside_is_kept() {
+        assert_eq!(
+            clip(Segment::new(-3.0, 2.0, 1.0, 6.0)),
+            [Segment::new(5.0, 2.0, 5.0, 6.0)]
+        );
+        assert_eq!(
+            clip(Segment::new(6.0, -4.0, 9.0, 14.0)),
+            [Segment::new(
+                6.0 + 3.0 * 4.0 / 18.0,
+                0.0,
+                6.0 + 3.0 * 14.0 / 18.0,
+                10.0
+            )]
+        );
+    }
+
+    #[test]
+    fn nothing_survives_above_below_or_flat() {
+        assert!(clip(Segment::new(6.0, -4.0, 9.0, -1.0)).is_empty());
+        assert!(clip(Segment::new(6.0, 11.0, 9.0, 14.0)).is_empty());
+        assert!(clip(Segment::new(0.0, 4.0, 20.0, 4.0)).is_empty());
+        assert!(clip(Segment::new(f32::NAN, 4.0, 20.0, 5.0)).is_empty());
     }
 }
 

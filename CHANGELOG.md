@@ -60,6 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Shapes cut by a clip rectangle on a slant lost area.** Clipping a
+  segment to the surface, a rect clip or a path clip's mask rectangle
+  clamped each end's `x` to the sides, so a segment crossing a side partway
+  along became a different line, and the part inside drew on it: a diamond
+  running off the surface came out 12% short. `clip_segment` now cuts the
+  segment where it crosses each side and folds only the parts beyond, so the
+  part inside keeps its true line. Three tests check exact areas against the
+  geometry, and nested path clips against their intersection sampled 64 times
+  per pixel. The `clip_nested_four_deep` golden is re-recorded: against that
+  sampled intersection the old reference was off by 193 pixels of coverage
+  in total, whole pixels at a time; the new one by 8, within the sampling.
 - The crate READMEs linked `LICENSE` relatively, which breaks on crates.io;
   the links are absolute now. The repository URL in `Cargo.toml` and the
   crate docs uses the organisation's canonical spelling, `Open-Tech-Foundation`.
