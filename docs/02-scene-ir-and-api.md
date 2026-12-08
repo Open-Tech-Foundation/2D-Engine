@@ -540,9 +540,11 @@ pub struct GlyphOptions {
     pub hinting:        Hinting,        // v1: Hinting::None only
     pub synthetic_bold: f32,
     pub synthetic_skew: f32,            // Fake italic
-    pub variations:     VariationsRef,  // Variable font axes
+    pub variations:     VariationsRef,  // Variable font axes (below)
 }
 ```
+
+`variations` (D-90): one `f32` per axis, in the order the font's `fvar` table lists its axes, in user-space units (`wght` 700, `wdth` 87.5), not normalised and not tagged. Axes past the end take their defaults, so `VariationsRef::NONE` is the default instance. The scene knows no fonts and cannot check the count; a consumer that resolves the font (the PDF writer, the CPU text renderer, text boxes in `otf-2d-engine-draw`) refuses a run with more values than the font has axes. This is what `otf-fonts` takes as `Variations`.
 
 ### Source text
 

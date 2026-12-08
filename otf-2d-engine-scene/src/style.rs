@@ -528,7 +528,9 @@ pub struct GlyphOptions {
     pub synthetic_bold: f32,
     /// Horizontal shear tangent, for synthetic italic. Zero for none.
     pub synthetic_skew: f32,
-    /// Variable-font axis coordinates, interned into the scene.
+    /// Variable-font axis coordinates, interned into the scene: one value
+    /// per axis in `fvar` order, in user-space units (D-90, see
+    /// [`SceneBuilder::intern_variations`](crate::SceneBuilder::intern_variations)).
     pub variations: VariationsRef,
 }
 

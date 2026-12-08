@@ -324,7 +324,8 @@ impl<'a> GlyphRunView<'a> {
         }
     }
 
-    /// Variable-font axis coordinates, empty for none.
+    /// Variable-font axis coordinates, empty for the default instance: one
+    /// value per axis in `fvar` order, in user-space units (D-90).
     pub fn variations(&self) -> &'a [f32] {
         self.scene.run_variations(&self.desc)
     }

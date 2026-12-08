@@ -163,6 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Docs: what a glyph run's variation coordinates mean (D-90).** One value
+  per axis in the font's `fvar` order, in user-space units (`wght` 700), not
+  normalised; missing axes take their defaults, and a consumer that knows
+  the font refuses more values than axes. Written into the
+  `intern_variations` rustdoc and Doc 02, as the PDF project asked.
 - **Docs: the stateless drawing API is planned (Doc 05).** `otf-2d-engine-draw`
   takes a drawing as plain data — size, background, a list of steps (rect,
   ellipse, line, path, image, text box, group) — and builds one `Scene`. It

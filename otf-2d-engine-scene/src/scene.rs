@@ -1268,7 +1268,8 @@ impl Scene {
             .unwrap_or(&[])
     }
 
-    /// The variation coordinates behind a handle, or an empty slice.
+    /// The variation coordinates behind a handle, or an empty slice: one
+    /// value per axis in `fvar` order, in user-space units (D-90).
     pub fn variations_of(&self, handle: VariationsRef) -> &[f32] {
         let Some(run) = handle.get().and_then(|i| self.variation_runs.get(i)) else {
             return &[];

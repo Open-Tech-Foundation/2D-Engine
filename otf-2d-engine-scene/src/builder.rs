@@ -296,7 +296,17 @@ impl<'a> SceneBuilder<'a> {
         Ok(self.scene.encode_transform(transform))
     }
 
-    /// Interns variable-font axis coordinates for a glyph run.
+    /// Interns variable-font axis coordinates for a glyph run (D-90).
+    ///
+    /// One value per axis, in the order the font's `fvar` table lists its
+    /// axes, in the axis's own user-space units — `wght` 700, `wdth` 87.5 —
+    /// not normalised to `-1..=1`, and with no tags: the font says which axis
+    /// each position is. Axes past the end of `coords` take their defaults,
+    /// so an empty slice is the default instance. The scene knows no fonts
+    /// and cannot check the count; a consumer that resolves the font — the
+    /// PDF writer, the CPU text renderer — refuses a run with more values
+    /// than the font has axes. Non-finite values are
+    /// [`EncodeError::NonFiniteCoordinate`].
     pub fn intern_variations(&mut self, coords: &[f32]) -> Result<VariationsRef, EncodeError> {
         if coords.iter().any(|c| !c.is_finite()) {
             return Err(EncodeError::NonFiniteCoordinate);
