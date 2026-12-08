@@ -4,17 +4,18 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
-use otf_2d_engine_geom::{Point, Rect};
+use otf_2d_engine_geom::{PathVerb, Point, Rect};
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
-    GradientGeometry, GradientPaint, GradientStop, Pipeline, RasterBackend, RenderError,
-    RenderParams, RenderStats, Renderer, Segment, Simd, SolidPaint, Striper, StrokeSpec,
-    SurfaceSize, TargetMut, clip_segments, render_gradient, render_solid_masked,
-    render_solid_paint,
+    GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
+    RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, Simd, SolidPaint,
+    Striper, StrokeSpec, SurfaceSize, TargetMut, clip_segments, render_gradient, render_image,
+    render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    Cap, Extend, FillRule, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL, PaintDesc,
-    PaintKind, ResolvedKind, ResolvedScene, StrokeDesc, color_from_record,
+    Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL,
+    PaintDesc, PaintKind, PathRef, ResolvedKind, ResolvedScene, Sampling, Scene, StrokeDesc,
+    TransformRef, color_from_record,
 };
 
 /// The CPU renderer: stage 2 and the CPU backend.
@@ -106,6 +107,7 @@ impl RasterBackend for CpuBackend {
         if let Some(table) = params.cmyk {
             table.validate().map_err(RenderError::InvalidCmykTable)?;
         }
+        check_images(resolved.scene(), params.images)?;
 
         let simd = params.simd.resolve();
         let mut stats = RenderStats {
@@ -122,7 +124,7 @@ impl RasterBackend for CpuBackend {
 
         for draw in resolved.draws() {
             let geometry = match draw.kind {
-                ResolvedKind::Fill { rule, path } => Some((rule, path, None)),
+                ResolvedKind::Fill { rule, path } => Some((rule, Outline::Path(path), None)),
                 // A stroke is a fill of its own outline, and the outline is
                 // wound so that non-zero is the only rule that describes it:
                 // the two sides of a bend overlap, and even-odd would punch
@@ -131,11 +133,16 @@ impl RasterBackend for CpuBackend {
                     .scene()
                     .strokes()
                     .get(style.index() as usize)
-                    .map(|desc| (FillRule::NonZero, path, Some(desc))),
+                    .map(|desc| (FillRule::NonZero, Outline::Path(path), Some(desc))),
+                // An image draw fills the image's own rectangle, so its edge
+                // is antialiased by the same coverage as any other shape.
+                ResolvedKind::Image { image, .. } => {
+                    Some((FillRule::NonZero, Outline::Image(image), None))
+                }
                 _ => None,
             };
-            let Some((rule, path, stroke)) = geometry else {
-                // Glyphs, images and layers arrive in M4. A draw this build
+            let Some((rule, outline, stroke)) = geometry else {
+                // Glyphs arrive in M4 and layers in T3.7. A draw this build
                 // cannot honour is counted, never guessed at.
                 if !matches!(
                     draw.kind,
@@ -145,9 +152,26 @@ impl RasterBackend for CpuBackend {
                 }
                 continue;
             };
-            let Some(view) = resolved.scene().path(path) else {
-                stats.draws_skipped += 1;
-                continue;
+            // The image rectangle's corners, when the outline is one.
+            let corners: [f64; 8];
+            let (verbs, points) = match outline {
+                Outline::Path(path) => match resolved.scene().path(path) {
+                    Some(view) => (view.raw_verbs(), view.raw_points()),
+                    None => {
+                        stats.draws_skipped += 1;
+                        continue;
+                    }
+                },
+                Outline::Image(image) => match image_size(params.images, image) {
+                    Some((width, height)) => {
+                        corners = [0.0, 0.0, width, 0.0, width, height, 0.0, height];
+                        (&RECT_VERBS[..], &corners[..])
+                    }
+                    None => {
+                        stats.draws_skipped += 1;
+                        continue;
+                    }
+                },
             };
             let Some(paint) = draw_paint(resolved, draw, target, &self.tables, params.cmyk) else {
                 stats.draws_skipped += 1;
@@ -203,15 +227,12 @@ impl RasterBackend for CpuBackend {
             // Stage 3.
             self.flattener.reset();
             match stroke {
-                None => self.flattener.add_path(
-                    view.raw_verbs(),
-                    view.raw_points(),
-                    draw.transform,
-                    params.tolerance,
-                ),
+                None => self
+                    .flattener
+                    .add_path(verbs, points, draw.transform, params.tolerance),
                 Some(desc) => self.flattener.add_stroke(
-                    view.raw_verbs(),
-                    view.raw_points(),
+                    verbs,
+                    points,
                     draw.transform,
                     params.tolerance,
                     &stroke_spec(desc, resolved.scene().stroke_dash(desc)),
@@ -302,6 +323,46 @@ impl RasterBackend for CpuBackend {
                         None => FineStats::default(),
                     }
                 }
+                DrawPaint::Image {
+                    image,
+                    sampling,
+                    transform,
+                } => {
+                    // An image draw is placed by the draw's own transform and
+                    // shows its edge texels out to its antialiased rim; an
+                    // image paint is placed inside the path's space and shows
+                    // nothing beyond the image (D-85).
+                    let (transform, alpha, edge) = match draw.kind {
+                        ResolvedKind::Image { alpha, .. } => {
+                            (draw.transform, alpha, ImageEdge::Clamp)
+                        }
+                        _ => (
+                            resolved.scene().transform(transform).then(draw.transform),
+                            1.0,
+                            ImageEdge::Transparent,
+                        ),
+                    };
+                    let paint = params
+                        .images
+                        .and_then(|images| images.image(image))
+                        .and_then(|view| {
+                            ImagePaint::new(view, transform, sampling, alpha, edge, target.format())
+                        });
+                    match paint {
+                        Some(paint) => render_image(
+                            target,
+                            &strips,
+                            &paint,
+                            mask,
+                            &self.tables,
+                            simd,
+                            params.threads,
+                        ),
+                        // Faded to nothing, or placed by a transform with no
+                        // inverse: there is nothing to paint.
+                        None => FineStats::default(),
+                    }
+                }
             };
             stats.alpha_pixels += fine.pixels_blended;
             stats.solid_pixels += fine.pixels_stored;
@@ -318,6 +379,7 @@ impl RasterBackend for CpuBackend {
         capabilities.path_clips = true;
         capabilities.strokes = true;
         capabilities.gradients = true;
+        capabilities.images = true;
         capabilities.threads = true;
         capabilities.simd = Simd::detect().resolve();
         capabilities
@@ -360,6 +422,49 @@ fn cap_from(discriminant: u32) -> Cap {
         2 => Cap::Square,
         _ => Cap::Butt,
     }
+}
+
+/// What a draw's coverage is the fill of.
+#[derive(Clone, Copy)]
+enum Outline {
+    /// A path from the scene.
+    Path(PathRef),
+    /// The rectangle `[0, w] × [0, h]` of an image from the caller.
+    Image(ImageRef),
+}
+
+/// The verbs of a closed four-sided outline.
+const RECT_VERBS: [u8; 5] = [
+    PathVerb::MoveTo as u8,
+    PathVerb::LineTo as u8,
+    PathVerb::LineTo as u8,
+    PathVerb::LineTo as u8,
+    PathVerb::ClosePath as u8,
+];
+
+/// An image's size in image-space units, which are its texels.
+fn image_size(images: Option<&dyn ImageSource>, image: ImageRef) -> Option<(f64, f64)> {
+    let view = images?.image(image)?;
+    Some((view.width as f64, view.height as f64))
+}
+
+/// Checks every image the scene uses before anything is drawn (I-8, D-85):
+/// a render that cannot read one of them fails whole rather than drawing
+/// around it. Read from the scene's paints rather than the resolved draws,
+/// so whether a render fails never depends on what the damage culled.
+fn check_images(scene: &Scene, images: Option<&dyn ImageSource>) -> Result<(), RenderError> {
+    for desc in scene.paints() {
+        if desc.kind != PaintKind::Image.to_u32() {
+            continue;
+        }
+        let image = ImageRef::new(desc.image);
+        let view = images
+            .and_then(|images| images.image(image))
+            .ok_or(RenderError::MissingImage(image))?;
+        view.check()
+            .map_err(|error| RenderError::InvalidImage { image, error })?;
+    }
+    Ok(())
 }
 
 /// The whole pixels `rect` touches. `rect` is non-empty and inside the
@@ -440,10 +545,15 @@ enum DrawPaint<'a> {
         extend: Extend,
         desc: &'a PaintDesc,
     },
+    /// The view is looked up at stage 6, from the caller's source.
+    Image {
+        image: ImageRef,
+        sampling: Sampling,
+        /// Image space to path space, for an image paint.
+        transform: TransformRef,
+    },
 }
 
-/// The paint a draw uses, or `None` when it is one this build does not
-/// implement yet — images are T3.6 — or has no paint at all.
 /// A CMYK or spot colour as RGB: CMYK through `cmyk` (or the naive formula),
 /// a spot as its alternate (D-64). Kept out of line so the RGB path, which
 /// nearly every draw takes, compiles as it did before print colours.
@@ -456,6 +566,7 @@ fn print_to_rgb(
     color.to_rgb(cmyk)
 }
 
+/// The paint a draw uses, or `None` when it has none.
 fn draw_paint<'a>(
     resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
@@ -506,7 +617,15 @@ fn draw_paint<'a>(
                 desc,
             })
         }
-        PaintKind::Image => None,
+        PaintKind::Image => Some(DrawPaint::Image {
+            image: ImageRef::new(desc.image),
+            sampling: if desc.mode == Sampling::Nearest as u32 {
+                Sampling::Nearest
+            } else {
+                Sampling::Bilinear
+            },
+            transform: TransformRef::new(desc.transform),
+        }),
     }
 }
 

@@ -184,7 +184,17 @@ fn repaint(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, paint: Paint
             stops: restops(sb, stops),
             extend,
         },
-        Paint::Image { .. } => panic!("image paints wait for M4"),
+        Paint::Image {
+            image,
+            sampling,
+            transform,
+        } => Paint::Image {
+            image,
+            sampling,
+            transform: sb
+                .intern_transform(resolved.transform(transform))
+                .expect("transform"),
+        },
     }
 }
 
@@ -347,7 +357,15 @@ fn paint_text(resolved: &ResolvedScene<'_>, paint: Paint) -> String {
             "radial({center:?},{radius},{focal:?},{extend:?},[{}])",
             stops(s)
         ),
-        other => format!("{other:?}"),
+        // By what the transform is, not which handle names it.
+        Paint::Image {
+            image,
+            sampling,
+            transform,
+        } => format!(
+            "image({image:?},{sampling:?},{:?})",
+            resolved.transform(transform)
+        ),
     }
 }
 

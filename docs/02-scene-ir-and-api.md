@@ -366,6 +366,9 @@ impl<'a> SceneBuilder<'a> {
 
     // ---- Images ----
 
+    /// Draws the image's rectangle `[0, w] × [0, h]`, placed by `transform`
+    /// from image space (texel `(i, j)` covers `[i, i+1) × [j, j+1)`),
+    /// with an antialiased edge (D-85).
     pub fn draw_image(
         &mut self,
         image:     ImageRef,
@@ -373,6 +376,12 @@ impl<'a> SceneBuilder<'a> {
         sampling:  Sampling,
         alpha:     f32,
     ) -> Result<(), EncodeError>;
+
+    /// The transform a `Paint::Image` names: image space to the space of
+    /// the path it paints, before the draw's own transform. Outside the
+    /// image the paint is transparent (D-85).
+    pub fn intern_transform(&mut self, transform: Affine)
+        -> Result<TransformRef, EncodeError>;
 
     // ---- Layers ----
 
@@ -605,6 +614,27 @@ pub struct RenderParams {
     pub pipeline:   Pipeline,   // Auto | U8 | F32
     /// Doc 01 P5: disables all caching for reference output.
     pub bypass_caches: bool,
+    /// The pixels behind the scene's `ImageRef`s (D-84, D-85). Every image
+    /// the scene uses is checked before anything is drawn; a missing or
+    /// malformed one is `RenderError::MissingImage` / `InvalidImage`.
+    pub images:     Option<&dyn ImageSource>,
+}
+
+/// Lent by the caller for one render. A slice, array or `Vec` of views is
+/// a registry indexed by `ImageRef`.
+pub trait ImageSource {
+    fn image(&self, image: ImageRef) -> Option<ImageView<'_>>;
+}
+
+/// Decoded pixels in the target's convention (`PixelFormat`): 8-bit,
+/// premultiplied, gamma-encoded sRGB, alpha last. A rendered pixmap can be
+/// drawn back unchanged (`Pixmap::as_image`).
+pub struct ImageView<'a> {
+    pub pixels: &'a [u8],
+    pub width:  u32,
+    pub height: u32,
+    pub stride: usize,
+    pub format: PixelFormat,
 }
 
 pub struct RenderStats {

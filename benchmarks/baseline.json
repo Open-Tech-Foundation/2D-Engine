@@ -53,6 +53,32 @@
         0.0
       ]
     },
+    "image/rotated_bilinear_1080p": {
+      "name": "image/rotated_bilinear_1080p",
+      "wall_nanos": 39735696.37,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "image/rotated_nearest_1080p": {
+      "name": "image/rotated_nearest_1080p",
+      "wall_nanos": 20730664.673333336,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
     "stroke/dashed_ribbons_1080p": {
       "name": "stroke/dashed_ribbons_1080p",
       "wall_nanos": 26283857.93,

@@ -27,7 +27,7 @@ use otf_2d_engine_color::{BlendMode, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path};
 
 use crate::handles::{
-    FontRef, ImageRef, NO_REF, NodeHash, NodeId, SpotRef, StopsRef, VariationsRef,
+    FontRef, ImageRef, NO_REF, NodeHash, NodeId, SpotRef, StopsRef, TransformRef, VariationsRef,
 };
 use crate::scene::Scene;
 use crate::style::{
@@ -281,6 +281,19 @@ impl<'a> SceneBuilder<'a> {
         }
         check_room(self.scene.stops().len(), stops.len())?;
         Ok(self.scene.encode_stops(stops))
+    }
+
+    /// Interns the transform an image paint places its image with.
+    ///
+    /// [`Paint::Image`] names it by handle, like gradient stops, because the
+    /// IR holds no pointers (I-2). It maps image space — texel `(i, j)`
+    /// covers `[i, i+1) × [j, j+1)` — into the space of the path being
+    /// filled or stroked, before the draw's own transform (D-85).
+    /// [`TransformRef::NONE`] is the identity.
+    pub fn intern_transform(&mut self, transform: Affine) -> Result<TransformRef, EncodeError> {
+        check_transform(transform)?;
+        check_room(self.scene.transforms().len(), 1)?;
+        Ok(self.scene.encode_transform(transform))
     }
 
     /// Interns variable-font axis coordinates for a glyph run.

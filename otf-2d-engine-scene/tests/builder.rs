@@ -262,6 +262,11 @@ fn every_non_finite_argument_is_rejected() {
         Err(EncodeError::NonFiniteCoordinate),
         "variation coordinate"
     );
+    assert_eq!(
+        sb.intern_transform(Affine::new([1.0, 0.0, 0.0, f64::NAN, 0.0, 0.0])),
+        Err(EncodeError::NonFiniteCoordinate),
+        "image paint transform"
+    );
 
     assert!(sb.scene().is_empty(), "no rejected call encoded anything");
 }
@@ -513,4 +518,39 @@ fn a_pattern_that_cannot_dash_is_stored_as_none() {
     assert_eq!(scene.stroke_dash(&strokes[4]), &[0.0, 5.0]);
     assert_eq!(strokes[4].dash_offset, 2.5);
     assert_valid(&scene);
+}
+
+#[test]
+fn an_image_paint_names_its_interned_transform() {
+    // D-85: the paint carries its placement by handle, and the scene gives
+    // the affine back; the sentinel is the identity.
+    let mut scene = Scene::new();
+    let place = Affine::scale(2.0).then(Affine::translate(Vec2::new(3.0, 4.0)));
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        let transform = sb.intern_transform(place).expect("transform");
+        assert_eq!(
+            sb.intern_transform(place),
+            Ok(transform),
+            "an identical transform is interned once"
+        );
+        let paint = Paint::Image {
+            image: ImageRef::new(0),
+            sampling: Sampling::Nearest,
+            transform,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+            .expect("fill");
+        sb.finish().expect("balanced");
+    }
+    assert_valid(&scene);
+    let desc = scene.paints()[0];
+    assert_eq!(
+        scene.transform(otf_2d_engine_scene::TransformRef::new(desc.transform)),
+        place
+    );
+    assert_eq!(
+        scene.transform(otf_2d_engine_scene::TransformRef::NONE),
+        Affine::IDENTITY
+    );
 }

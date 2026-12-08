@@ -25,6 +25,7 @@
 
 mod dispatch;
 mod gradient;
+mod image;
 mod tables;
 
 #[cfg(target_arch = "x86_64")]
@@ -34,6 +35,7 @@ use otf_2d_engine_color::{Color, ColorSpace};
 
 pub use dispatch::Simd;
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
+pub use image::{ImageEdge, ImagePaint};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 
 use crate::mask::{CoverageMask, mul_coverage};
@@ -162,6 +164,25 @@ pub fn render_gradient(
     render_per_pixel(target, strips, paint, mask, tables, simd, pool)
 }
 
+/// Composites an image through `strips` into `target`, under `mask` when
+/// the draw has a non-rectangular clip.
+///
+/// Sampled pixel by pixel inside the loop, never resampled into a buffer
+/// first (Doc 01 §4). Like gradients, one implementation serves every
+/// [`Simd`] choice.
+#[allow(clippy::too_many_arguments)]
+pub fn render_image(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &ImagePaint<'_>,
+    mask: Option<&CoverageMask>,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+}
+
 /// Composites a solid paint through `strips` under a clip `mask`.
 ///
 /// The mask makes coverage vary pixel by pixel even inside a shape, so the
@@ -199,6 +220,13 @@ impl PixelSource for GradientPaint<'_> {
     #[inline]
     fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
         GradientPaint::levels_at(self, x, y, tables)
+    }
+}
+
+impl PixelSource for ImagePaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
+        ImagePaint::levels_at(self, x, y, tables)
     }
 }
 

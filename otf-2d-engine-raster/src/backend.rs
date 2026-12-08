@@ -10,9 +10,9 @@ use core::fmt;
 
 use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
 use otf_2d_engine_geom::{Affine, Rect};
-use otf_2d_engine_scene::{ResolveParams, ResolvedScene, Resolver, Scene};
+use otf_2d_engine_scene::{ImageRef, ResolveParams, ResolvedScene, Resolver, Scene};
 
-use crate::{DEFAULT_TOLERANCE, Simd, ThreadPool, TileGeometry};
+use crate::{DEFAULT_TOLERANCE, ImageError, ImageSource, Simd, ThreadPool, TileGeometry};
 
 /// Which precision the fine stage works in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -54,6 +54,10 @@ pub struct RenderParams<'a> {
     /// sRGB; `otf-pdf` passes a table built from an output-intent profile.
     /// Checked before anything is drawn.
     pub cmyk: Option<&'a CmykConversion<'a>>,
+    /// The pixels behind the scene's [`ImageRef`]s (D-84, D-85). `None` for
+    /// a scene that draws no image. Every image the scene uses is checked
+    /// before anything is drawn.
+    pub images: Option<&'a dyn ImageSource>,
 }
 
 impl fmt::Debug for RenderParams<'_> {
@@ -65,6 +69,7 @@ impl fmt::Debug for RenderParams<'_> {
             .field("threaded", &self.threads.is_some())
             .field("simd", &self.simd)
             .field("tile", &self.tile)
+            .field("images", &self.images.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -85,6 +90,7 @@ impl RenderParams<'_> {
             tile: TileGeometry::DEFAULT,
             tolerance: DEFAULT_TOLERANCE,
             cmyk: None,
+            images: None,
         }
     }
 }
@@ -102,6 +108,11 @@ pub enum RenderError {
     UnsupportedPipeline(Pipeline),
     /// [`RenderParams::cmyk`] cannot be interpolated.
     InvalidCmykTable(CmykTableError),
+    /// The scene draws an image that [`RenderParams::images`] does not have,
+    /// or there is no image source at all.
+    MissingImage(ImageRef),
+    /// The pixels lent for an image cannot be read as described.
+    InvalidImage { image: ImageRef, error: ImageError },
 }
 
 impl fmt::Display for RenderError {
@@ -116,6 +127,10 @@ impl fmt::Display for RenderError {
                 write!(f, "{pipeline:?} is not implemented in this build")
             }
             Self::InvalidCmykTable(error) => write!(f, "CMYK conversion: {error}"),
+            Self::MissingImage(image) => write!(f, "no pixels for image {}", image.index()),
+            Self::InvalidImage { image, error } => {
+                write!(f, "image {}: {error}", image.index())
+            }
         }
     }
 }

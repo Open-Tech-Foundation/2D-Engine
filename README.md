@@ -145,8 +145,8 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | Linear and radial gradients, pad/repeat/reflect | ✅ |
 | Rectangular and arbitrary path clips, nested | ✅ |
 | CMYK and spot colours | ✅ |
-| Images, nearest and bilinear | ⏳ next (T3.6) |
-| Layers with opacity and blend | ⏳ (T3.7) |
+| Images, nearest and bilinear, from caller-decoded pixels | ✅ |
+| Layers with opacity and blend | ⏳ next (T3.7) |
 | Text: glyph runs from `otf-fonts`, glyph cache | Planned (M4) |
 | Tile cache and incremental redraw | Planned (M5) |
 | Blend modes, blur, conic gradients | Planned (M6) |

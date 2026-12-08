@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use otf_2d_engine_color::Color;
-use otf_2d_engine_raster::{FineTables, PixelFormat, TargetMut, encode_color};
+use otf_2d_engine_raster::{FineTables, ImageView, PixelFormat, TargetMut, encode_color};
 
 /// An owned pixel buffer.
 ///
@@ -78,6 +78,12 @@ impl Pixmap {
     pub fn as_target(&mut self) -> TargetMut<'_> {
         TargetMut::new(&mut self.data, self.width, self.height, self.format)
             .expect("a pixmap is always large enough for itself")
+    }
+
+    /// A borrowed view for drawing this pixmap as an image (D-85): what was
+    /// rendered here can be drawn back unchanged.
+    pub fn as_image(&self) -> ImageView<'_> {
+        ImageView::new(&self.data, self.width, self.height, self.format)
     }
 
     /// Overwrites every pixel.

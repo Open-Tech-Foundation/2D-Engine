@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Images (T3.6, D-85).** The CPU backend draws `draw_image` and fills and
+  strokes with `Paint::Image`, nearest or bilinear, sampled per pixel inside
+  the fine loop with no intermediate buffer. The caller lends decoded pixels
+  through `RenderParams::images`, an `ImageSource` that maps each `ImageRef`
+  to an `ImageView` (a slice, array or `Vec` of views is a registry by
+  index); views use the target's own convention, so `Pixmap::as_image` draws
+  a render back unchanged. Bilinear filters the stored bytes, as gradients
+  interpolate, and composites in linear light. An image draw covers exactly
+  its rectangle with an antialiased edge; an image paint is transparent
+  beyond the image. Every image the scene uses is checked before anything is
+  drawn: a missing one is `RenderError::MissingImage`, a malformed one
+  `RenderError::InvalidImage`, and the target is left untouched.
+  `SceneBuilder::intern_transform` names an image paint's placement, and
+  `capabilities().images` is now true. Fifteen golden cases, exact
+  reproduction at identity and whole-pixel offsets in both byte orders, a
+  `tiny-skia` reference check (edges within D-40's coverage tolerance,
+  interiors within 2 codes; measured 1), thread and kernel identity, a
+  zero-allocation steady state, property tests over extreme transforms, and
+  an `image` benchmark group.
 - **A showcase illustration, drawn by the engine.** `docs/images/showcase.png`
   is the README hero: a dusk landscape made from one immutable scene, using
   linear and radial gradients, dashed strokes, a rectangular clip and

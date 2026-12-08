@@ -394,6 +394,7 @@ dependencies = [
  "otf-2d-engine-raster",
  "otf-2d-engine-scene",
  "otf-2d-engine-testing",
+ "proptest",
  "static_assertions",
  "tiny-skia",
 ]

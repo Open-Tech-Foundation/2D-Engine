@@ -12,7 +12,10 @@ mod render;
 pub use otf_2d_engine_raster::{
     Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
 };
-pub use otf_2d_engine_raster::{FineTables, PixelFormat, Simd, TargetError, TargetMut, ThreadPool};
+pub use otf_2d_engine_raster::{
+    FineTables, ImageError, ImageSource, ImageView, PixelFormat, Simd, TargetError, TargetMut,
+    ThreadPool,
+};
 pub use pixmap::Pixmap;
 pub use render::{CpuBackend, CpuRenderer};
 
