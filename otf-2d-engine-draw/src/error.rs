@@ -44,6 +44,8 @@ pub enum Problem {
     Empty,
     /// A tag with neither a role nor an ID.
     EmptyTag,
+    /// A string that does not parse, such as SVG path data.
+    Syntax { offset: usize, reason: &'static str },
     /// An `Image` step names an image the resources do not have, or one
     /// with no pixels.
     NoImage,
@@ -70,6 +72,7 @@ impl fmt::Display for Problem {
             Problem::NoStops => f.write_str("needs at least 1 stop"),
             Problem::Empty => f.write_str("must not be empty"),
             Problem::EmptyTag => f.write_str("a tag needs a role or an id"),
+            Problem::Syntax { offset, reason } => write!(f, "{reason} at byte {offset}"),
             Problem::NoImage => f.write_str("no such image, or it has no pixels"),
             Problem::StopsOutOfOrder => {
                 f.write_str("stop offsets must not decrease along the list")

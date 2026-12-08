@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a build error naming the step. Clipped only when the fit overflows or the
   corners are rounded. Two golden cases; every fit renders identically to the
   CSS rules written out by hand.
+- **SVG path data and CSS colours in drawings (Doc 05 DQ-1, DQ-2).**
+  `PathData::Svg` takes a path as SVG writes it — every command, relative
+  and absolute, implicit repeats, compact numbers and arcs — checked with the
+  drawing, a syntax error naming the field and the byte. `parse_color` reads
+  CSS colours: hex, `rgb()`, `hsl()`, the named colours, `transparent` and
+  `device-cmyk()` for print. Both are public for the Canvas adapter to reuse.
+  Every spelling of a colour or path gives exactly the longhand value;
+  property tests feed arbitrary strings to both, and nothing panics.
 - **Layers with group opacity (T3.7, D-86).** A layer with alpha below 1
   is drawn into a buffer sized to its own bounds — never the surface — and
   composited down when it closes, so the group fades as one: overlapping

@@ -1,6 +1,6 @@
 # 2D-Engine — Drawing API (`otf-2d-engine-draw`)
 
-**Status:** Draft for review · 2026-12-08 · DA.1 core and DA.2 built (no parsers yet)
+**Status:** Draft for review · 2026-12-08 · DA.1 and DA.2 built
 **Depends on:** Doc 01 §1.1 (front-end crates), Doc 02 (SceneBuilder), TF.1 in Doc 04
 
 ---
@@ -226,7 +226,7 @@ Each phase is part of TF.1 and lands with its golden cases.
 
 | Phase | Work | Needs | Ready |
 |---|---|---|---|
-| **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Now |
+| **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Done |
 | **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
 | **DA.3** | Blend modes beyond source-over | T6.3 | Later |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | After M4 |
@@ -278,8 +278,18 @@ revisited before the crate is published.
   draw releases are announced together. A CMYK component, alpha or tint
   outside `0..=1`, a spot with an empty name, or a tag with neither role nor
   ID is a build error.
-- **`PathData`** holds a `geom::Path` only. SVG path strings and the CSS colour
-  parser wait for DQ-1 and DQ-2.
+- **`PathData`** is a `geom::Path` or `Svg(String)`, SVG path data checked
+  with the drawing: a syntax error names the field and the byte
+  (`steps[0].data: expected a number at byte 7`), and the command limit counts
+  the commands written. `parse_path` is public for Canvas `Path2D`.
+- **CSS colours** parse with `parse_color` (or `str::parse::<Ink>`): hex,
+  `rgb()`/`rgba()` and `hsl()`/`hsla()` in both syntaxes, angle units, `none`,
+  the 148 named colours, `transparent`, and `device-cmyk()` to `Ink::Cmyk`.
+  Out-of-range values clamp, as CSS clamps; `currentcolor` and newer spaces
+  (`lab()`, `oklch()`, `color()`) are errors for now. A component that is a
+  whole byte goes through the 8-bit path, so `rgb(100% 0% 0%)` and `#f00` are
+  the same colour exactly. The model holds parsed `Ink`; a binding parses the
+  strings it receives and reports their errors against its own field.
 
 ## 7. Tests
 
@@ -298,8 +308,8 @@ revisited before the crate is published.
 
 | # | Question | Recommendation |
 |---|---|---|
-| DQ-1 | Accept SVG path strings in `Path`? | Yes; Canvas `Path2D` needs the same parser |
-| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | Rust, here; Canvas reuses them. Include CSS Color 5 `device-cmyk()`, mapped to `Ink::Cmyk` |
+| DQ-1 | Accept SVG path strings in `Path`? | **Settled 2026-12-08:** yes, `PathData::Svg`; Canvas `Path2D` needs the same parser |
+| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | **Settled 2026-12-08:** Rust, here; Canvas reuses them. Colours done, `device-cmyk()` included; the font shorthand comes with text (DA.4) |
 | DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
 | DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
 | DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |

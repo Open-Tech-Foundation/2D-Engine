@@ -38,16 +38,20 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod css;
 mod error;
 mod model;
 mod resources;
+mod svg;
 
 pub use build::{Limits, build, check};
+pub use css::{SyntaxError, parse_color};
 pub use error::{BuildError, Problem};
 pub use model::{
     ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
 };
 pub use resources::{ImageSizes, Resources};
+pub use svg::parse_path;
 
 pub use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 pub use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Vec2};

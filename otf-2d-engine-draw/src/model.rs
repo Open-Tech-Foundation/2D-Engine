@@ -310,13 +310,20 @@ pub enum Radius {
     },
 }
 
-/// An outline given as data.
-///
-/// SVG path strings may join as a second form (Doc 05 DQ-1).
+/// An outline given as data: a built path, or SVG path data as a string.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum PathData {
     Path(Path),
+    /// SVG path data, `"M0 0 L10 10 Z"` (Doc 05 DQ-1). Checked when the
+    /// drawing is; a syntax error names its byte offset.
+    Svg(String),
+}
+
+impl From<&str> for PathData {
+    fn from(data: &str) -> PathData {
+        PathData::Svg(data.into())
+    }
 }
 
 impl From<Path> for PathData {

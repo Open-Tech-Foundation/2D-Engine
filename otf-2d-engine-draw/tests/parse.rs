@@ -1,0 +1,440 @@
+//! The CSS colour and SVG path parsers (Doc 05 DQ-1, DQ-2).
+//!
+//! Each syntax a JS caller may write must give exactly the value the
+//! longhand gives, errors must point at the byte that is wrong, and no
+//! string at all may panic.
+
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_draw::{
+    Cmyk, Color, Drawing, Ink, Limits, PathBuilder, PathData, Point, Problem, Resources, Step,
+    Style, SyntaxError, build, parse_color, parse_path,
+};
+use otf_2d_engine_geom::{PathVerb, Rect};
+use otf_2d_engine_scene::Scene;
+use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
+use otf_2d_engine_testing::image::Image;
+use proptest::prelude::*;
+
+fn rgb(text: &str) -> Color {
+    match parse_color(text) {
+        Ok(Ink::Rgb(color)) => color,
+        other => panic!("{text:?} gave {other:?}"),
+    }
+}
+
+fn syntax(text: &str) -> SyntaxError {
+    parse_color(text).expect_err(text)
+}
+
+fn close(a: Color, b: Color) -> bool {
+    let (a, b) = (a.to_premul(), b.to_premul());
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-6)
+}
+
+// ------------------------------------------------------------ colours
+
+#[test]
+fn every_spelling_of_a_colour_is_the_same_colour() {
+    let red = Color::from_srgb8(255, 0, 0, 255);
+    for text in [
+        "#f00",
+        "#F00F",
+        "#ff0000",
+        "#ff0000ff",
+        "red",
+        "RED",
+        "  red  ",
+        "rgb(255 0 0)",
+        "rgb(255, 0, 0)",
+        "rgba(255,0,0,1)",
+        "rgb(100% 0% 0%)",
+        "rgb(255 0 0 / 100%)",
+        "rgb(300 -5 0)",
+        "rgb(255 none 0)",
+        "hsl(0 100% 50%)",
+        "hsl(360deg 100% 50%)",
+        "hsla(0, 100%, 50%, 1)",
+        "hsl(0 100 50)",
+    ] {
+        assert_eq!(rgb(text), red, "{text}");
+    }
+    assert_eq!(
+        rgb("#0f172a"),
+        Color::from_srgb8(15, 23, 42, 255),
+        "a hex colour is its bytes exactly"
+    );
+    assert_eq!(rgb("#0f172acc"), Color::from_srgb8(15, 23, 42, 204));
+    assert_eq!(rgb("rebeccapurple"), Color::from_srgb8(102, 51, 153, 255));
+    assert_eq!(rgb("transparent"), Color::TRANSPARENT);
+}
+
+#[test]
+fn hues_and_alphas_land_where_css_puts_them() {
+    assert_eq!(rgb("hsl(120 100% 50%)"), rgb("lime"));
+    assert_eq!(rgb("hsl(0.5turn 100% 50%)"), rgb("cyan"));
+    assert_eq!(rgb("hsl(-120 100% 50%)"), rgb("blue"));
+    assert_eq!(rgb("hsl(200grad 100% 50%)"), rgb("cyan"));
+    assert!(close(rgb("hsl(3.14159265rad 100% 50%)"), rgb("cyan")));
+    assert_eq!(rgb("hsl(0 0% 100%)"), rgb("white"));
+    assert_eq!(
+        rgb("rgb(255 0 0 / 0.5)"),
+        rgb("rgba(255, 0, 0, 50%)"),
+        "a number and a percentage alpha agree"
+    );
+    assert_eq!(
+        rgb("rgb(0 0 255 / 0.5)").a,
+        0.5,
+        "an alpha keeps its precision"
+    );
+    assert_eq!(rgb("#0000ff80").a, 128.0 / 255.0, "a hex alpha is its byte");
+    assert_eq!(
+        rgb("rgb(0 0 255 / 0.2)"),
+        rgb("#0000ff33"),
+        "an alpha that is a byte matches hex"
+    );
+    assert_eq!(rgb("rgb(0 0 0 / 2)").a, 1.0, "alpha clamps");
+    // A fraction that is no byte keeps its precision.
+    let gray = rgb("rgb(50% 50% 50%)");
+    assert!(close(
+        gray,
+        Color::from_rgba_f32(0.214_041_14, 0.214_041_14, 0.214_041_14, 1.0)
+    ));
+}
+
+#[test]
+fn device_cmyk_is_a_print_colour() {
+    assert_eq!(
+        parse_color("device-cmyk(0 0.5 100% 0 / 0.25)"),
+        Ok(Ink::Cmyk(Cmyk {
+            c: 0.0,
+            m: 0.5,
+            y: 1.0,
+            k: 0.0,
+            a: 0.25,
+        }))
+    );
+    assert_eq!(
+        parse_color("device-cmyk(0.1, 0.2, 0.3, 0.4)"),
+        Ok(Ink::Cmyk(Cmyk::new(0.1, 0.2, 0.3, 0.4)))
+    );
+    assert_eq!("cyan".parse::<Ink>(), Ok(Ink::Rgb(rgb("#0ff"))));
+}
+
+#[test]
+fn a_bad_colour_says_where() {
+    for (text, offset, reason) in [
+        ("", 0, "expected a colour"),
+        ("#12", 1, "expected 3, 4, 6 or 8 hex digits"),
+        ("  #ggg", 3, "expected a hex digit"),
+        ("rgb(1 2)", 4, "expected 3 components"),
+        ("rgb(1, 2 3)", 4, "mixes `,` with spaces or `/`"),
+        ("rgb(1 2 3 / 4 5)", 4, "expected one alpha after `/`"),
+        ("rgb(1 2 3", 9, "expected `)`"),
+        ("rgb(1 x 3)", 6, "expected a number"),
+        ("rgb(1px 2 3)", 5, "unknown unit"),
+        (
+            "rgb(1deg 2 3)",
+            4,
+            "an angle where a number or percentage belongs",
+        ),
+        ("hsl(10% 50% 50%)", 4, "a hue is a number or an angle"),
+        ("device-cmyk(1 2 3)", 12, "expected 4 components"),
+        ("lab(50 0 0)", 0, "unknown colour function"),
+        ("blurple", 0, "unknown colour name"),
+        ("currentcolor", 0, "unknown colour name"),
+    ] {
+        assert_eq!(syntax(text), SyntaxError { offset, reason }, "{text:?}");
+    }
+    assert_eq!(
+        syntax("#12").to_string(),
+        "expected 3, 4, 6 or 8 hex digits at byte 1"
+    );
+}
+
+// ------------------------------------------------------------ paths
+
+fn longhand(build: impl FnOnce(&mut PathBuilder)) -> otf_2d_engine_geom::Path {
+    let mut builder = PathBuilder::new();
+    build(&mut builder);
+    builder.build()
+}
+
+#[test]
+fn every_spelling_of_a_path_is_the_same_path() {
+    let square = longhand(|b| {
+        b.move_to(Point::new(10.0, 10.0))
+            .line_to(Point::new(30.0, 10.0))
+            .line_to(Point::new(30.0, 30.0))
+            .line_to(Point::new(10.0, 30.0))
+            .close();
+    });
+    for text in [
+        "M10 10 L30 10 L30 30 L10 30 Z",
+        "M 10,10 L 30,10 30,30 10,30 z",
+        "M10 10 30 10 30 30 10 30Z",
+        "m10 10 l20 0 0 20 -20 0 z",
+        "M10 10 H30 V30 H10 Z",
+        "m10,10h20v20h-20z",
+        "M1e1 1E1 L3e+1 10 L30 30 L1e1 30 Z",
+    ] {
+        assert_eq!(parse_path(text).unwrap(), square, "{text}");
+    }
+    assert_eq!(
+        parse_path("M0-1.5.5.5").unwrap(),
+        longhand(|b| {
+            b.move_to(Point::new(0.0, -1.5))
+                .line_to(Point::new(0.5, 0.5));
+        }),
+        "numbers run together as SVG allows"
+    );
+    assert_eq!(parse_path("").unwrap(), PathBuilder::new().build());
+}
+
+#[test]
+fn smooth_curves_reflect_the_last_control_point() {
+    assert_eq!(
+        parse_path("M0 0 C10 0 20 10 20 20 S30 40 40 40").unwrap(),
+        parse_path("M0 0 C10 0 20 10 20 20 C20 30 30 40 40 40").unwrap()
+    );
+    assert_eq!(
+        parse_path("M0 0 Q10 0 20 20 T40 40").unwrap(),
+        parse_path("M0 0 Q10 0 20 20 Q30 40 40 40").unwrap()
+    );
+    // After a line there is nothing to reflect: the control is the point.
+    assert_eq!(
+        parse_path("M0 0 L10 0 S20 10 30 10").unwrap(),
+        parse_path("M0 0 L10 0 C10 0 20 10 30 10").unwrap()
+    );
+    assert_eq!(
+        parse_path("M0 0 C1 1 2 2 3 3 T9 9").unwrap(),
+        parse_path("M0 0 C1 1 2 2 3 3 Q3 3 9 9").unwrap(),
+        "a cubic's control is not a quadratic's"
+    );
+}
+
+/// `(min y, max y)` of a path's control points.
+fn vertical(path: &otf_2d_engine_geom::Path) -> (f64, f64) {
+    let bounds = path.control_bounds();
+    (bounds.y0, bounds.y1)
+}
+
+#[test]
+fn arcs_bend_the_way_svg_says() {
+    // From (0,0) to (10,0) on a radius of 5: the sweep flag picks the half
+    // above (y < 0 on a y-down screen) or below.
+    let (top, bottom) = vertical(&parse_path("M0 0 A5 5 0 0 1 10 0").unwrap());
+    assert!(
+        (top + 5.0).abs() < 1e-9 && bottom.abs() < 1e-9,
+        "{top} {bottom}"
+    );
+    let (top, bottom) = vertical(&parse_path("M0 0 A5 5 0 0 0 10 0").unwrap());
+    assert!(
+        top.abs() < 1e-9 && (bottom - 5.0).abs() < 1e-9,
+        "{top} {bottom}"
+    );
+    // Radii too small to span the chord grow until they just do.
+    assert_eq!(
+        parse_path("M0 0 A1 1 0 0 1 10 0").unwrap(),
+        parse_path("M0 0 A5 5 0 0 1 10 0").unwrap()
+    );
+    // The large-arc flag takes the long way round: on a radius of 10 over a
+    // chord of 10, well beyond the chord.
+    let (top, _) = vertical(&parse_path("M0 0 A10 10 0 1 1 10 0").unwrap());
+    assert!(top < -15.0, "{top}");
+    // A zero radius is a line; an arc to where it starts is nothing.
+    assert_eq!(
+        parse_path("M0 0 A0 5 0 0 1 10 0").unwrap(),
+        parse_path("M0 0 L10 0").unwrap()
+    );
+    assert_eq!(
+        parse_path("M3 3 A5 5 0 0 1 3 3").unwrap(),
+        parse_path("M3 3").unwrap()
+    );
+    // It ends where it was told to.
+    let path = parse_path("M0 0 a5 5 30 1 0 10 4").unwrap();
+    let end = *path.points().last().unwrap();
+    assert!((end.x - 10.0).abs() < 1e-9 && (end.y - 4.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_command_after_close_starts_where_the_subpath_did() {
+    let path = parse_path("M10 10 L20 10 Z l5 5").unwrap();
+    assert_eq!(
+        path.verbs(),
+        &[
+            PathVerb::MoveTo,
+            PathVerb::LineTo,
+            PathVerb::ClosePath,
+            PathVerb::MoveTo,
+            PathVerb::LineTo
+        ]
+    );
+    assert_eq!(path.points()[2], Point::new(10.0, 10.0));
+    assert_eq!(path.points()[3], Point::new(15.0, 15.0));
+}
+
+#[test]
+fn a_bad_path_says_where() {
+    for (text, offset, reason) in [
+        ("L0 0", 0, "path data must start with `M` or `m`"),
+        ("  10 10", 2, "expected a command"),
+        ("M0 0 L1", 7, "expected a number"),
+        ("M0 0 L1,,2", 8, "expected a number"),
+        ("M0 0 A1 1 0 2 1 3 3", 12, "expected an arc flag, 0 or 1"),
+        ("M0 0 X1 1", 5, "unknown path command"),
+        ("M0 0 Z 1 1", 7, "expected a command"),
+        ("M0 0 L1e999 0", 6, "expected a number"),
+    ] {
+        assert_eq!(
+            parse_path(text).unwrap_err(),
+            SyntaxError { offset, reason },
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_drawing_with_bad_path_data_names_the_field_and_the_byte() {
+    let mut drawing = Drawing::new(10.0, 10.0);
+    drawing.steps.push(Step::Path {
+        data: "M0 0 L5".into(),
+        style: Style::fill(Color::BLACK),
+    });
+    let mut scene = Scene::new();
+    let error = build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "steps[0].data: expected a number at byte 7"
+    );
+    assert!(scene.is_empty());
+
+    // The command limit counts the commands written.
+    drawing.steps[0] = Step::Path {
+        data: "M0 0 L1 1 2 2 3 3".into(),
+        style: Style::fill(Color::BLACK),
+    };
+    let limits = Limits {
+        path_commands: 3,
+        ..Limits::default()
+    };
+    let error = build(&drawing, &mut scene, &Resources::NONE, &limits).unwrap_err();
+    assert_eq!(error.problem, Problem::TooMany { limit: 3 });
+    build(
+        &drawing,
+        &mut scene,
+        &Resources::NONE,
+        &Limits {
+            path_commands: 4,
+            ..Limits::default()
+        },
+    )
+    .expect("at the limit");
+}
+
+#[test]
+fn svg_data_draws_as_the_path_it_parses_to() {
+    let text = "M48 84 C20 64 8 46 8 30 A20 20 0 0 1 48 22 A20 20 0 0 1 88 30 C88 46 76 64 48 84Z";
+    let render = |data: PathData| {
+        let mut drawing = Drawing::new(96.0, 96.0);
+        drawing.steps.push(Step::Path {
+            data,
+            style: Style::fill(Color::BLACK),
+        });
+        let mut scene = Scene::new();
+        build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).unwrap();
+        let mut pixmap = Pixmap::new(96, 96, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &RenderParams::new(96, 96))
+            .unwrap();
+        pixmap.into_data()
+    };
+    assert!(render(text.into()) == render(PathData::Path(parse_path(text).unwrap())));
+}
+
+// ------------------------------------------------------------ hostile input
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn no_string_panics_the_colour_parser(text in "\\PC{0,24}") {
+        let _ = parse_color(&text);
+    }
+
+    #[test]
+    fn no_colour_like_string_panics(text in "(#|rgb\\(|hsl\\(|device-cmyk\\()[0-9a-f.,/% +-eEdgrntu]{0,20}\\)?") {
+        let _ = parse_color(&text);
+    }
+
+    #[test]
+    fn no_string_panics_the_path_parser(text in "\\PC{0,32}") {
+        let _ = parse_path(&text);
+    }
+
+    /// Strings made of path syntax reach deep into the parser, arcs and all;
+    /// whatever parses is finite or refused by the drawing, never a panic.
+    #[test]
+    fn no_path_like_string_panics(text in "M[MmLlHhVvCcSsQqTtAaZz0-9.e, -]{0,60}") {
+        if let Ok(path) = parse_path(&text) {
+            let mut drawing = Drawing::new(32.0, 32.0);
+            drawing.steps.push(Step::Path { data: PathData::Path(path), style: Style::fill(Color::BLACK) });
+            let mut scene = Scene::new();
+            if build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).is_ok() {
+                let mut pixmap = Pixmap::new(32, 32, PixelFormat::Rgba8Premul);
+                CpuRenderer::new()
+                    .render(&scene, &mut pixmap.as_target(), &RenderParams::new(32, 32))
+                    .unwrap();
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ golden
+
+fn icons(_bypass_caches: bool) -> Result<Image, String> {
+    // A heart from arcs and curves, a rounded tick from relative lines, and
+    // a ring from two arcs with even-looking non-zero winding.
+    let mut drawing = Drawing::new(96.0, 96.0);
+    drawing.background = Some(Color::WHITE.into());
+    let fill = |text: &str, color: &str| Step::Path {
+        data: text.into(),
+        style: Style::fill(parse_color(color).unwrap()),
+    };
+    drawing.steps.push(fill(
+        "M30 52 C14 40 6 30 6 20 A12 12 0 0 1 30 15 A12 12 0 0 1 54 20 C54 30 46 40 30 52Z",
+        "crimson",
+    ));
+    drawing.steps.push(Step::Path {
+        data: "m58 22 l8 8 l16 -16".into(),
+        style: Style::stroke(otf_2d_engine_draw::Stroke {
+            cap: otf_2d_engine_draw::Cap::Round,
+            join: otf_2d_engine_draw::Join::Round,
+            ..otf_2d_engine_draw::Stroke::new(parse_color("hsl(150 60% 35%)").unwrap(), 5.0)
+        }),
+    });
+    drawing.steps.push(fill(
+        "M48 58 a18 18 0 1 0 0.01 0 Z M48 66 a10 10 0 1 1 -0.01 0 Z",
+        "#0f172acc",
+    ));
+    let rect = PathBuilder::new()
+        .rect(Rect::new(4.0, 82.0, 92.0, 92.0))
+        .build();
+    drawing.steps.push(Step::Path {
+        data: PathData::Path(rect),
+        style: Style::fill(parse_color("rgb(250 204 21 / 70%)").unwrap()),
+    });
+    let mut scene = Scene::new();
+    build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).map_err(|e| e.to_string())?;
+    let mut pixmap = Pixmap::new(96, 96, PixelFormat::Rgba8Premul);
+    CpuRenderer::new()
+        .render(&scene, &mut pixmap.as_target(), &RenderParams::new(96, 96))
+        .map_err(|e| e.to_string())?;
+    Image::from_rgba8(96, 96, pixmap.into_data()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn parse_golden_corpus() {
+    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    suite.register(GoldenCase::new("draw_svg_paths_and_css_colours", icons));
+    suite.run_or_panic();
+}

@@ -11,11 +11,15 @@ use otf_2d_engine_scene::{
     Scene, SceneBuilder, StopsRef, StrokeStyle,
 };
 
+use std::borrow::Cow;
+
+use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
     ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
 };
 use crate::resources::Resources;
+use crate::svg::{PathError, parse_path, parse_path_limited};
 
 /// How much a drawing may ask for (Doc 05 D4).
 ///
@@ -342,18 +346,44 @@ fn check_ellipse(cx: f32, cy: f32, rx: f32, ry: f32, at: &Trail<'_>) -> Result<(
 }
 
 fn check_path_data(data: &PathData, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
-    match data {
+    let too_many = || {
+        at.error(Problem::TooMany {
+            limit: limits.path_commands,
+        })
+    };
+    let parsed;
+    let path = match data {
         PathData::Path(path) => {
             if path.verbs().len() > limits.path_commands {
-                return Err(at.error(Problem::TooMany {
-                    limit: limits.path_commands,
-                }));
+                return Err(too_many());
             }
-            if !path.is_finite() {
-                return Err(at.error(Problem::NotFinite));
-            }
-            Ok(())
+            path
         }
+        // The limit counts the commands written; an arc becomes up to four
+        // curves, which is bounded and not the caller's to count.
+        PathData::Svg(text) => {
+            parsed =
+                parse_path_limited(text, limits.path_commands).map_err(|error| match error {
+                    PathError::TooMany => too_many(),
+                    PathError::Syntax(SyntaxError { offset, reason }) => {
+                        at.error(Problem::Syntax { offset, reason })
+                    }
+                })?;
+            &parsed
+        }
+    };
+    if !path.is_finite() {
+        return Err(at.error(Problem::NotFinite));
+    }
+    Ok(())
+}
+
+/// The path `data` describes. Checked already, so SVG data parses; were it
+/// somehow not to, the result is empty and draws nothing.
+fn path_of(data: &PathData) -> Cow<'_, Path> {
+    match data {
+        PathData::Path(path) => Cow::Borrowed(path),
+        PathData::Svg(text) => Cow::Owned(parse_path(text).unwrap_or_default()),
     }
 }
 
@@ -518,9 +548,7 @@ fn encode_step(
             }
             shape(sb, &builder.build(), style, outer)
         }
-        Step::Path { data, style } => match data {
-            PathData::Path(path) => shape(sb, path, style, outer),
-        },
+        Step::Path { data, style } => shape(sb, &path_of(data), style, outer),
         Step::Image {
             image,
             x,
@@ -769,6 +797,6 @@ fn clip_path(clip: &ClipShape) -> Path {
             radius,
         } => rect_path(*x, *y, *width, *height, radius),
         ClipShape::Ellipse { cx, cy, rx, ry } => ellipse_path(*cx, *cy, *rx, *ry),
-        ClipShape::Path(PathData::Path(path)) => path.clone(),
+        ClipShape::Path(data) => path_of(data).into_owned(),
     }
 }
