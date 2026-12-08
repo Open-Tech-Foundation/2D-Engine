@@ -13,8 +13,9 @@ use otf_2d_engine_scene::{
 
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
+    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
 };
+use crate::resources::Resources;
 
 /// How much a drawing may ask for (Doc 05 D4).
 ///
@@ -49,17 +50,26 @@ impl Default for Limits {
 /// the scene. The only error that can follow a successful check is
 /// [`Problem::Encode`], when the scene runs out of room, and then the scene
 /// holds the steps before the one named.
-pub fn build(drawing: &Drawing, scene: &mut Scene, limits: &Limits) -> Result<(), BuildError> {
-    check(drawing, limits)?;
+pub fn build(
+    drawing: &Drawing,
+    scene: &mut Scene,
+    resources: &Resources<'_>,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    check(drawing, resources, limits)?;
     let mut sb = SceneBuilder::new(scene);
-    encode(drawing, &mut sb)?;
+    encode(drawing, resources, &mut sb)?;
     sb.finish()
         .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))
 }
 
 /// Checks `drawing` without building it: what [`build`] would refuse, it
 /// refuses here.
-pub fn check(drawing: &Drawing, limits: &Limits) -> Result<(), BuildError> {
+pub fn check(
+    drawing: &Drawing,
+    resources: &Resources<'_>,
+    limits: &Limits,
+) -> Result<(), BuildError> {
     let root = Trail::ROOT;
     positive(drawing.width, &root.field("width"))?;
     positive(drawing.height, &root.field("height"))?;
@@ -67,7 +77,14 @@ pub fn check(drawing: &Drawing, limits: &Limits) -> Result<(), BuildError> {
         check_fill(fill, &root.field("background"), limits)?;
     }
     let mut count = 0;
-    check_steps(&drawing.steps, &root.field("steps"), 0, &mut count, limits)
+    let walk = Walk { resources, limits };
+    check_steps(&drawing.steps, &root.field("steps"), 0, &mut count, &walk)
+}
+
+/// What every check further down needs.
+struct Walk<'w, 'r> {
+    resources: &'w Resources<'r>,
+    limits: &'w Limits,
 }
 
 // ------------------------------------------------------------ checking
@@ -175,8 +192,9 @@ fn check_steps(
     at: &Trail<'_>,
     depth: usize,
     count: &mut usize,
-    limits: &Limits,
+    walk: &Walk<'_, '_>,
 ) -> Result<(), BuildError> {
+    let limits = walk.limits;
     for (index, step) in steps.iter().enumerate() {
         let at = at.index(index);
         *count += 1;
@@ -185,7 +203,7 @@ fn check_steps(
                 limit: limits.steps,
             }));
         }
-        check_step(step, &at, depth, count, limits)?;
+        check_step(step, &at, depth, count, walk)?;
     }
     Ok(())
 }
@@ -195,8 +213,9 @@ fn check_step(
     at: &Trail<'_>,
     depth: usize,
     count: &mut usize,
-    limits: &Limits,
+    walk: &Walk<'_, '_>,
 ) -> Result<(), BuildError> {
+    let limits = walk.limits;
     match step {
         Step::Rect {
             x,
@@ -241,6 +260,29 @@ fn check_step(
             check_path_data(data, &at.field("data"), limits)?;
             check_style(style, &at.field("style"), limits)
         }
+        Step::Image {
+            image,
+            x,
+            y,
+            width,
+            height,
+            fit: _,
+            radius,
+            opacity,
+            sampling: _,
+            tag,
+        } => {
+            match walk.resources.image_size(*image) {
+                Some((w, h)) if w > 0 && h > 0 => {}
+                _ => return Err(at.field("image").error(Problem::NoImage)),
+            }
+            check_rect(*x, *y, *width, *height, radius, at)?;
+            fraction(*opacity, &at.field("opacity"))?;
+            if let Some(tag) = tag {
+                check_tag(tag, &at.field("tag"))?;
+            }
+            Ok(())
+        }
         Step::Group {
             steps,
             transform: group_transform,
@@ -262,7 +304,7 @@ fn check_step(
             if let Some(tag) = tag {
                 check_tag(tag, &at.field("tag"))?;
             }
-            check_steps(steps, &at.field("steps"), depth + 1, count, limits)
+            check_steps(steps, &at.field("steps"), depth + 1, count, walk)
         }
     }
 }
@@ -410,7 +452,11 @@ fn check_stroke(stroke: &Stroke, at: &Trail<'_>, limits: &Limits) -> Result<(), 
 
 // ------------------------------------------------------------ encoding
 
-fn encode(drawing: &Drawing, sb: &mut SceneBuilder<'_>) -> Result<(), BuildError> {
+fn encode(
+    drawing: &Drawing,
+    resources: &Resources<'_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), BuildError> {
     let root = Trail::ROOT;
     if let Some(fill) = &drawing.background {
         let at = root.field("background");
@@ -426,23 +472,20 @@ fn encode(drawing: &Drawing, sb: &mut SceneBuilder<'_>) -> Result<(), BuildError
         sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &area)
             .map_err(|e| at.error(Problem::Encode(e)))?;
     }
-    encode_steps(&drawing.steps, &root.field("steps"), Affine::IDENTITY, sb)
-}
-
-fn encode_steps(
-    steps: &[Step],
-    at: &Trail<'_>,
-    outer: Affine,
-    sb: &mut SceneBuilder<'_>,
-) -> Result<(), BuildError> {
-    for (index, step) in steps.iter().enumerate() {
-        let at = at.index(index);
-        encode_step(step, outer, sb).map_err(|e| at.error(Problem::Encode(e)))?;
+    let at = root.field("steps");
+    for (index, step) in drawing.steps.iter().enumerate() {
+        encode_step(step, Affine::IDENTITY, resources, sb)
+            .map_err(|e| at.index(index).error(Problem::Encode(e)))?;
     }
     Ok(())
 }
 
-fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<(), EncodeError> {
+fn encode_step(
+    step: &Step,
+    outer: Affine,
+    resources: &Resources<'_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), EncodeError> {
     match step {
         Step::Rect {
             x,
@@ -478,6 +521,43 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
         Step::Path { data, style } => match data {
             PathData::Path(path) => shape(sb, path, style, outer),
         },
+        Step::Image {
+            image,
+            x,
+            y,
+            width,
+            height,
+            fit,
+            radius,
+            opacity,
+            sampling,
+            tag,
+        } => {
+            // Checked: the image is there and has pixels.
+            let Some(size) = resources.image_size(*image) else {
+                return Ok(());
+            };
+            if *opacity <= 0.0 || *width <= 0.0 || *height <= 0.0 {
+                return Ok(());
+            }
+            let placed = place(size, (*x, *y, *width, *height), *fit);
+            let clipped = placed.overflows || *radius != Radius::None;
+            if let Some(tag) = tag {
+                push_tag(sb, tag)?;
+            }
+            if clipped {
+                let clip = rect_path(*x, *y, *width, *height, radius);
+                sb.push_layer(BlendMode::SrcOver, 1.0, outer, Some(&clip))?;
+            }
+            sb.draw_image(*image, placed.transform.then(outer), *sampling, *opacity)?;
+            if clipped {
+                sb.pop_layer()?;
+            }
+            if tag.is_some() {
+                sb.pop_tag()?;
+            }
+            Ok(())
+        }
         Step::Group {
             steps,
             transform,
@@ -498,18 +578,13 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
             // The tag wraps the layer, so a writer sees the whole group,
             // clip and fade included, as one structure element.
             if let Some(tag) = tag {
-                sb.push_tag(&ContentTag {
-                    role: tag.role.as_deref(),
-                    id: tag.id.as_deref(),
-                    alt: tag.alt.as_deref(),
-                    lang: tag.lang.as_deref(),
-                })?;
+                push_tag(sb, tag)?;
             }
             if layered {
                 sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
             }
             for step in steps {
-                encode_step(step, inner, sb)?;
+                encode_step(step, inner, resources, sb)?;
             }
             if layered {
                 sb.pop_layer()?;
@@ -519,6 +594,48 @@ fn encode_step(step: &Step, outer: Affine, sb: &mut SceneBuilder<'_>) -> Result<
             }
             Ok(())
         }
+    }
+}
+
+fn push_tag(sb: &mut SceneBuilder<'_>, tag: &Tag) -> Result<(), EncodeError> {
+    sb.push_tag(&ContentTag {
+        role: tag.role.as_deref(),
+        id: tag.id.as_deref(),
+        alt: tag.alt.as_deref(),
+        lang: tag.lang.as_deref(),
+    })
+}
+
+/// Where an image lands in its box.
+struct Placed {
+    /// Image pixels to the box's space.
+    transform: Affine,
+    /// Whether it reaches past the box, so must be clipped to it.
+    overflows: bool,
+}
+
+/// Fits an image of `size` pixels into `area` as CSS `object-fit` does,
+/// centred (`object-position: 50% 50%`).
+fn place(size: (u32, u32), area: (f32, f32, f32, f32), fit: Fit) -> Placed {
+    let (image_width, image_height) = (size.0 as f64, size.1 as f64);
+    let (x, y, width, height) = (area.0 as f64, area.1 as f64, area.2 as f64, area.3 as f64);
+    let (across, down) = (width / image_width, height / image_height);
+    let (sx, sy) = match fit {
+        Fit::Fill => (across, down),
+        Fit::Contain => (across.min(down), across.min(down)),
+        Fit::Cover => (across.max(down), across.max(down)),
+        Fit::None => (1.0, 1.0),
+    };
+    let (placed_width, placed_height) = (image_width * sx, image_height * sy);
+    // A placement that reaches past the box by less than this is rounding,
+    // not overflow: a cover fit of an image with the box's own shape.
+    let slack = 1e-9 * width.max(height).max(1.0);
+    Placed {
+        transform: Affine::scale_non_uniform(sx, sy).then(Affine::translate(Vec2::new(
+            x + (width - placed_width) / 2.0,
+            y + (height - placed_height) / 2.0,
+        ))),
+        overflows: placed_width > width + slack || placed_height > height + slack,
     }
 }
 

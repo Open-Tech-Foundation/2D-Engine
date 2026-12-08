@@ -6,7 +6,7 @@
 
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
-use otf_2d_engine_scene::{Cap, Dash, Extend, Join, OverprintMode};
+use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
 
 /// A whole drawing: a size, an optional background and the steps, painted in
 /// order.
@@ -35,8 +35,8 @@ impl Drawing {
 
 /// One thing to draw.
 ///
-/// Images (DA.2) and text boxes (DA.4) join this list in later phases, which
-/// is why it is non-exhaustive.
+/// Text boxes (DA.4) join this list in a later phase, which is why it is
+/// non-exhaustive.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -62,6 +62,24 @@ pub enum Step {
     Line { points: Vec<Point>, style: Style },
     /// Any outline, filled with the non-zero rule.
     Path { data: PathData, style: Style },
+    /// An image from the caller's registry, fitted into the box at
+    /// `(x, y)` as CSS `object-fit` fits it, centred.
+    Image {
+        image: ImageRef,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        fit: Fit,
+        /// Rounds the box's corners; the image is clipped to them.
+        radius: Radius,
+        /// `0..=1`.
+        opacity: f32,
+        sampling: Sampling,
+        /// Alt text belongs here: a figure without it is invisible to a
+        /// screen reader.
+        tag: Option<Tag>,
+    },
     /// Steps drawn together: moved by one transform, cut by one clip and
     /// faded as one.
     Group {
@@ -77,6 +95,21 @@ pub enum Step {
         /// structure element, an SVG element ID (D-65).
         tag: Option<Tag>,
     },
+}
+
+/// How an image fills its box, as CSS `object-fit`. The image is centred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Fit {
+    /// Stretched to the box exactly. The CSS default.
+    #[default]
+    Fill,
+    /// As large as fits whole inside the box, keeping its shape.
+    Contain,
+    /// As small as covers the whole box, keeping its shape; the overflow is
+    /// clipped.
+    Cover,
+    /// At its own size; any overflow is clipped.
+    None,
 }
 
 /// A content tag: what a group is, for tagged PDF (PDF/UA) and SVG. It

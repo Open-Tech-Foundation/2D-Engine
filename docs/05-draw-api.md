@@ -1,6 +1,6 @@
 # 2D-Engine — Drawing API (`otf-2d-engine-draw`)
 
-**Status:** Draft for review · 2026-12-08 · DA.1 core built (no parsers)
+**Status:** Draft for review · 2026-12-08 · DA.1 core and DA.2 built (no parsers yet)
 **Depends on:** Doc 01 §1.1 (front-end crates), Doc 02 (SceneBuilder), TF.1 in Doc 04
 
 ---
@@ -227,7 +227,7 @@ Each phase is part of TF.1 and lands with its golden cases.
 | Phase | Work | Needs | Ready |
 |---|---|---|---|
 | **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Now |
-| **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Now |
+| **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
 | **DA.3** | Blend modes beyond source-over | T6.3 | Later |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | After M4 |
 | **DA.5** | Shadows | T6.4 (blur) | Later |
@@ -255,9 +255,19 @@ revisited before the crate is published.
   shape with neither fill nor stroke, encodes nothing. A step's fill and stroke
   fade together in one layer; a group at full opacity, source-over and with no
   clip adds no layer (D-86).
-- **`build(&drawing, &mut scene, &limits)`** for now: `Resources` joins when
-  images (DA.2) and fonts (DA.4) need it, and the report with them. `check`
-  runs the same validation without building.
+- **`build(&drawing, &mut scene, &resources, &limits)`**. `Resources` holds
+  `images: Option<&dyn ImageSizes>` — only each image's pixel size, which is
+  all fitting needs, so the crate stays off the raster crate (D7); a list of
+  sizes indexed by `ImageRef` or a closure implements it. Fonts and the report
+  join with DA.4. `check` runs the same validation without building.
+- **`Image`** (DA.2) is placed by its box and the transforms of the groups
+  around it; it has no transform of its own. `Fit` follows CSS `object-fit`,
+  centred, and defaults to `Fill`. It is clipped to its box — a layer at full
+  opacity with the box as clip — only when the fit overflows the box or it
+  has a radius; `opacity` goes to `draw_image` itself, so no fading layer. An
+  image the resources do not have, or one with no pixels, is a build error
+  (`steps[2].image: no such image, or it has no pixels`); at render time a
+  missing one would be a `RenderError` (D-85). A `tag` wraps the clip layer.
 - **Units** are scene units. `Drawing` has no unit field yet.
 - **`Stroke::new`** uses SVG's defaults, as the scene's `StrokeStyle::new`
   does: miter joins with limit 4, butt caps.

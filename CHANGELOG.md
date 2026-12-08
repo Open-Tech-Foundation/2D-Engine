@@ -29,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   square corners. Doc 05 lists PDF as a consumer, requires
   per-glyph clusters for text boxes, and ties scene and draw releases
   together.
+- **Image steps in drawings (DA.2).** `Step::Image` places an image from the
+  caller's registry in a box, fitted as CSS `object-fit` fits it — `Fill`,
+  `Contain`, `Cover` or `None`, centred — with rounded corners, opacity,
+  nearest or bilinear sampling, and a tag for alt text. `build` and `check`
+  take `Resources`, which reports each image's size; a missing or empty image
+  is a build error naming the step. Clipped only when the fit overflows or the
+  corners are rounded. Two golden cases; every fit renders identically to the
+  CSS rules written out by hand.
 - **Layers with group opacity (T3.7, D-86).** A layer with alpha below 1
   is drawn into a buffer sized to its own bounds — never the surface — and
   composited down when it closes, so the group fades as one: overlapping

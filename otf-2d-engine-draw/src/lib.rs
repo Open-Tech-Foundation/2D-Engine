@@ -6,7 +6,7 @@
 //! carries its own style, and groups are the only nesting.
 //!
 //! ```
-//! use otf_2d_engine_draw::{build, Color, Drawing, Limits, Radius, Step, Stroke, Style};
+//! use otf_2d_engine_draw::{build, Color, Drawing, Limits, Radius, Resources, Step, Stroke, Style};
 //! use otf_2d_engine_scene::Scene;
 //!
 //! let mut drawing = Drawing::new(320.0, 120.0);
@@ -24,7 +24,7 @@
 //! });
 //!
 //! let mut scene = Scene::new();
-//! build(&drawing, &mut scene, &Limits::default())?;
+//! build(&drawing, &mut scene, &Resources::NONE, &Limits::default())?;
 //! # Ok::<(), otf_2d_engine_draw::BuildError>(())
 //! ```
 //!
@@ -40,11 +40,15 @@
 mod build;
 mod error;
 mod model;
+mod resources;
 
 pub use build::{Limits, build, check};
 pub use error::{BuildError, Problem};
-pub use model::{ClipShape, Drawing, Fill, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag};
+pub use model::{
+    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
+};
+pub use resources::{ImageSizes, Resources};
 
 pub use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 pub use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Vec2};
-pub use otf_2d_engine_scene::{Cap, Dash, Extend, Join, OverprintMode};
+pub use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};

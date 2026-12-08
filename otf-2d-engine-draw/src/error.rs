@@ -44,6 +44,9 @@ pub enum Problem {
     Empty,
     /// A tag with neither a role nor an ID.
     EmptyTag,
+    /// An `Image` step names an image the resources do not have, or one
+    /// with no pixels.
+    NoImage,
     /// A gradient stop's offset is below the one before it.
     StopsOutOfOrder,
     /// More of something than [`Limits`](crate::Limits) allows.
@@ -67,6 +70,7 @@ impl fmt::Display for Problem {
             Problem::NoStops => f.write_str("needs at least 1 stop"),
             Problem::Empty => f.write_str("must not be empty"),
             Problem::EmptyTag => f.write_str("a tag needs a role or an id"),
+            Problem::NoImage => f.write_str("no such image, or it has no pixels"),
             Problem::StopsOutOfOrder => {
                 f.write_str("stop offsets must not decrease along the list")
             }

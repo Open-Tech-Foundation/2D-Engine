@@ -6,11 +6,11 @@
 //! hostile caller sends can panic.
 
 use otf_2d_engine_color::BlendMode;
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Ink, Join,
-    Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor, Radius, Step,
-    Stop, Stroke, Style, Tag, Vec2, build, check,
+    Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef,
+    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor,
+    Radius, Resources, Sampling, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -57,7 +57,7 @@ fn drawing(steps: Vec<Step>) -> Drawing {
 
 fn built(drawing: &Drawing) -> Scene {
     let mut scene = Scene::new();
-    build(drawing, &mut scene, &Limits::default()).expect("builds");
+    build(drawing, &mut scene, &resources(), &Limits::default()).expect("builds");
     scene
 }
 
@@ -80,21 +80,55 @@ fn by_hand(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
     scene
 }
 
-fn render(scene: &Scene) -> Vec<u8> {
-    let mut pixmap = Pixmap::new(SIZE, SIZE, PixelFormat::Rgba8Premul);
+/// The one image in the registry: 24×12, wider than tall so every fit
+/// differs, with a dark rim so its edges show.
+static SIZES: [(u32, u32); 1] = [(PICTURE.0, PICTURE.1)];
+const PICTURE: (u32, u32) = (24, 12);
+
+fn resources() -> Resources<'static> {
+    Resources::images(&SIZES)
+}
+
+fn picture() -> Vec<u8> {
+    let (width, height) = PICTURE;
+    let mut bytes = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
+                bytes.extend([20, 20, 20, 255]);
+            } else {
+                bytes.extend([(x * 10) as u8, (y * 20) as u8, 200, 255]);
+            }
+        }
+    }
+    bytes
+}
+
+fn render_sized(scene: &Scene, size: u32) -> Vec<u8> {
+    let bytes = picture();
+    let views = [ImageView::new(
+        &bytes,
+        PICTURE.0,
+        PICTURE.1,
+        PixelFormat::Rgba8Premul,
+    )];
+    let mut pixmap = Pixmap::new(size, size, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(size, size);
+    params.images = Some(&views);
     CpuRenderer::new()
-        .render(
-            scene,
-            &mut pixmap.as_target(),
-            &RenderParams::new(SIZE, SIZE),
-        )
+        .render(scene, &mut pixmap.as_target(), &params)
         .expect("render");
     pixmap.into_data()
 }
 
+fn render(scene: &Scene) -> Vec<u8> {
+    render_sized(scene, SIZE)
+}
+
 fn error(drawing: &Drawing) -> BuildError {
     let mut scene = Scene::new();
-    let error = build(drawing, &mut scene, &Limits::default()).expect_err("must not build");
+    let error =
+        build(drawing, &mut scene, &resources(), &Limits::default()).expect_err("must not build");
     assert!(scene.is_empty(), "a refused drawing added to the scene");
     error
 }
@@ -513,6 +547,231 @@ fn a_tagged_group_wraps_its_layer_in_the_tag() {
     assert_eq!(built(&ours), hand);
 }
 
+// ------------------------------------------------------------ images
+
+fn image(x: f32, y: f32, width: f32, height: f32, fit: Fit) -> Step {
+    Step::Image {
+        image: ImageRef::new(0),
+        x,
+        y,
+        width,
+        height,
+        fit,
+        radius: Radius::None,
+        opacity: 1.0,
+        sampling: Sampling::Nearest,
+        tag: None,
+    }
+}
+
+/// The scene a person would build for an image fitted into a box, from the
+/// CSS `object-fit` rules written out longhand.
+fn fitted_by_hand(fit: Fit, area: (f64, f64, f64, f64)) -> Scene {
+    let (x, y, width, height) = area;
+    let (w, h) = (PICTURE.0 as f64, PICTURE.1 as f64);
+    let (sx, sy) = match fit {
+        Fit::Fill => (width / w, height / h),
+        Fit::Contain => {
+            let s = (width / w).min(height / h);
+            (s, s)
+        }
+        Fit::Cover => {
+            let s = (width / w).max(height / h);
+            (s, s)
+        }
+        Fit::None => (1.0, 1.0),
+    };
+    let left = x + (width - w * sx) / 2.0;
+    let top = y + (height - h * sy) / 2.0;
+    let overflows = w * sx > width + 1e-6 || h * sy > height + 1e-6;
+    by_hand(|sb| {
+        if overflows {
+            let clip = PathBuilder::new()
+                .rect(Rect::new(x, y, x + width, y + height))
+                .build();
+            sb.push_layer(BlendMode::SrcOver, 1.0, Affine::IDENTITY, Some(&clip))
+                .unwrap();
+        }
+        sb.draw_image(
+            ImageRef::new(0),
+            Affine::scale_non_uniform(sx, sy).then(Affine::translate(Vec2::new(left, top))),
+            Sampling::Nearest,
+            1.0,
+        )
+        .unwrap();
+        if overflows {
+            sb.pop_layer().unwrap();
+        }
+    })
+}
+
+#[test]
+fn every_fit_places_the_image_as_css_object_fit_does() {
+    // The box is square and the picture twice as wide as tall, so each fit
+    // lands differently: stretched, letterboxed, cropped, or at its own size.
+    for (area, unclipped) in [
+        ((10.0, 10.0, 60.0, 60.0), [true, true, false, true]),
+        // Smaller than the picture: at its own size it overflows too.
+        ((30.0, 30.0, 20.0, 8.0), [true, true, false, false]),
+    ] {
+        for (fit, unclipped) in [Fit::Fill, Fit::Contain, Fit::Cover, Fit::None]
+            .into_iter()
+            .zip(unclipped)
+        {
+            let ours = built(&drawing(vec![image(
+                area.0 as f32,
+                area.1 as f32,
+                area.2 as f32,
+                area.3 as f32,
+                fit,
+            )]));
+            assert_eq!(ours.layers().is_empty(), unclipped, "{fit:?} in {area:?}");
+            assert!(
+                render(&ours) == render(&fitted_by_hand(fit, area)),
+                "{fit:?} in {area:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cover_fit_of_the_same_shape_needs_no_clip() {
+    let scene = built(&drawing(vec![image(0.0, 0.0, 48.0, 24.0, Fit::Cover)]));
+    assert!(scene.layers().is_empty());
+}
+
+#[test]
+fn a_rounded_faded_image_in_a_group_is_clipped_in_the_groups_space() {
+    let turn = Affine::rotate_about(0.4, Point::new(48.0, 48.0));
+    let ours = drawing(vec![Step::Group {
+        steps: vec![Step::Image {
+            image: ImageRef::new(0),
+            x: 12.0,
+            y: 30.0,
+            width: 72.0,
+            height: 36.0,
+            fit: Fit::Fill,
+            radius: Radius::All(10.0),
+            opacity: 0.7,
+            sampling: Sampling::Bilinear,
+            tag: Some(Tag {
+                alt: Some("A gradient swatch".into()),
+                ..Tag::role("Figure")
+            }),
+        }],
+        transform: turn,
+        opacity: 1.0,
+        blend: BlendMode::SrcOver,
+        clip: None,
+        tag: None,
+    }]);
+    let hand = by_hand(|sb| {
+        sb.push_tag(&ContentTag {
+            role: Some("Figure"),
+            alt: Some("A gradient swatch"),
+            ..ContentTag::default()
+        })
+        .unwrap();
+        let clip = PathBuilder::new()
+            .rounded_rect(Rect::new(12.0, 30.0, 84.0, 66.0), RectRadii::uniform(10.0))
+            .build();
+        sb.push_layer(BlendMode::SrcOver, 1.0, turn, Some(&clip))
+            .unwrap();
+        sb.draw_image(
+            ImageRef::new(0),
+            Affine::scale(3.0)
+                .then(Affine::translate(Vec2::new(12.0, 30.0)))
+                .then(turn),
+            Sampling::Bilinear,
+            0.7,
+        )
+        .unwrap();
+        sb.pop_layer().unwrap();
+        sb.pop_tag().unwrap();
+    });
+    let ours = built(&ours);
+    assert_eq!(ours, hand);
+    render(&ours);
+}
+
+#[test]
+fn an_image_that_is_not_there_is_an_error() {
+    let missing = drawing(vec![
+        image(0.0, 0.0, 10.0, 10.0, Fit::Fill),
+        Step::Image {
+            image: ImageRef::new(7),
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            fit: Fit::Fill,
+            radius: Radius::None,
+            opacity: 1.0,
+            sampling: Sampling::Nearest,
+            tag: None,
+        },
+    ]);
+    let error = error(&missing);
+    assert_eq!(error.field, "steps[1].image");
+    assert_eq!(error.problem, Problem::NoImage);
+
+    // Without resources, any image step is.
+    let one = drawing(vec![image(0.0, 0.0, 10.0, 10.0, Fit::Fill)]);
+    let mut scene = Scene::new();
+    let error = build(&one, &mut scene, &Resources::NONE, &Limits::default()).unwrap_err();
+    assert_eq!(error.field, "steps[0].image");
+    assert!(scene.is_empty());
+
+    // Nor may it have no pixels.
+    let empty = |_: ImageRef| Some((0, 12));
+    let error = check(&one, &Resources::images(&empty), &Limits::default()).unwrap_err();
+    assert_eq!(error.problem, Problem::NoImage);
+}
+
+fn with(step: Step, change: impl FnOnce(&mut Step)) -> Step {
+    let mut step = step;
+    change(&mut step);
+    step
+}
+
+#[test]
+fn bad_image_fields_name_themselves() {
+    let plain = || image(0.0, 0.0, 10.0, 10.0, Fit::Fill);
+    for (step, field, problem) in [
+        (
+            with(plain(), |s| {
+                if let Step::Image { opacity, .. } = s {
+                    *opacity = 2.0;
+                }
+            }),
+            "steps[0].opacity",
+            Problem::NotAFraction,
+        ),
+        (
+            image(0.0, f32::NAN, 10.0, 10.0, Fit::Fill),
+            "steps[0].y",
+            Problem::NotFinite,
+        ),
+        (
+            image(0.0, 0.0, -10.0, 10.0, Fit::Fill),
+            "steps[0].width",
+            Problem::Negative,
+        ),
+        (
+            with(plain(), |s| {
+                if let Step::Image { tag, .. } = s {
+                    *tag = Some(Tag::default());
+                }
+            }),
+            "steps[0].tag",
+            Problem::EmptyTag,
+        ),
+    ] {
+        let error = error(&drawing(vec![step]));
+        assert_eq!((error.field.as_str(), error.problem), (field, problem));
+    }
+}
+
 // ------------------------------------------------------------ errors
 
 #[test]
@@ -806,7 +1065,10 @@ fn every_bad_field_is_an_error_that_names_it() {
         let error = error(&drawing);
         assert_eq!(error.field, field, "{error}");
         assert_eq!(error.problem, problem, "{error}");
-        assert_eq!(check(&drawing, &Limits::default()), Err(error));
+        assert_eq!(
+            check(&drawing, &resources(), &Limits::default()),
+            Err(error)
+        );
     }
 }
 
@@ -843,7 +1105,7 @@ fn limits_hold() {
     };
     let refused = |drawing: Drawing| {
         let mut scene = Scene::new();
-        let error = build(&drawing, &mut scene, &limits).expect_err("over a limit");
+        let error = build(&drawing, &mut scene, &resources(), &limits).expect_err("over a limit");
         assert!(scene.is_empty());
         error
     };
@@ -865,6 +1127,7 @@ fn limits_hold() {
     build(
         &drawing(vec![one(), group(vec![one()])]),
         &mut scene,
+        &resources(),
         &limits,
     )
     .expect("at the limit");
@@ -999,6 +1262,28 @@ fn any_style() -> BoxedStrategy<Style> {
         .boxed()
 }
 
+fn any_image() -> BoxedStrategy<Step> {
+    (
+        (0u32..2, any_f32(), any_f32(), any_f32()),
+        (any_f32(), any_f32(), 0usize..4),
+    )
+        .prop_map(
+            |((image, x, y, width), (height, opacity, fit))| Step::Image {
+                image: ImageRef::new(image),
+                x,
+                y,
+                width,
+                height,
+                fit: [Fit::Fill, Fit::Contain, Fit::Cover, Fit::None][fit],
+                radius: Radius::All(4.0),
+                opacity,
+                sampling: Sampling::Bilinear,
+                tag: None,
+            },
+        )
+        .boxed()
+}
+
 fn any_step() -> BoxedStrategy<Step> {
     let leaf = prop_oneof![
         (
@@ -1039,6 +1324,11 @@ fn any_step() -> BoxedStrategy<Step> {
             }),
     ]
     .boxed();
+    let leaf = prop_oneof![
+        3 => leaf,
+        1 => any_image(),
+    ]
+    .boxed();
     leaf.prop_recursive(3, 24, 4, |inner| {
         (
             prop::collection::vec(inner, 0..4),
@@ -1072,12 +1362,9 @@ proptest! {
     fn any_drawing_builds_or_is_refused(steps in prop::collection::vec(any_step(), 0..6)) {
         let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
         let mut scene = Scene::new();
-        match build(&drawing, &mut scene, &Limits::default()) {
+        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
             Ok(()) => {
-                let mut pixmap = Pixmap::new(64, 64, PixelFormat::Rgba8Premul);
-                CpuRenderer::new()
-                    .render(&scene, &mut pixmap.as_target(), &RenderParams::new(64, 64))
-                    .expect("a built drawing renders");
+                render_sized(&scene, 64);
             }
             Err(error) => {
                 prop_assert!(scene.is_empty());
@@ -1091,7 +1378,7 @@ proptest! {
 
 fn golden(drawing: Drawing) -> Result<Image, String> {
     let mut scene = Scene::new();
-    build(&drawing, &mut scene, &Limits::default()).map_err(|e| e.to_string())?;
+    build(&drawing, &mut scene, &resources(), &Limits::default()).map_err(|e| e.to_string())?;
     Image::from_rgba8(SIZE, SIZE, render(&scene)).map_err(|e| e.to_string())
 }
 
@@ -1184,7 +1471,39 @@ fn draw_golden_corpus() {
                 stops: stops(), extend: Extend::Pad }),
             ..drawing(vec![rect(24.0, 24.0, 48.0, 48.0, Style::stroke(Stroke::new(Color::WHITE, 6.0)))])
         };
+        draw_image_fits = {
+            // Four 40×40 boxes on grey: fill, contain, cover, none.
+            let mut steps = Vec::new();
+            for (index, fit) in [Fit::Fill, Fit::Contain, Fit::Cover, Fit::None].into_iter().enumerate() {
+                let (x, y) = (4.0 + (index % 2) as f32 * 48.0, 4.0 + (index / 2) as f32 * 48.0);
+                steps.push(rect(x, y, 40.0, 40.0, Style::fill(Color::from_srgb8(230, 230, 230, 255))));
+                steps.push(image(x, y, 40.0, 40.0, fit));
+            }
+            drawing(steps)
+        };
+        draw_image_radius_opacity = drawing(vec![
+            rect(0.0, 40.0, 96.0, 16.0, Style::fill(ink())),
+            Step::Group {
+                steps: vec![Step::Image {
+                    image: ImageRef::new(0),
+                    x: 12.0,
+                    y: 26.0,
+                    width: 72.0,
+                    height: 44.0,
+                    fit: Fit::Cover,
+                    radius: Radius::All(14.0),
+                    opacity: 0.75,
+                    sampling: Sampling::Bilinear,
+                    tag: Some(Tag { alt: Some("A swatch".into()), ..Tag::role("Figure") }),
+                }],
+                transform: Affine::rotate_about(-0.3, Point::new(48.0, 48.0)),
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: None,
+            },
+        ]);
     }
-    assert_eq!(suite.len(), 6);
+    assert_eq!(suite.len(), 8);
     suite.run_or_panic();
 }
