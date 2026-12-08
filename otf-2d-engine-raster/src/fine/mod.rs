@@ -24,6 +24,7 @@
 //! storage, bandwidth and float arithmetic, not the transfer function.
 
 mod dispatch;
+mod float;
 mod gradient;
 mod image;
 mod tables;
@@ -34,6 +35,10 @@ mod avx2;
 use otf_2d_engine_color::{Color, ColorSpace};
 
 pub use dispatch::Simd;
+pub use float::{
+    FloatSolid, composite_layer_f32, encode_f32, float_pixel_at, render_gradient_f32,
+    render_image_f32, render_solid_f32,
+};
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use image::{ImageEdge, ImagePaint};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};

@@ -611,7 +611,7 @@ pub struct RenderParams {
     pub damage:     Option<&[Rect]>,
     /// Caller-supplied. None = single-threaded.
     pub threads:    Option<&ThreadPool>,
-    pub pipeline:   Pipeline,   // Auto | U8 | F32
+    pub pipeline:   Pipeline,   // Auto | U8 | F32 — Auto picks F32 for a float target or wide-gamut colours (D-87)
     /// Doc 01 P5: disables all caching for reference output.
     pub bypass_caches: bool,
     /// The pixels behind the scene's `ImageRef`s (D-84, D-85). Every image

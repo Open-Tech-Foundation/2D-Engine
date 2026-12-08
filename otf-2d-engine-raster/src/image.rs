@@ -95,6 +95,9 @@ impl<'a> ImageView<'a> {
 
     /// Whether the renderer can read every pixel this view describes.
     pub fn check(&self) -> Result<(), ImageError> {
+        if self.format.is_float() {
+            return Err(ImageError::FloatFormat);
+        }
         if self.width == 0 || self.height == 0 {
             return Err(ImageError::Empty {
                 width: self.width,
@@ -155,6 +158,8 @@ pub enum ImageError {
     StrideTooSmall { needed: usize, found: usize },
     /// Fewer bytes than the rows need.
     TooSmall { needed: usize, found: usize },
+    /// Images are 8-bit (D-85); a float pixmap cannot be drawn as one.
+    FloatFormat,
 }
 
 impl fmt::Display for ImageError {
@@ -167,6 +172,7 @@ impl fmt::Display for ImageError {
             Self::TooSmall { needed, found } => {
                 write!(f, "image needs {needed} bytes, got {found}")
             }
+            Self::FloatFormat => f.write_str("images are 8-bit; a float pixmap is not one"),
         }
     }
 }

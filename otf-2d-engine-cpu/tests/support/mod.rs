@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use otf_2d_engine_color::Color;
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_cpu::{CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{Paint, Scene, SceneBuilder};
 use otf_2d_engine_testing::image::Image;
@@ -111,9 +111,78 @@ pub fn render_case_with_tolerance(
 
     {
         let mut target = pixmap.as_target();
-        renderer
+        let stats = renderer
             .render(&scene, &mut target, &params)
             .map_err(|e| format!("render failed: {e}"))?;
+        if stats.pipeline != Pipeline::U8 {
+            return Err(format!("Auto chose {:?} for an sRGB scene", stats.pipeline));
+        }
     }
+    pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())?;
     Image::from_rgba8(width, height, pixmap.into_data()).map_err(|e| format!("{e}"))
+}
+
+/// How far, in 8-bit codes per channel, the `f32` pipeline may land from the
+/// `u8` one on the same scene (T3.8). The `u8` pipeline rounds each paint to
+/// a 12-bit linear level, each layer to a byte and each gradient colour to
+/// the target's byte (D-71); the `f32` one rounds once, at the end.
+pub const PIPELINE_TOLERANCE: u8 = 1;
+
+/// Renders `scene` again with [`Pipeline::F32`] into a `format` target and
+/// checks every channel is within [`PIPELINE_TOLERANCE`] of `u8_pixels`,
+/// the `u8` pipeline's render of it under `params`.
+pub fn pipelines_agree(
+    scene: &Scene,
+    params: &RenderParams<'_>,
+    format: PixelFormat,
+    u8_pixels: &[u8],
+) -> Result<(), String> {
+    let worst = pipeline_difference(scene, params, format, u8_pixels)?;
+    if worst.0 > PIPELINE_TOLERANCE {
+        return Err(format!(
+            "f32 differs from u8 by {} codes at pixel {} (allowed {PIPELINE_TOLERANCE})",
+            worst.0, worst.1
+        ));
+    }
+    Ok(())
+}
+
+/// The largest per-channel difference between the `f32` render and
+/// `u8_pixels`, and the pixel it is at.
+pub fn pipeline_difference(
+    scene: &Scene,
+    params: &RenderParams<'_>,
+    format: PixelFormat,
+    u8_pixels: &[u8],
+) -> Result<(u8, usize), String> {
+    let mut float = Pixmap::new(params.width, params.height, format);
+    let mut params = *params;
+    params.pipeline = Pipeline::F32;
+    let stats = CpuRenderer::new()
+        .render(scene, &mut float.as_target(), &params)
+        .map_err(|e| format!("f32 render failed: {e}"))?;
+    if stats.pipeline != Pipeline::F32 {
+        return Err(format!("asked for F32, ran {:?}", stats.pipeline));
+    }
+    if float.data().len() != u8_pixels.len() {
+        return Err("f32 and u8 renders differ in size".into());
+    }
+    let mut worst = (0u8, 0usize);
+    for (i, (a, b)) in float.data().iter().zip(u8_pixels).enumerate() {
+        let d = a.abs_diff(*b);
+        if d > worst.0 {
+            worst = (d, i / 4);
+        }
+    }
+    if let Ok(path) = std::env::var("OTF_PIPELINE_LOG") {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{} {}", worst.0, scene.content_hash());
+        }
+    }
+    Ok(worst)
 }

@@ -4,7 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use otf_2d_engine_color::Color;
-use otf_2d_engine_raster::{FineTables, ImageView, PixelFormat, TargetMut, encode_color};
+use otf_2d_engine_raster::{FineTables, ImageView, PixelFormat, TargetMut, float_pixel_at};
 
 /// An owned pixel buffer.
 ///
@@ -88,15 +88,13 @@ impl Pixmap {
 
     /// Overwrites every pixel.
     pub fn fill(&mut self, color: Color, tables: &FineTables) {
-        let bytes = encode_color(color, self.format, tables);
-        for pixel in self.data.as_chunks_mut::<4>().0 {
-            *pixel = bytes;
-        }
+        self.as_target().clear(color, tables);
     }
 
-    /// One pixel's bytes, for tests and for inspection.
+    /// One pixel's bytes, for tests and for inspection; `None` outside the
+    /// pixmap and for a float one, which [`Pixmap::pixel_f32`] reads.
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        if x >= self.width || y >= self.height {
+        if x >= self.width || y >= self.height || self.format.is_float() {
             return None;
         }
         let at = (y as usize * self.width as usize + x as usize) * 4;
@@ -106,5 +104,15 @@ impl Pixmap {
             self.data[at + 2],
             self.data[at + 3],
         ])
+    }
+
+    /// One pixel of a [`PixelFormat::Rgba32FPremul`] pixmap: linear,
+    /// premultiplied RGBA, extended sRGB. `None` outside the pixmap and for an
+    /// 8-bit one.
+    pub fn pixel_f32(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        if y >= self.height || !self.format.is_float() {
+            return None;
+        }
+        float_pixel_at(&self.data, self.width, x, y)
     }
 }

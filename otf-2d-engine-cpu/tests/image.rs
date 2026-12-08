@@ -144,9 +144,10 @@ impl<'a> Setup<'a> {
         params.simd = self.simd;
         params.threads = self.threads;
         params.images = self.images;
-        CpuRenderer::new()
-            .render(scene, &mut pixmap.as_target(), &params)
-            .map(|_| ())
+        CpuRenderer::new().render(scene, &mut pixmap.as_target(), &params)?;
+        support::pipelines_agree(scene, &params, self.format, pixmap.data())
+            .expect("u8 and f32 agree");
+        Ok(())
     }
 }
 

@@ -30,6 +30,7 @@
 //! One implementation serves every [`super::Simd`] choice, so I-5 holds by
 //! construction, as it does for gradients.
 
+use otf_2d_engine_color::{alpha8_to_f32, srgb8_to_linear};
 use otf_2d_engine_geom::{Affine, Point};
 use otf_2d_engine_scene::Sampling;
 
@@ -60,6 +61,8 @@ pub struct ImagePaint<'a> {
     edge: ImageEdge,
     /// The draw's alpha as a linear level; [`LINEAR_SCALE`] for none.
     alpha: u32,
+    /// The same unquantized, for the `f32` pipeline.
+    opacity: f32,
     /// Source byte position of R, G and B.
     source: [usize; 3],
     /// Target byte position of R, G and B.
@@ -86,6 +89,7 @@ impl<'a> ImagePaint<'a> {
         if !inverse.as_coefficients().iter().all(|c| c.is_finite()) {
             return None;
         }
+        let opacity = alpha;
         let alpha = quantize(alpha);
         if alpha == 0 {
             return None;
@@ -96,6 +100,7 @@ impl<'a> ImagePaint<'a> {
             sampling,
             edge,
             alpha,
+            opacity,
             source: view.format.channel_order(),
             target: format.channel_order(),
         })
@@ -121,6 +126,25 @@ impl<'a> ImagePaint<'a> {
             }
         }
         Some(levels)
+    }
+
+    /// The paint at pixel `(x, y)` for the `f32` pipeline: premultiplied
+    /// linear RGBA, the sampled bytes decoded without a fixed-point step and
+    /// faded by the unquantized alpha; `None` where nothing is painted.
+    #[inline]
+    pub(super) fn color_f32_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        let p = self.inverse * Point::new(x as f64 + 0.5, y as f64 + 0.5);
+        let texel = self.sample(p.x, p.y)?;
+        if texel == [0; 4] {
+            return None;
+        }
+        let opacity = self.opacity.clamp(0.0, 1.0);
+        Some([
+            srgb8_to_linear(texel[self.source[0]]) * opacity,
+            srgb8_to_linear(texel[self.source[1]]) * opacity,
+            srgb8_to_linear(texel[self.source[2]]) * opacity,
+            alpha8_to_f32(texel[3]) * opacity,
+        ])
     }
 
     /// The stored bytes at image-space point `(u, v)`, in source byte order.

@@ -1,0 +1,359 @@
+//! Stage 6 for the `f32` pipeline (T3.8, D-87).
+//!
+//! The same strips and clip masks as the `u8` pipeline, composited into
+//! [`PixelFormat::Rgba32FPremul`] pixels: linear light, premultiplied,
+//! extended sRGB, kept as `f32` from paint to pixel with no fixed-point
+//! level and no byte in between. Accuracy is the point, not speed: wide
+//! gamut survives (components outside `0..=1`), and many layers of
+//! translucency do not lose a code per layer.
+//!
+//! # Bit-identical for every kernel choice (I-5)
+//!
+//! There is one scalar implementation, and every [`Simd`] choice runs it, as
+//! gradients and images do in the `u8` pipeline. Each pixel is computed from
+//! its own coordinates in a fixed order of operations, with no fused
+//! multiply-add, so neither the kernel choice nor the thread schedule can
+//! change a bit. A vectorised kernel is later work, measured against this one.
+
+use otf_2d_engine_color::{Color, ColorSpace, f32_to_alpha8, linear_to_srgb8};
+
+use super::{FineStats, GradientPaint, ImagePaint, Simd, count, dispatch_bands};
+use crate::mask::{CoverageMask, mul_coverage};
+#[cfg(any(doc, test))]
+use crate::pixels::PixelFormat;
+use crate::pixels::TargetMut;
+use crate::strips::{StripKind, Strips};
+use crate::threads::ThreadPool;
+
+/// Bytes in one float pixel.
+const PIXEL: usize = 16;
+
+/// A paint that supplies premultiplied linear RGBA at each pixel.
+pub(crate) trait FloatSource: Sync {
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]>;
+}
+
+/// A solid colour for the `f32` pipeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloatSolid {
+    /// Premultiplied linear RGBA, extended sRGB.
+    color: [f32; 4],
+}
+
+impl FloatSolid {
+    /// Converts `color` to sRGB primaries without clamping.
+    pub fn new(color: Color) -> FloatSolid {
+        FloatSolid {
+            color: color.convert_to(ColorSpace::Srgb).to_premul(),
+        }
+    }
+}
+
+impl FloatSource for FloatSolid {
+    #[inline]
+    fn color_at(&self, _: u32, _: u32) -> Option<[f32; 4]> {
+        (self.color[3] > 0.0).then_some(self.color)
+    }
+}
+
+impl FloatSource for GradientPaint<'_> {
+    #[inline]
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        self.color_f32_at(x, y)
+    }
+}
+
+impl FloatSource for ImagePaint<'_> {
+    #[inline]
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        self.color_f32_at(x, y)
+    }
+}
+
+/// Composites a solid colour through `strips` into a float `target`, under
+/// `mask` when the draw has a non-rectangular clip.
+pub fn render_solid_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &FloatSolid,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render(target, strips, paint, mask, simd, pool)
+}
+
+/// Composites a gradient into a float `target`.
+pub fn render_gradient_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &GradientPaint<'_>,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render(target, strips, paint, mask, simd, pool)
+}
+
+/// Composites an image into a float `target`.
+pub fn render_image_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &ImagePaint<'_>,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render(target, strips, paint, mask, simd, pool)
+}
+
+fn render<P: FloatSource>(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &P,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    if !target.format().is_float() {
+        return FineStats::default();
+    }
+    let simd = simd.resolve();
+    let width = target.width();
+    let stats = count(strips, width, false, simd);
+    let band_height = strips.geometry().height as u32;
+    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
+        render_band(rows, stride, width, band_height, strips, paint, mask, band);
+    });
+    stats
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_band<P: FloatSource>(
+    rows: &mut [u8],
+    stride: usize,
+    width: u32,
+    band_height: u32,
+    strips: &Strips<'_>,
+    paint: &P,
+    mask: Option<&CoverageMask>,
+    band: u32,
+) {
+    let available = rows.len() / stride.max(1);
+    for strip in strips.band_strips(band) {
+        let alphas = strips.strip_alphas(strip);
+        let span_width = strip.width.min(width.saturating_sub(strip.x));
+        if span_width == 0 {
+            continue;
+        }
+        for row in 0..(strip.rows as usize).min(available) {
+            let start = row * stride + strip.x as usize * PIXEL;
+            let end = start + span_width as usize * PIXEL;
+            let Some(span) = rows.get_mut(start..end) else {
+                continue;
+            };
+            let y = band * band_height + row as u32;
+            let row_alphas = match strip.kind {
+                StripKind::Uniform { .. } => match alphas.get(row) {
+                    Some(&0) | None => continue,
+                    Some(alpha) => core::slice::from_ref(alpha),
+                },
+                StripKind::Alpha { .. } => {
+                    let row_start = row * strip.width as usize;
+                    match alphas.get(row_start..row_start + span_width as usize) {
+                        Some(coverage) => coverage,
+                        None => continue,
+                    }
+                }
+            };
+            for (column, pixel) in span.as_chunks_mut::<PIXEL>().0.iter_mut().enumerate() {
+                let alpha = if row_alphas.len() == 1 {
+                    row_alphas[0]
+                } else {
+                    row_alphas[column]
+                };
+                let x = strip.x + column as u32;
+                let alpha = match mask {
+                    Some(mask) => mul_coverage(alpha, mask.at(x, y)),
+                    None => alpha,
+                };
+                if alpha == 0 {
+                    continue;
+                }
+                if let Some(color) = paint.color_at(x, y) {
+                    blend(pixel, color, alpha as f32 / 255.0);
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn load(pixel: &[u8; PIXEL]) -> [f32; 4] {
+    let channel = |i: usize| {
+        f32::from_ne_bytes([
+            pixel[i * 4],
+            pixel[i * 4 + 1],
+            pixel[i * 4 + 2],
+            pixel[i * 4 + 3],
+        ])
+    };
+    [channel(0), channel(1), channel(2), channel(3)]
+}
+
+#[inline]
+fn store(pixel: &mut [u8; PIXEL], color: [f32; 4]) {
+    for (channel, value) in color.iter().enumerate() {
+        pixel[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+}
+
+/// Source-over of premultiplied `color` at coverage `coverage`.
+#[inline]
+fn blend(pixel: &mut [u8; PIXEL], color: [f32; 4], coverage: f32) {
+    let under = load(pixel);
+    let alpha = color[3] * coverage;
+    let keep = 1.0 - alpha;
+    let mut out = [0.0f32; 4];
+    for channel in 0..3 {
+        out[channel] = color[channel] * coverage + under[channel] * keep;
+    }
+    out[3] = alpha + under[3] * keep;
+    store(pixel, out);
+}
+
+/// Composites a float layer's pixels down onto a float `target` with group
+/// opacity (T3.7's composite for the `f32` pipeline). `layer` holds
+/// `width × height` packed [`PixelFormat::Rgba32FPremul`] pixels landing at
+/// `(x, y)`. Returns the pixels blended.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_layer_f32(
+    target: &mut TargetMut<'_>,
+    x: u32,
+    y: u32,
+    layer: &[u8],
+    width: u32,
+    height: u32,
+    alpha: f32,
+) -> usize {
+    if !target.format().is_float() || alpha.is_nan() || alpha <= 0.0 {
+        return 0;
+    }
+    let alpha = alpha.min(1.0);
+    let columns = width.min(target.width().saturating_sub(x)) as usize;
+    let mut blended = 0;
+    for row in 0..height {
+        let Some(destination) = target.row_mut(y.saturating_add(row)) else {
+            break;
+        };
+        let start = row as usize * width as usize * PIXEL;
+        let (Some(source), Some(destination)) = (
+            layer.get(start..start + columns * PIXEL),
+            destination.get_mut(x as usize * PIXEL..(x as usize + columns) * PIXEL),
+        ) else {
+            continue;
+        };
+        let pairs = source
+            .as_chunks::<PIXEL>()
+            .0
+            .iter()
+            .zip(destination.as_chunks_mut::<PIXEL>().0);
+        for (source, pixel) in pairs {
+            if source.iter().all(|&byte| byte == 0) {
+                continue;
+            }
+            let color = load(source);
+            blend(pixel, color, alpha);
+            blended += 1;
+        }
+    }
+    blended
+}
+
+/// Encodes a float picture into an 8-bit `target` of the same size: each
+/// pixel clamped into sRGB and premultiplied range, then written as the
+/// target's bytes (D-32) — the one rounding the `f32` pipeline makes on the
+/// way to an 8-bit target. `source` holds packed
+/// [`PixelFormat::Rgba32FPremul`] rows.
+pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
+    let format = target.format();
+    if format.is_float() {
+        return;
+    }
+    let order = format.channel_order();
+    let width = target.width() as usize;
+    for y in 0..target.height() {
+        let start = y as usize * width * PIXEL;
+        let (Some(source), Some(row)) =
+            (source.get(start..start + width * PIXEL), target.row_mut(y))
+        else {
+            continue;
+        };
+        let pairs = source
+            .as_chunks::<PIXEL>()
+            .0
+            .iter()
+            .zip(row.as_chunks_mut::<4>().0);
+        for (source, out) in pairs {
+            let [r, g, b, a] = load(source);
+            let a = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
+            let channel = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, a) };
+            let rgb = [channel(r), channel(g), channel(b)];
+            for (channel, &slot) in order.iter().enumerate() {
+                out[slot] = linear_to_srgb8(rgb[channel]);
+            }
+            out[3] = f32_to_alpha8(a);
+        }
+    }
+}
+
+/// One float pixel, for tests and inspection: premultiplied linear RGBA.
+pub fn float_pixel_at(data: &[u8], width: u32, x: u32, y: u32) -> Option<[f32; 4]> {
+    if x >= width {
+        return None;
+    }
+    let start = (y as usize * width as usize + x as usize) * PIXEL;
+    let bytes: &[u8; PIXEL] = data.get(start..start + PIXEL)?.try_into().ok()?;
+    Some(load(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pixel_round_trips_through_its_bytes() {
+        let mut pixel = [0u8; PIXEL];
+        let color = [0.25, -0.5, 1.75, 0.5];
+        store(&mut pixel, color);
+        assert_eq!(load(&pixel), color);
+    }
+
+    #[test]
+    fn source_over_at_partial_coverage() {
+        let mut pixel = [0u8; PIXEL];
+        store(&mut pixel, [1.0, 1.0, 1.0, 1.0]);
+        blend(&mut pixel, [0.0, 0.0, 0.5, 0.5], 0.5);
+        // Alpha 0.25 lands: 0.75 of white stays, plus a quarter-strength blue.
+        assert_eq!(load(&pixel), [0.75, 0.75, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn encoding_clamps_into_premultiplied_srgb() {
+        let mut source = [0u8; PIXEL];
+        store(&mut source, [1.5, -0.25, 0.5, 0.5]);
+        let mut bytes = [0u8; 4];
+        let mut target = TargetMut::new(&mut bytes, 1, 1, PixelFormat::Rgba8Premul).unwrap();
+        encode_f32(&source, &mut target);
+        // Red clamps to alpha (0.5), green to zero; blue is in range.
+        assert_eq!(
+            bytes,
+            [
+                linear_to_srgb8(0.5),
+                0,
+                linear_to_srgb8(0.5),
+                f32_to_alpha8(0.5)
+            ]
+        );
+    }
+}

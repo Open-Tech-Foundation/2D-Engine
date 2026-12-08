@@ -6,16 +6,17 @@ use alloc::vec::Vec;
 use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::{
-    Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
+    Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
     GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
     PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, Simd,
     SolidPaint, Striper, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_layer,
-    render_gradient, render_image, render_solid_masked, render_solid_paint,
+    composite_layer_f32, encode_f32, render_gradient, render_gradient_f32, render_image,
+    render_image_f32, render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
     Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL,
     PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene, Sampling, Scene,
-    StrokeDesc, TransformRef, color_from_record,
+    StrokeDesc, TransformRef, color_from_record, color_space_from_u32,
 };
 
 /// The CPU renderer: stage 2 and the CPU backend.
@@ -90,6 +91,86 @@ impl CpuBackend {
 }
 
 impl CpuBackend {
+    /// Clears `target` and draws every resolved draw into it, layers and
+    /// all. The target's format picks the pipeline's stage 6: float for
+    /// [`PixelFormat::Rgba32FPremul`], bytes otherwise.
+    fn draw_all(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        target: &mut TargetMut<'_>,
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
+        target.clear(params.base_color, &self.tables);
+
+        self.mask_clip = None;
+
+        let mut layers = core::mem::take(&mut *self.layers);
+        layers.open.clear();
+        let draws = resolved.draws();
+        let mut index = 0;
+        while let Some(draw) = draws.get(index) {
+            index += 1;
+            match draw.kind {
+                ResolvedKind::BeginLayer { layer } => {
+                    let Some(desc) = resolved.layers().get(layer as usize) else {
+                        continue;
+                    };
+                    // The draw after this layer's `EndLayer`.
+                    let past = (desc.first_draw as usize)
+                        .saturating_add(desc.draw_len as usize)
+                        .max(index);
+                    let alpha = desc.alpha;
+                    if alpha.is_nan() || alpha <= 0.0 {
+                        // Faded to nothing: nothing inside can show.
+                        index = past;
+                        continue;
+                    }
+                    if alpha >= 1.0 {
+                        // Source-over at full opacity composites exactly as
+                        // its draws would on their own: no buffer (D-86).
+                        continue;
+                    }
+                    let within = layers.open.last().map_or(
+                        Rect::new(0.0, 0.0, params.width as f64, params.height as f64),
+                        OpenLayer::device_rect,
+                    );
+                    let region = desc.bounds.intersect(within);
+                    if region.is_empty() {
+                        index = past;
+                        continue;
+                    }
+                    layers.open_layer(layer, pixel_bounds(region), alpha, target.format());
+                    self.mask_clip = None;
+                }
+                ResolvedKind::EndLayer { layer } => {
+                    if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                        stats.layers_composited += 1;
+                        self.mask_clip = None;
+                    }
+                }
+                _ => match layers.open.last().copied() {
+                    None => self.render_draw(resolved, draw, target, (0, 0), params, simd, stats),
+                    Some(open) => {
+                        let mut buffer = open.target(&mut layers.buffers);
+                        self.render_draw(
+                            resolved,
+                            draw,
+                            &mut buffer,
+                            (open.x, open.y),
+                            params,
+                            simd,
+                            stats,
+                        );
+                    }
+                },
+            }
+        }
+        *self.layers = layers;
+    }
+
     /// Stages 3 to 6 for one draw, into `target`, whose top-left pixel is
     /// device pixel `origin`: the surface itself, or a layer's buffer.
     ///
@@ -159,7 +240,7 @@ impl CpuBackend {
                 }
             },
         };
-        let Some(paint) = draw_paint(resolved, draw, target, &self.tables, params.cmyk) else {
+        let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
             stats.draws_skipped += 1;
             return;
         };
@@ -255,15 +336,29 @@ impl CpuBackend {
         if masked {
             stats.draws_masked += 1;
         }
+        let float = target.format().is_float();
         let fine = match paint {
-            DrawPaint::Solid(paint) => match mask {
-                None => {
-                    render_solid_paint(target, &strips, &paint, &self.tables, simd, params.threads)
-                }
+            DrawPaint::Solid(color) if float => render_solid_f32(
+                target,
+                &strips,
+                &FloatSolid::new(color),
+                mask,
+                simd,
+                params.threads,
+            ),
+            DrawPaint::Solid(color) => match mask {
+                None => render_solid_paint(
+                    target,
+                    &strips,
+                    &SolidPaint::new(color, target.format(), &self.tables),
+                    &self.tables,
+                    simd,
+                    params.threads,
+                ),
                 Some(mask) => render_solid_masked(
                     target,
                     &strips,
-                    &paint,
+                    &SolidPaint::new(color, target.format(), &self.tables),
                     mask,
                     &self.tables,
                     simd,
@@ -288,6 +383,9 @@ impl CpuBackend {
                 );
                 match GradientPaint::new(geometry, extend, transform, &self.stops, target.format())
                 {
+                    Some(gradient) if float => {
+                        render_gradient_f32(target, &strips, &gradient, mask, simd, params.threads)
+                    }
                     Some(gradient) => render_gradient(
                         target,
                         &strips,
@@ -326,6 +424,9 @@ impl CpuBackend {
                         ImagePaint::new(view, transform, sampling, alpha, edge, target.format())
                     });
                 match paint {
+                    Some(paint) if float => {
+                        render_image_f32(target, &strips, &paint, mask, simd, params.threads)
+                    }
                     Some(paint) => render_image(
                         target,
                         &strips,
@@ -363,10 +464,6 @@ impl RasterBackend for CpuBackend {
                 found: (target.width(), target.height()),
             });
         }
-        match params.pipeline {
-            Pipeline::Auto | Pipeline::U8 => {}
-            other => return Err(RenderError::UnsupportedPipeline(other)),
-        }
         if let Some(table) = params.cmyk {
             table.validate().map_err(RenderError::InvalidCmykTable)?;
         }
@@ -378,76 +475,30 @@ impl RasterBackend for CpuBackend {
             ..RenderStats::default()
         };
 
-        target.clear(params.base_color, &self.tables);
-
+        stats.pipeline = choose_pipeline(params, target.format(), resolved.scene())?;
         stats.draws_culled = resolved.stats().culled;
-        self.mask_clip = None;
-
-        let mut layers = core::mem::take(&mut *self.layers);
-        layers.open.clear();
-        let draws = resolved.draws();
-        let mut index = 0;
-        while let Some(draw) = draws.get(index) {
-            index += 1;
-            match draw.kind {
-                ResolvedKind::BeginLayer { layer } => {
-                    let Some(desc) = resolved.layers().get(layer as usize) else {
-                        continue;
-                    };
-                    // The draw after this layer's `EndLayer`.
-                    let past = (desc.first_draw as usize)
-                        .saturating_add(desc.draw_len as usize)
-                        .max(index);
-                    let alpha = desc.alpha;
-                    if alpha.is_nan() || alpha <= 0.0 {
-                        // Faded to nothing: nothing inside can show.
-                        index = past;
-                        continue;
-                    }
-                    if alpha >= 1.0 {
-                        // Source-over at full opacity composites exactly as
-                        // its draws would on their own: no buffer (D-86).
-                        continue;
-                    }
-                    let within = layers.open.last().map_or(
-                        Rect::new(0.0, 0.0, params.width as f64, params.height as f64),
-                        OpenLayer::device_rect,
-                    );
-                    let region = desc.bounds.intersect(within);
-                    if region.is_empty() {
-                        index = past;
-                        continue;
-                    }
-                    layers.open_layer(layer, pixel_bounds(region), alpha);
-                    self.mask_clip = None;
-                }
-                ResolvedKind::EndLayer { layer } => {
-                    if layers.open.last().is_some_and(|open| open.layer == layer) {
-                        stats.alpha_pixels += layers.close_layer(target, &self.tables);
-                        stats.layers_composited += 1;
-                        self.mask_clip = None;
-                    }
-                }
-                _ => match layers.open.last().copied() {
-                    None => {
-                        self.render_draw(resolved, draw, target, (0, 0), params, simd, &mut stats)
-                    }
-                    Some(open) => {
-                        let mut buffer = open.target(&mut layers.buffers, target.format());
-                        self.render_draw(
-                            resolved,
-                            draw,
-                            &mut buffer,
-                            (open.x, open.y),
-                            params,
-                            simd,
-                            &mut stats,
-                        );
-                    }
-                },
+        if stats.pipeline == Pipeline::F32 && !target.format().is_float() {
+            // An 8-bit target under the f32 pipeline: draw into a float
+            // working buffer, kept across frames, and encode it once at the
+            // end (D-87).
+            let mut work = core::mem::take(&mut self.layers.float_work);
+            let len = params.width as usize
+                * params.height as usize
+                * PixelFormat::Rgba32FPremul.bytes_per_pixel();
+            work.resize(len, 0);
+            if let Ok(mut float_target) = TargetMut::new(
+                &mut work,
+                params.width,
+                params.height,
+                PixelFormat::Rgba32FPremul,
+            ) {
+                self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
+            encode_f32(&work, target);
+            self.layers.float_work = work;
+        } else {
+            self.draw_all(resolved, target, params, simd, &mut stats);
         }
-        *self.layers = layers;
 
         stats.peak_memory = self.memory_usage();
         Ok(stats)
@@ -456,6 +507,7 @@ impl RasterBackend for CpuBackend {
     fn capabilities(&self) -> Capabilities {
         let mut capabilities = Capabilities::NONE;
         capabilities.u8_pipeline = true;
+        capabilities.f32_pipeline = true;
         capabilities.path_clips = true;
         capabilities.strokes = true;
         capabilities.gradients = true;
@@ -505,6 +557,39 @@ fn cap_from(discriminant: u32) -> Cap {
     }
 }
 
+/// The pipeline a render runs (D-87).
+fn choose_pipeline(
+    params: &RenderParams<'_>,
+    format: PixelFormat,
+    scene: &Scene,
+) -> Result<Pipeline, RenderError> {
+    match params.pipeline {
+        Pipeline::U8 if format.is_float() => Err(RenderError::PipelineTarget {
+            pipeline: Pipeline::U8,
+            format,
+        }),
+        Pipeline::U8 => Ok(Pipeline::U8),
+        Pipeline::F32 => Ok(Pipeline::F32),
+        Pipeline::Auto if format.is_float() || wide_gamut(params, scene) => Ok(Pipeline::F32),
+        Pipeline::Auto => Ok(Pipeline::U8),
+        other => Err(RenderError::UnsupportedPipeline(other)),
+    }
+}
+
+/// Whether any colour the render draws with is outside sRGB's own space: a
+/// paint or stop recorded in Display P3 or Rec.2020, the base colour, or a
+/// CMYK table converting into one while the scene has print colours.
+fn wide_gamut(params: &RenderParams<'_>, scene: &Scene) -> bool {
+    let wide = |code: u32| color_space_from_u32(code) != ColorSpace::Srgb;
+    params.base_color.space != ColorSpace::Srgb
+        || (params
+            .cmyk
+            .is_some_and(|table| table.space != ColorSpace::Srgb)
+            && !scene.print_colors().is_empty())
+        || scene.paints().iter().any(|paint| wide(paint.color_space))
+        || scene.stops().iter().any(|stop| wide(stop.color_space))
+}
+
 /// Offscreen buffers for layers with group opacity (Doc 01 stage 7, D-86).
 ///
 /// One buffer per nesting depth, kept across frames: a layer is drawn into
@@ -514,6 +599,8 @@ fn cap_from(discriminant: u32) -> Cap {
 #[derive(Debug, Default)]
 struct LayerStack {
     buffers: Vec<Vec<u8>>,
+    /// The `f32` pipeline's working picture for an 8-bit target (D-87).
+    float_work: Vec<u8>,
     /// The layers open now, innermost last; layer `i` draws into
     /// `buffers[i]`.
     open: Vec<OpenLayer>,
@@ -532,6 +619,8 @@ struct OpenLayer {
     alpha: f32,
     /// Which of the stack's buffers it draws into.
     slot: usize,
+    /// The destination's format, which the buffer shares: 8-bit or float.
+    format: PixelFormat,
 }
 
 impl OpenLayer {
@@ -545,17 +634,17 @@ impl OpenLayer {
     }
 
     fn len(&self) -> usize {
-        self.width as usize * self.height as usize * 4
+        self.width as usize * self.height as usize * self.format.bytes_per_pixel()
     }
 
     /// The buffer as a render target.
-    fn target<'b>(&self, buffers: &'b mut [Vec<u8>], format: PixelFormat) -> TargetMut<'b> {
+    fn target<'b>(&self, buffers: &'b mut [Vec<u8>]) -> TargetMut<'b> {
         let len = self.len();
         TargetMut::new(
             &mut buffers[self.slot][..len],
             self.width,
             self.height,
-            format,
+            self.format,
         )
         .expect("a layer buffer is sized for its layer")
     }
@@ -564,7 +653,7 @@ impl OpenLayer {
 impl LayerStack {
     /// Opens `layer` over `region`, which is whole pixels inside the
     /// surface, with a cleared buffer.
-    fn open_layer(&mut self, layer: u32, region: Rect, alpha: f32) {
+    fn open_layer(&mut self, layer: u32, region: Rect, alpha: f32, format: PixelFormat) {
         let slot = self.open.len();
         if self.buffers.len() <= slot {
             self.buffers.push(Vec::new());
@@ -577,6 +666,7 @@ impl LayerStack {
             height: region.height() as u32,
             alpha,
             slot,
+            format,
         };
         let buffer = &mut self.buffers[slot];
         buffer.clear();
@@ -590,28 +680,16 @@ impl LayerStack {
         let Some(child) = self.open.pop() else {
             return 0;
         };
-        let format = target.format();
         let (below, above) = self.buffers.split_at_mut(child.slot);
         let pixels = &above[0][..child.len()];
-        match self.open.last() {
-            None => composite_layer(
-                target,
-                child.x,
-                child.y,
-                pixels,
-                child.width,
-                child.height,
-                child.alpha,
-                tables,
-            ),
-            Some(parent) => {
-                // Inside its parent's bounds, since a layer's bounds are
-                // part of its parent's.
-                let mut parent_target = parent.target(below, format);
+        let composite = |onto: &mut TargetMut<'_>, x: u32, y: u32| {
+            if onto.format().is_float() {
+                composite_layer_f32(onto, x, y, pixels, child.width, child.height, child.alpha)
+            } else {
                 composite_layer(
-                    &mut parent_target,
-                    child.x.saturating_sub(parent.x),
-                    child.y.saturating_sub(parent.y),
+                    onto,
+                    x,
+                    y,
                     pixels,
                     child.width,
                     child.height,
@@ -619,11 +697,25 @@ impl LayerStack {
                     tables,
                 )
             }
+        };
+        match self.open.last() {
+            None => composite(target, child.x, child.y),
+            Some(parent) => {
+                // Inside its parent's bounds, since a layer's bounds are
+                // part of its parent's.
+                let mut parent_target = parent.target(below);
+                composite(
+                    &mut parent_target,
+                    child.x.saturating_sub(parent.x),
+                    child.y.saturating_sub(parent.y),
+                )
+            }
         }
     }
 
     fn memory_usage(&self) -> usize {
         self.buffers.iter().map(Vec::capacity).sum::<usize>()
+            + self.float_work.capacity()
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
     }
@@ -744,7 +836,8 @@ fn build_mask(
 
 /// A draw's paint, as stage 6 takes it.
 enum DrawPaint<'a> {
-    Solid(SolidPaint),
+    /// In sRGB primaries, unclamped; prepared for the pipeline at stage 6.
+    Solid(Color),
     /// Stops are prepared at stage 6, into the renderer's reused buffer.
     Gradient {
         geometry: GradientGeometry,
@@ -776,8 +869,6 @@ fn print_to_rgb(
 fn draw_paint<'a>(
     resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
-    target: &TargetMut<'_>,
-    tables: &FineTables,
     cmyk: Option<&CmykConversion<'_>>,
 ) -> Option<DrawPaint<'a>> {
     let desc = draw
@@ -792,11 +883,7 @@ fn draw_paint<'a>(
             } else {
                 print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
             };
-            Some(DrawPaint::Solid(SolidPaint::new(
-                color.convert_to(ColorSpace::Srgb),
-                target.format(),
-                tables,
-            )))
+            Some(DrawPaint::Solid(color.convert_to(ColorSpace::Srgb)))
         }
         PaintKind::LinearGradient => Some(DrawPaint::Gradient {
             geometry: GradientGeometry::Linear {

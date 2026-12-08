@@ -311,7 +311,7 @@ fn the_cpu_backend_checks_the_target_through_the_renderer() {
 #[test]
 fn the_cpu_backend_says_what_it_draws() {
     let capabilities = CpuBackend::new().capabilities();
-    assert!(capabilities.u8_pipeline && !capabilities.f32_pipeline);
+    assert!(capabilities.u8_pipeline && capabilities.f32_pipeline);
     assert!(capabilities.path_clips && capabilities.strokes && capabilities.gradients);
     assert!(capabilities.threads && capabilities.images && capabilities.layers);
     // Not yet: M4.

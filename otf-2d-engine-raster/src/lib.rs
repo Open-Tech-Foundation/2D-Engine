@@ -29,14 +29,16 @@ pub use backend::{
 };
 pub use binning::{BinStats, Binner, SurfaceSize, TileBins, TileEntry, TileGeometry};
 pub use fine::{
-    FineStats, FineTables, GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint,
-    LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT, Simd, SolidPaint, composite_layer, render_gradient,
-    render_image, render_solid, render_solid_masked, render_solid_paint,
+    FineStats, FineTables, FloatSolid, GradientGeometry, GradientPaint, GradientStop, ImageEdge,
+    ImagePaint, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT, Simd, SolidPaint, composite_layer,
+    composite_layer_f32, encode_f32, float_pixel_at, render_gradient, render_gradient_f32,
+    render_image, render_image_f32, render_solid, render_solid_f32, render_solid_masked,
+    render_solid_paint,
 };
 pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
 pub use image::{ImageError, ImageSource, ImageView};
 pub use mask::CoverageMask;
-pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color};
+pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color, float_pixel};
 pub use segment::Segment;
 pub use strips::{Strip, StripKind, StripStats, Striper, Strips};
 pub use stroke::{DashSpec, MAX_DASH_VERTICES, StrokeSpec};

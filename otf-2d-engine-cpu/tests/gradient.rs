@@ -5,6 +5,8 @@
 //! interpolation rule is D-71: premultiplied, gamma-encoded sRGB, rounded to
 //! the target byte, then composited in linear light.
 
+mod support;
+
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
@@ -62,6 +64,8 @@ fn render_with(
     CpuRenderer::new()
         .render(&scene, &mut pixmap.as_target(), &params)
         .expect("render");
+    support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
+        .expect("u8 and f32 agree");
     Render {
         width,
         data: pixmap.into_data(),

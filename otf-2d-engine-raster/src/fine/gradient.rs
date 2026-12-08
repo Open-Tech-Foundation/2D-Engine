@@ -31,7 +31,7 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_color::{Color, ColorSpace, linear_to_srgb};
+use otf_2d_engine_color::{Color, ColorSpace, linear_to_srgb, srgb_to_linear};
 use otf_2d_engine_geom::{Affine, Point};
 use otf_2d_engine_scene::Extend;
 
@@ -47,6 +47,9 @@ pub struct GradientStop {
     pub offset: f64,
     /// sRGB-encoded RGBA, premultiplied by alpha, in R, G, B, A order.
     pub color: [f32; 4],
+    /// The same without clamping the colour into sRGB: what the `f32`
+    /// pipeline interpolates, so a wide-gamut stop keeps its gamut (D-87).
+    pub extended: [f32; 4],
 }
 
 impl GradientStop {
@@ -69,6 +72,7 @@ impl GradientStop {
             out.push(GradientStop {
                 offset,
                 color: encode_premul(color),
+                extended: encode_premul_extended(color),
             });
         }
     }
@@ -80,6 +84,19 @@ fn encode_premul(color: Color) -> [f32; 4] {
     let a = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
     let encode = |v: f32| {
         let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        linear_to_srgb(v) * a
+    };
+    [encode(r), encode(g), encode(b), a]
+}
+
+/// [`encode_premul`] without the clamp on colour: components outside `0..=1`
+/// are encoded through the sRGB curve mirrored about zero, as extended sRGB
+/// is. Alpha still clamps; it has no gamut.
+fn encode_premul_extended(color: Color) -> [f32; 4] {
+    let [r, g, b, a] = color.convert_to(ColorSpace::Srgb).to_straight();
+    let a = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
+    let encode = |v: f32| {
+        let v = if v.is_finite() { v } else { 0.0 };
         linear_to_srgb(v) * a
     };
     [encode(r), encode(g), encode(b), a]
@@ -217,18 +234,22 @@ impl<'a> GradientPaint<'a> {
         }
     }
 
-    /// The colour at `t`, as sRGB-encoded premultiplied RGBA.
+    /// The colour at `t`, as sRGB-encoded premultiplied RGBA: each stop's
+    /// `color`, or with `extended` each stop's unclamped colour.
     #[inline]
-    fn color_at(&self, t: f64) -> Option<[f32; 4]> {
+    fn color_at(&self, t: f64, extended: bool) -> Option<[f32; 4]> {
         let t = extend(t, self.extend)?;
         let stops = self.stops;
+        let pick = |stop: &GradientStop| {
+            if extended { stop.extended } else { stop.color }
+        };
         let first = stops[0];
         if t <= first.offset {
-            return Some(first.color);
+            return Some(pick(&first));
         }
         let last = stops[stops.len() - 1];
         if t >= last.offset {
-            return Some(last.color);
+            return Some(pick(&last));
         }
         // Stops are few — two or three in nearly every gradient there is — so
         // a walk beats a search. `t` is strictly inside, so a later stop with
@@ -241,11 +262,36 @@ impl<'a> GradientPaint<'a> {
         // `to.offset > t >= from.offset`, so the span is never zero here: a
         // hard stop is stepped over by the walk, not divided by.
         let f = ((t - from.offset) / (to.offset - from.offset)) as f32;
+        let (from, to) = (pick(&from), pick(&to));
         let mut color = [0.0f32; 4];
         for (channel, out) in color.iter_mut().enumerate() {
-            *out = from.color[channel] + (to.color[channel] - from.color[channel]) * f;
+            *out = from[channel] + (to[channel] - from[channel]) * f;
         }
         Some(color)
+    }
+
+    /// The paint at pixel `(x, y)` for the `f32` pipeline: premultiplied
+    /// linear RGBA in extended sRGB, with no rounding to a byte; `None` where
+    /// nothing is painted.
+    #[inline]
+    pub(super) fn color_f32_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        let color = if self.shape == Shape::Last {
+            self.stops[self.stops.len() - 1].extended
+        } else {
+            self.color_at(self.t_at(x, y)?, true)?
+        };
+        let alpha = color[3];
+        if alpha.is_nan() || alpha <= 0.0 {
+            return None;
+        }
+        // Interpolated encoded and premultiplied (D-71); to linear light by
+        // dividing alpha out, decoding, and multiplying it back.
+        Some([
+            srgb_to_linear(color[0] / alpha) * alpha,
+            srgb_to_linear(color[1] / alpha) * alpha,
+            srgb_to_linear(color[2] / alpha) * alpha,
+            alpha,
+        ])
     }
 
     /// The paint at pixel `(x, y)` as premultiplied linear levels in target
@@ -257,7 +303,7 @@ impl<'a> GradientPaint<'a> {
             // back to the first stop.
             self.stops[self.stops.len() - 1].color
         } else {
-            self.color_at(self.t_at(x, y)?)?
+            self.color_at(self.t_at(x, y)?, false)?
         };
         let alpha = quantize(color[3]);
         if alpha == 0 {

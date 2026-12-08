@@ -17,25 +17,44 @@ use crate::fine::{FineTables, LINEAR_SCALE};
 /// encode exact, which is what lets an untouched pixel come back bit-identical
 /// (D-32). For an opaque pixel — the case the u8 fast path exists for — it
 /// coincides with every other premultiplied convention.
+///
+/// # The float format
+///
+/// [`PixelFormat::Rgba32FPremul`] is the `f32` pipeline's own (T3.8, D-87):
+/// four native-endian `f32`s per pixel — 16 bytes — in R, G, B, A order,
+/// linear light, premultiplied, with sRGB primaries and **no clamp**. A
+/// Display P3 or Rec.2020 colour beyond sRGB is kept as components outside
+/// `0..=1` (extended sRGB, as scRGB), and values above 1 carry HDR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PixelFormat {
     #[default]
     Rgba8Premul,
     Bgra8Premul,
+    /// Linear, premultiplied, extended-range `f32` RGBA; see above.
+    Rgba32FPremul,
 }
 
 impl PixelFormat {
     /// Bytes per pixel.
     pub const fn bytes_per_pixel(self) -> usize {
-        4
+        match self {
+            PixelFormat::Rgba8Premul | PixelFormat::Bgra8Premul => 4,
+            PixelFormat::Rgba32FPremul => 16,
+        }
     }
 
     /// Where the red, green and blue channels sit. Alpha is always last.
     pub const fn channel_order(self) -> [usize; 3] {
         match self {
-            PixelFormat::Rgba8Premul => [0, 1, 2],
+            PixelFormat::Rgba8Premul | PixelFormat::Rgba32FPremul => [0, 1, 2],
             PixelFormat::Bgra8Premul => [2, 1, 0],
         }
+    }
+
+    /// True for [`PixelFormat::Rgba32FPremul`]: the format only the `f32`
+    /// pipeline writes.
+    pub const fn is_float(self) -> bool {
+        matches!(self, PixelFormat::Rgba32FPremul)
     }
 }
 
@@ -166,6 +185,16 @@ impl<'a> TargetMut<'a> {
 
     /// Fills the whole target with one colour, encoded for its format.
     pub fn clear(&mut self, color: otf_2d_engine_color::Color, tables: &FineTables) {
+        if self.format.is_float() {
+            let bytes = float_pixel(color);
+            for y in 0..self.height {
+                let Some(row) = self.row_mut(y) else { continue };
+                for pixel in row.as_chunks_mut::<16>().0 {
+                    *pixel = bytes;
+                }
+            }
+            return;
+        }
         let bytes = encode_color(color, self.format, tables);
         for y in 0..self.height {
             let Some(row) = self.row_mut(y) else { continue };
@@ -176,7 +205,21 @@ impl<'a> TargetMut<'a> {
     }
 }
 
-/// Encodes a linear premultiplied colour into target bytes.
+/// A colour as one [`PixelFormat::Rgba32FPremul`] pixel: converted to sRGB
+/// primaries without clamping, premultiplied, native-endian.
+pub fn float_pixel(color: otf_2d_engine_color::Color) -> [u8; 16] {
+    let premul = color
+        .convert_to(otf_2d_engine_color::ColorSpace::Srgb)
+        .to_premul();
+    let mut bytes = [0u8; 16];
+    for (channel, value) in premul.iter().enumerate() {
+        bytes[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+    }
+    bytes
+}
+
+/// Encodes a linear premultiplied colour into the bytes of an 8-bit format.
+/// For [`PixelFormat::Rgba32FPremul`] use [`float_pixel`].
 pub fn encode_color(
     color: otf_2d_engine_color::Color,
     format: PixelFormat,

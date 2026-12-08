@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The `f32` pipeline and `Pipeline::Auto` (T3.8, D-87).** Renders in
+  linear light with `f32` from paint to pixel: into the new
+  `PixelFormat::Rgba32FPremul` target (premultiplied, extended sRGB,
+  unclamped, so Display P3 and Rec.2020 colours keep their gamut), or into an
+  8-bit target through a float working buffer encoded once at the end.
+  Layers, gradients and images all run in `f32`. `Pipeline::Auto` picks
+  `F32` for a float target or any wide-gamut colour, and `U8` otherwise;
+  `RenderStats::pipeline` says which ran, and `Capabilities::f32_pipeline` is
+  now true. `U8` into a float target is the new
+  `RenderError::PipelineTarget`; a float pixmap drawn as an image is
+  `ImageError::FloatFormat`. `Pixmap::pixel_f32` reads a float pixel. Every
+  golden render is checked against the `f32` pipeline: across the corpus they
+  agree within 1 code per channel. Threads and kernel choice change no bit,
+  and a steady-state frame allocates nothing.
+
 - **`otf-2d-engine-draw`, the stateless drawing API — DA.1 core (Doc 05,
   TF.1).** A `Drawing` is plain data — size, background and steps (`Rect` with
   corner radii, `Ellipse`, `Line`, `Path`, `Group` with transform, opacity and

@@ -5,6 +5,8 @@
 //! intersection against geometry worked out on paper, that rect clips never
 //! build a mask, and that masks cost no allocation once warm.
 
+mod support;
+
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, RenderStats};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
@@ -61,6 +63,8 @@ fn render_with(
     let stats = CpuRenderer::new()
         .render(&scene, &mut pixmap.as_target(), &params)
         .expect("render");
+    support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
+        .expect("u8 and f32 agree");
     Render {
         width: SIZE,
         data: pixmap.into_data(),

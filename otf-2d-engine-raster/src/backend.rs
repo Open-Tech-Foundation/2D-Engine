@@ -12,19 +12,26 @@ use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{ImageRef, ResolveParams, ResolvedScene, Resolver, Scene};
 
-use crate::{DEFAULT_TOLERANCE, ImageError, ImageSource, Simd, ThreadPool, TileGeometry};
+use crate::{
+    DEFAULT_TOLERANCE, ImageError, ImageSource, PixelFormat, Simd, ThreadPool, TileGeometry,
+};
 
 /// Which precision the fine stage works in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Pipeline {
-    /// Pick per render. Today that always means [`Pipeline::U8`]; the choice
-    /// becomes real when the `f32` pipeline lands in T3.8.
+    /// Pick per render (D-87): [`Pipeline::F32`] when the target is
+    /// [`PixelFormat::Rgba32FPremul`] or any colour the scene draws with — a
+    /// paint, a gradient stop, the base colour, a CMYK table's output — is
+    /// Display P3 or Rec.2020; otherwise [`Pipeline::U8`]. Translucency and
+    /// layers alone stay on `U8`. [`RenderStats::pipeline`] says which ran.
     #[default]
     Auto,
-    /// 8-bit sRGB storage, linear-light blending.
+    /// 8-bit sRGB storage, linear-light blending. Needs an 8-bit target.
     U8,
-    /// 32-bit float, for wide gamut and heavy compositing. T3.8.
+    /// `f32` linear light from paint to pixel, extended sRGB, unclamped
+    /// (D-87). Into an [`PixelFormat::Rgba32FPremul`] target directly; into
+    /// an 8-bit one through a float working buffer encoded at the end.
     F32,
 }
 
@@ -106,6 +113,12 @@ pub enum RenderError {
     },
     /// A pipeline this build does not implement yet.
     UnsupportedPipeline(Pipeline),
+    /// The pipeline cannot write the target's format: [`Pipeline::U8`] into
+    /// a [`PixelFormat::Rgba32FPremul`] target.
+    PipelineTarget {
+        pipeline: Pipeline,
+        format: PixelFormat,
+    },
     /// [`RenderParams::cmyk`] cannot be interpolated.
     InvalidCmykTable(CmykTableError),
     /// The scene draws an image that [`RenderParams::images`] does not have,
@@ -125,6 +138,12 @@ impl fmt::Display for RenderError {
             ),
             Self::UnsupportedPipeline(pipeline) => {
                 write!(f, "{pipeline:?} is not implemented in this build")
+            }
+            Self::PipelineTarget { pipeline, format } => {
+                write!(
+                    f,
+                    "the {pipeline:?} pipeline cannot write {format:?} pixels"
+                )
             }
             Self::InvalidCmykTable(error) => write!(f, "CMYK conversion: {error}"),
             Self::MissingImage(image) => write!(f, "no pixels for image {}", image.index()),
@@ -163,6 +182,9 @@ pub struct RenderStats {
     /// Layers drawn into a buffer and composited down: those with group
     /// opacity. A layer at full opacity needs no buffer and is not counted.
     pub layers_composited: usize,
+    /// The pipeline that ran: [`Pipeline::U8`] or [`Pipeline::F32`], never
+    /// `Auto`.
+    pub pipeline: Pipeline,
 }
 
 /// What a raster backend can draw in this build.
