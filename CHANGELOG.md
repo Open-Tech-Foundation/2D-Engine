@@ -146,6 +146,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The CSS colour parser panicked** on a component starting with a
+  multi-byte character, such as `(ኲ®)`: it sliced the string four bytes on
+  to look for `none`, inside the character. It compares bytes now, and the
+  string is an error. Found by the parser's property test.
 - **Shapes cut by a clip rectangle on a slant lost area.** Clipping a
   segment to the surface, a rect clip or a path clip's mask rectangle
   clamped each end's `x` to the sides, so a segment crossing a side partway

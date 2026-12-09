@@ -249,7 +249,11 @@ impl Args {
 /// Reads a number with an optional `%` or angle unit, or `none`.
 fn read_arg(body: &str, start: usize, offset: usize) -> Result<(Arg, usize), SyntaxError> {
     let bytes = body.as_bytes();
-    if body[start..].len() >= 4 && body[start..start + 4].eq_ignore_ascii_case("none") {
+    // Bytes, not a `str` slice: four bytes on may fall inside a character.
+    if bytes
+        .get(start..start.saturating_add(4))
+        .is_some_and(|word| word.eq_ignore_ascii_case(b"none"))
+    {
         return Ok((
             Arg {
                 value: 0.0,

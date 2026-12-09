@@ -159,6 +159,23 @@ fn longhand(build: impl FnOnce(&mut PathBuilder)) -> otf_2d_engine_geom::Path {
     builder.build()
 }
 
+/// A component that starts with a multi-byte character is an error, not a
+/// slice through the middle of it (the property test below found `(ኲ®)`).
+#[test]
+fn a_component_starting_mid_character_is_an_error_not_a_panic() {
+    for text in [
+        "(ኲ®)",
+        "rgb(noኵ 0 0)",
+        "rgb(nኵ, 0, 0)",
+        "rgb(ኵone 0 0)",
+        "hsl(0 noné 0)",
+    ] {
+        assert!(parse_color(text).is_err(), "{text:?} parsed");
+    }
+    // Still read as the keyword when it is one.
+    assert!(parse_color("rgb(none 0 0)").is_ok());
+}
+
 #[test]
 fn every_spelling_of_a_path_is_the_same_path() {
     let square = longhand(|b| {
