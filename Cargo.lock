@@ -569,9 +569,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4331af430be8a53ffaa113687a77634d39a12a5c60896237a7daf15db7d4da7"
+checksum = "89d2a8abb941df671f784deb0749c83421f4d2acab6cf8fb9d009ba30b25c02c"
 dependencies = [
  "read-fonts",
  "skrifa",

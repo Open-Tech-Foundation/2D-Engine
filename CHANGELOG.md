@@ -250,6 +250,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **otf-fonts-core 0.4.** Moves from 0.3; nothing here changes. 0.4 adds
+  the colour-glyph data (`COLR`/`CPAL`) that T4.4 paints.
 - **`RenderError` is no longer `Copy`:** `InvalidFont` carries the font's
   error, which can include a message from `otf-fonts`.
 - **Docs: what a glyph run's variation coordinates mean (D-90).** One value
