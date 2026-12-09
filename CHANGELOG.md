@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Glyph outlines from `otf-fonts` (T4.1, D-91).** The raster crate takes
+  fonts as `otf_fonts_core::Font`s, lent per render through a `FontRegistry`
+  keyed by the scene's `FontRef`, as images are; it re-exports
+  `otf_fonts_core`. `GlyphOutlines` resolves a font at a run's variation
+  values (D-90) and draws unhinted outlines in design units into a
+  `PathBuilder` through the caller's transform; `glyph_transform` gives the
+  usual one (size per em, y flipped). Too many or non-finite variation values
+  are errors; a glyph the font has no outline for draws nothing. Every glyph
+  of a TrueType, a CFF and a CFF2 test font matches `otf-fonts` exactly, with
+  and without variations; damaged fonts are fuzzed; steady-state extraction
+  allocates nothing. Three small OFL test fonts are in
+  `otf-2d-engine-testing/fonts/`. New dependency: `otf-fonts-core` 0.3, which
+  brings Fontations (`read-fonts`, `skrifa`) and their small dependencies.
 - **The M3 gate: resvg's SVG test suite (D-88).** 761 files from resvg
   v0.51.0 — shapes, painting, gradients, structure and clip paths, everything
   that uses only M3 features — in `otf-2d-engine-cpu/tests/svg/`, with

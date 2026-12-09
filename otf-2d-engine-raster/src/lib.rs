@@ -15,6 +15,7 @@ mod binning;
 mod euler;
 mod fine;
 mod flatten;
+mod glyph;
 mod image;
 mod mask;
 mod math;
@@ -36,8 +37,12 @@ pub use fine::{
     render_solid_paint,
 };
 pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
+pub use glyph::{FontRegistry, GlyphError, GlyphOutlines};
 pub use image::{ImageError, ImageSource, ImageView};
 pub use mask::CoverageMask;
+/// The font crate the renderer reads outlines through; lend fonts as its
+/// [`Font`](otf_fonts_core::Font).
+pub use otf_fonts_core;
 pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color, float_pixel};
 pub use segment::Segment;
 pub use strips::{Strip, StripKind, StripStats, Striper, Strips};

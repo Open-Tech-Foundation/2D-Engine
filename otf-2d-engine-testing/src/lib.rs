@@ -9,6 +9,7 @@
 
 pub mod alloc;
 pub mod bench;
+pub mod fonts;
 pub mod golden;
 pub mod image;
 pub mod pool;

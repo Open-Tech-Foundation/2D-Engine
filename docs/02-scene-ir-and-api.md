@@ -518,12 +518,18 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 `Font` is the arguable one, since both core and the shaper need it. The split: core owns a minimal handle plus outline access, backed by `otf-fonts-core`; `otf-fonts` adds shaping tables and metrics on the same font. Both reference the same underlying font data — core does not duplicate parsing.
 
 ```rust
-// core
+// core: the scene names a font by handle; the caller lends the fonts per render (D-91)
 pub struct FontRef { /* handle into a caller-registered font */ }
 
-impl FontRef {
-    pub fn outline(&self, glyph: u32, coords: &[f32]) -> Option<Path>;
+pub trait FontRegistry {                     // otf-2d-engine-raster
+    fn font(&self, font: FontRef) -> Option<&otf_fonts_core::Font>;
+}
+
+impl GlyphOutlines {                         // one font at one variation location
+    pub fn new(font: &Font, variations: &[f32]) -> Result<Self, GlyphError>;
     pub fn units_per_em(&self) -> u16;
+    pub fn outline(&self, glyph: u32, transform: Affine,
+                   path: &mut PathBuilder) -> Result<bool, GlyphError>;
 }
 ```
 
