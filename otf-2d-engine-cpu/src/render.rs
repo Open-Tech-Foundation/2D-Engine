@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_cache::CacheStats;
+use otf_2d_engine_cache::{CacheBudgets, CacheStats};
 use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::{
@@ -88,6 +88,19 @@ impl CpuBackend {
     /// rasterizes what it draws again.
     pub fn clear_caches(&mut self) {
         self.text.clear_cache();
+    }
+
+    /// Sets how much the caches may hold (Doc 03 §6), dropping what they
+    /// hold now. Only the glyph coverage budget is in use so far.
+    pub fn set_cache_budgets(&mut self, budgets: CacheBudgets) {
+        self.text.set_budget(budgets.glyph_coverage_bytes);
+    }
+
+    /// A glyph atlas of `side`² pages within `bytes`, so a test can fill one
+    /// with a handful of glyphs. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn set_glyph_atlas_pages(&mut self, bytes: usize, side: u32) {
+        self.text.set_pages(bytes, side);
     }
 
     /// The transfer-function tables, for encoding colours the same way the

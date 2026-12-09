@@ -1,32 +1,49 @@
-//! The glyph coverage cache (Doc 03 §5, T4.2).
+//! The glyph coverage cache (Doc 03 §5, T4.2–T4.3, D-92, D-93).
 //!
 //! A glyph is rasterized once, as coverage only (A8: one byte per pixel),
 //! and every later draw of it — in any colour, gradient or image paint —
 //! reuses those bytes: colour is applied when the coverage is painted, never
-//! baked in. The backend does the rasterizing; this module only keeps the
-//! results and counts hits and misses.
+//! baked in. The backend does the rasterizing; this module keeps the results
+//! within a byte budget and counts what it does.
 //!
-//! T4.2 keys glyphs exactly and keeps every one; T4.3 adds the quantised
-//! sizes and subpixel offsets, the byte budget, LRU eviction, compaction and
-//! the large-glyph bypass.
+//! # Atlas
+//!
+//! Bitmaps live in square A8 pages, packed into shelves: rows of one height
+//! class (a multiple of four pixels) filled left to right. Pages are made as
+//! needed, never more than the budget holds, so the atlas can never grow past
+//! it — an unbounded glyph atlas is the classic renderer leak.
+//!
+//! # Eviction and compaction
+//!
+//! When a bitmap does not fit, the least recently used glyphs are evicted —
+//! never one drawn in the current frame, which the frame may still be reading.
+//! A shelf whose glyphs are all gone is reused; space freed inside a shelf
+//! that still holds glyphs is not, so if eviction alone leaves no room the
+//! atlas is compacted: every live bitmap is repacked into fresh shelves. When
+//! even that leaves no room the caller draws the glyph uncached.
 
 use std::collections::HashMap;
 
+/// The side of a full-size atlas page: 1024² bytes, 1 MiB (Doc 03 §6).
+pub const PAGE_SIDE: u32 = 1024;
+/// The side of a page under a budget too small for one full-size page.
+pub const SMALL_PAGE_SIDE: u32 = 256;
+
 /// What makes two glyph bitmaps identical.
 ///
-/// Every field is exact: two draws share a bitmap only when the
-/// rasterizer would produce the same bytes for both.
+/// The matrix and offset are quantised (D-93), so draws that differ by less
+/// than a bucket share a bitmap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     /// The backend's identifier for one font at one variation location.
     pub face: u32,
     /// Glyph index within the font.
     pub glyph: u32,
-    /// The bits of the 2×2 matrix from design units to device pixels: size,
-    /// scale, rotation and skew.
-    pub matrix: [u64; 4],
-    /// The bits of the glyph origin's offset within its pixel, `[0, 1)`.
-    pub offset: [u64; 2],
+    /// The 2×2 matrix from em units to device pixels, in quarter pixels:
+    /// size, scale, rotation and skew.
+    pub matrix: [i32; 4],
+    /// The glyph origin's horizontal offset within its pixel, in quarters.
+    pub subpixel: u8,
 }
 
 /// Where a cached glyph's coverage lies, relative to the pixel its origin
@@ -41,101 +58,55 @@ pub struct GlyphPlacement {
     pub height: u32,
 }
 
+/// A glyph's coverage, borrowed: `height` rows of `width` bytes, `stride`
+/// bytes apart.
 #[derive(Clone, Copy, Debug)]
-struct Entry {
-    placement: GlyphPlacement,
-    offset: usize,
+pub struct Coverage<'a> {
+    bytes: &'a [u8],
+    stride: usize,
+    width: usize,
+    height: usize,
 }
 
-/// Rasterized glyph coverage, kept across frames.
-#[derive(Debug, Default)]
-pub struct GlyphCache {
-    entries: HashMap<GlyphKey, Entry>,
-    /// Every bitmap, back to back.
-    atlas: Vec<u8>,
-    hits: u64,
-    misses: u64,
-}
-
-impl GlyphCache {
-    pub fn new() -> GlyphCache {
-        GlyphCache::default()
-    }
-
-    /// The cached coverage for `key`, counting a hit, or `None`, counting a
-    /// miss: the caller then rasterizes it and calls [`insert`](Self::insert).
-    pub fn get(&mut self, key: &GlyphKey) -> Option<(GlyphPlacement, &[u8])> {
-        match self.entries.get(key) {
-            Some(entry) => {
-                self.hits += 1;
-                let len = entry.placement.width as usize * entry.placement.height as usize;
-                let bytes = self.atlas.get(entry.offset..entry.offset + len)?;
-                Some((entry.placement, bytes))
-            }
-            None => {
-                self.misses += 1;
-                None
-            }
+impl<'a> Coverage<'a> {
+    /// Coverage laid out row after row with no gap.
+    pub fn packed(bytes: &'a [u8], width: u32, height: u32) -> Coverage<'a> {
+        Coverage {
+            bytes,
+            stride: width as usize,
+            width: width as usize,
+            height: height as usize,
         }
     }
 
-    /// The cached coverage for `key`, without counting a lookup: for reading
-    /// back a glyph [`get`](Self::get) or [`insert`](Self::insert) already
-    /// accounted for.
-    pub fn peek(&self, key: &GlyphKey) -> Option<(GlyphPlacement, &[u8])> {
-        let entry = self.entries.get(key)?;
-        let len = entry.placement.width as usize * entry.placement.height as usize;
-        let bytes = self.atlas.get(entry.offset..entry.offset + len)?;
-        Some((entry.placement, bytes))
+    /// Row `row`, or an empty slice past the end.
+    pub fn row(&self, row: usize) -> &'a [u8] {
+        if row >= self.height {
+            return &[];
+        }
+        let start = row * self.stride;
+        self.bytes.get(start..start + self.width).unwrap_or(&[])
     }
+}
 
-    /// Keeps `coverage`, `placement.width × placement.height` bytes, for
-    /// `key`. Replaces an earlier entry for the same key.
-    pub fn insert(&mut self, key: GlyphKey, placement: GlyphPlacement, coverage: &[u8]) {
-        let len = placement.width as usize * placement.height as usize;
-        let offset = self.atlas.len();
-        self.atlas
-            .extend_from_slice(coverage.get(..len).unwrap_or(&[]));
-        self.atlas.resize(offset + len, 0);
-        self.entries.insert(key, Entry { placement, offset });
-    }
+/// How much the caches may hold (Doc 03 §6). Only the glyph coverage budget
+/// is in use so far; the others are for the caches M5 and M6 build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheBudgets {
+    pub node_bytes: usize,
+    pub tile_bytes: usize,
+    pub glyph_coverage_bytes: usize,
+    pub glyph_color_bytes: usize,
+}
 
-    /// Drops every glyph.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.atlas.clear();
-    }
-
-    /// How many glyphs are cached.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// True when nothing is cached.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Lookups that found their glyph, since the cache was made.
-    pub fn hits(&self) -> u64 {
-        self.hits
-    }
-
-    /// Lookups that had to rasterize, since the cache was made.
-    pub fn misses(&self) -> u64 {
-        self.misses
-    }
-
-    /// Coverage bytes held.
-    pub fn bytes(&self) -> usize {
-        self.atlas.len()
-    }
-
-    /// Bytes held, including spare capacity.
-    pub fn memory_usage(&self) -> usize {
-        self.atlas.capacity()
-            + self.entries.capacity()
-                * (core::mem::size_of::<GlyphKey>() + core::mem::size_of::<Entry>())
+impl Default for CacheBudgets {
+    fn default() -> Self {
+        CacheBudgets {
+            node_bytes: 32 << 20,
+            tile_bytes: 64 << 20,
+            glyph_coverage_bytes: 16 << 20,
+            glyph_color_bytes: 8 << 20,
+        }
     }
 }
 
@@ -149,8 +120,432 @@ pub struct CacheStats {
     pub tile_misses: u64,
     pub glyph_hits: u64,
     pub glyph_misses: u64,
-    /// Coverage bytes the glyph cache holds.
+    /// Glyphs too large for the atlas, drawn without it.
+    pub glyph_bypassed: u64,
+    /// Bytes of atlas pages held: never more than the coverage budget.
     pub glyph_coverage_bytes: usize,
+    /// Bytes of coverage the cached glyphs themselves take.
+    pub glyph_live_bytes: usize,
     pub evictions: u64,
     pub compactions: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    page: u32,
+    shelf: u32,
+    x: u32,
+    y: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    placement: GlyphPlacement,
+    /// `None` for a glyph that covers nothing (a space).
+    slot: Option<Slot>,
+    last_used: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Shelf {
+    y: u32,
+    height: u32,
+    cursor: u32,
+    live: u32,
+}
+
+#[derive(Debug)]
+struct Page {
+    data: Vec<u8>,
+    shelves: Vec<Shelf>,
+    /// The first row no shelf has claimed.
+    top: u32,
+}
+
+/// Rasterized glyph coverage, kept across frames within a byte budget.
+#[derive(Debug)]
+pub struct GlyphCache {
+    entries: HashMap<GlyphKey, Entry>,
+    pages: Vec<Page>,
+    side: u32,
+    max_pages: usize,
+    frame: u64,
+    live_bytes: usize,
+    /// Reused by eviction and compaction.
+    order: Vec<(u64, GlyphKey)>,
+    moving: Vec<u8>,
+    hits: u64,
+    misses: u64,
+    bypassed: u64,
+    evictions: u64,
+    compactions: u64,
+}
+
+impl Default for GlyphCache {
+    fn default() -> Self {
+        GlyphCache::with_budget(CacheBudgets::default().glyph_coverage_bytes)
+    }
+}
+
+impl GlyphCache {
+    pub fn new() -> GlyphCache {
+        GlyphCache::default()
+    }
+
+    /// A cache whose pages never take more than `bytes`. Pages are
+    /// [`PAGE_SIDE`]² when the budget holds one, [`SMALL_PAGE_SIDE`]²
+    /// otherwise; a budget too small for even that caches nothing.
+    pub fn with_budget(bytes: usize) -> GlyphCache {
+        let full = (PAGE_SIDE * PAGE_SIDE) as usize;
+        let side = if bytes >= full {
+            PAGE_SIDE
+        } else {
+            SMALL_PAGE_SIDE
+        };
+        GlyphCache::with_pages(bytes, side)
+    }
+
+    /// A cache of `side`² pages within `bytes`: for tests that need to fill
+    /// an atlas quickly.
+    pub fn with_pages(bytes: usize, side: u32) -> GlyphCache {
+        let side = side.max(4);
+        GlyphCache {
+            entries: HashMap::new(),
+            pages: Vec::new(),
+            side,
+            max_pages: bytes / (side as usize * side as usize),
+            frame: 0,
+            live_bytes: 0,
+            order: Vec::new(),
+            moving: Vec::new(),
+            hits: 0,
+            misses: 0,
+            bypassed: 0,
+            evictions: 0,
+            compactions: 0,
+        }
+    }
+
+    /// Starts a frame. Glyphs used from here on are kept until the next
+    /// call, whatever the budget.
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    /// The cached placement for `key`, counting a hit and marking it used
+    /// this frame, or `None`, counting a miss: the caller then rasterizes it
+    /// and calls [`insert`](Self::insert).
+    pub fn get(&mut self, key: &GlyphKey) -> Option<GlyphPlacement> {
+        match self.entries.get_mut(key) {
+            Some(entry) => {
+                self.hits += 1;
+                entry.last_used = self.frame;
+                Some(entry.placement)
+            }
+            None => {
+                self.misses += 1;
+                None
+            }
+        }
+    }
+
+    /// The cached coverage for `key`, without counting a lookup.
+    pub fn coverage(&self, key: &GlyphKey) -> Option<(GlyphPlacement, Coverage<'_>)> {
+        let entry = self.entries.get(key)?;
+        let placement = entry.placement;
+        let Some(slot) = entry.slot else {
+            return Some((placement, Coverage::packed(&[], 0, 0)));
+        };
+        let page = self.pages.get(slot.page as usize)?;
+        let side = self.side as usize;
+        let start = slot.y as usize * side + slot.x as usize;
+        Some((
+            placement,
+            Coverage {
+                bytes: page.data.get(start..)?,
+                stride: side,
+                width: placement.width as usize,
+                height: placement.height as usize,
+            },
+        ))
+    }
+
+    /// Keeps `coverage`, `placement.width × placement.height` bytes row
+    /// after row, for `key`, evicting and compacting as needed. `false`
+    /// when it cannot fit even so — too large for a page, or the atlas full
+    /// of glyphs this frame uses — and nothing was kept.
+    pub fn insert(&mut self, key: GlyphKey, placement: GlyphPlacement, coverage: &[u8]) -> bool {
+        let (width, height) = (placement.width, placement.height);
+        if let Some(old) = self.entries.remove(&key) {
+            self.release(&old);
+        }
+        let frame = self.frame;
+        let entry = move |slot| Entry {
+            placement,
+            slot,
+            last_used: frame,
+        };
+        if width == 0 || height == 0 {
+            self.entries.insert(key, entry(None));
+            return true;
+        }
+        if width > self.side || height > self.side || coverage.len() < (width * height) as usize {
+            return false;
+        }
+        let slot = match self.allocate(width, height) {
+            Some(slot) => Some(slot),
+            None => {
+                self.evict((width * height) as usize);
+                match self.allocate(width, height) {
+                    Some(slot) => Some(slot),
+                    None => {
+                        self.compact();
+                        self.allocate(width, height)
+                    }
+                }
+            }
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        self.write(slot, width, height, coverage);
+        self.live_bytes += (width * height) as usize;
+        self.entries.insert(key, entry(Some(slot)));
+        true
+    }
+
+    /// Counts a glyph drawn without the cache because it is too large.
+    pub fn note_bypass(&mut self) {
+        self.bypassed += 1;
+    }
+
+    /// Drops every glyph of `face`, so the identifier can name another font.
+    pub fn remove_face(&mut self, face: u32) {
+        let mut removed = Vec::new();
+        self.entries.retain(|key, entry| {
+            let keep = key.face != face;
+            if !keep {
+                removed.push(*entry);
+            }
+            keep
+        });
+        for entry in removed {
+            self.release(&entry);
+        }
+    }
+
+    /// Drops every glyph, keeping the pages' memory.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        for page in &mut self.pages {
+            page.shelves.clear();
+            page.top = 0;
+        }
+        self.live_bytes = 0;
+    }
+
+    /// How many glyphs are cached.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when nothing is cached.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// What the cache has done since it was made.
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            glyph_hits: self.hits,
+            glyph_misses: self.misses,
+            glyph_bypassed: self.bypassed,
+            glyph_coverage_bytes: self.atlas_bytes(),
+            glyph_live_bytes: self.live_bytes,
+            evictions: self.evictions,
+            compactions: self.compactions,
+            ..CacheStats::default()
+        }
+    }
+
+    /// Bytes of pages held.
+    pub fn atlas_bytes(&self) -> usize {
+        self.pages.len() * self.side as usize * self.side as usize
+    }
+
+    /// Bytes held, including the index and spare capacity.
+    pub fn memory_usage(&self) -> usize {
+        self.pages
+            .iter()
+            .map(|p| p.data.capacity() + p.shelves.capacity() * size_of::<Shelf>())
+            .sum::<usize>()
+            + self.entries.capacity() * (size_of::<GlyphKey>() + size_of::<Entry>())
+            + self.order.capacity() * size_of::<(u64, GlyphKey)>()
+            + self.moving.capacity()
+    }
+
+    /// Room for a `width × height` bitmap, opening a shelf or a page if
+    /// need be.
+    fn allocate(&mut self, width: u32, height: u32) -> Option<Slot> {
+        let class = height.div_ceil(4) * 4;
+        let side = self.side;
+        // A shelf of this class with room left.
+        for (p, page) in self.pages.iter_mut().enumerate() {
+            for (s, shelf) in page.shelves.iter_mut().enumerate() {
+                if shelf.height == class && shelf.cursor + width <= side {
+                    let slot = Slot {
+                        page: p as u32,
+                        shelf: s as u32,
+                        x: shelf.cursor,
+                        y: shelf.y,
+                    };
+                    shelf.cursor += width;
+                    shelf.live += 1;
+                    return Some(slot);
+                }
+            }
+        }
+        // A new shelf in a page with rows to spare, or a new page.
+        let page = match self.pages.iter().position(|p| p.top + class <= side) {
+            Some(page) => page,
+            None if self.pages.len() < self.max_pages && class <= side => {
+                self.pages.push(Page {
+                    data: vec![0; side as usize * side as usize],
+                    shelves: Vec::new(),
+                    top: 0,
+                });
+                self.pages.len() - 1
+            }
+            None => return None,
+        };
+        let page_ref = &mut self.pages[page];
+        let y = page_ref.top;
+        page_ref.top += class;
+        page_ref.shelves.push(Shelf {
+            y,
+            height: class,
+            cursor: width,
+            live: 1,
+        });
+        Some(Slot {
+            page: page as u32,
+            shelf: (page_ref.shelves.len() - 1) as u32,
+            x: 0,
+            y,
+        })
+    }
+
+    /// Frees an entry's slot; an emptied shelf starts over.
+    fn release(&mut self, entry: &Entry) {
+        let Some(slot) = entry.slot else { return };
+        self.live_bytes -= (entry.placement.width * entry.placement.height) as usize;
+        if let Some(shelf) = self
+            .pages
+            .get_mut(slot.page as usize)
+            .and_then(|page| page.shelves.get_mut(slot.shelf as usize))
+        {
+            shelf.live = shelf.live.saturating_sub(1);
+            if shelf.live == 0 {
+                shelf.cursor = 0;
+            }
+        }
+    }
+
+    fn write(&mut self, slot: Slot, width: u32, height: u32, coverage: &[u8]) {
+        let side = self.side as usize;
+        let page = &mut self.pages[slot.page as usize];
+        for row in 0..height as usize {
+            let to = (slot.y as usize + row) * side + slot.x as usize;
+            let from = row * width as usize;
+            page.data[to..to + width as usize]
+                .copy_from_slice(&coverage[from..from + width as usize]);
+        }
+    }
+
+    /// Evicts least recently used glyphs not drawn this frame, until about
+    /// an eighth of the budget — and at least `need` bytes — is free.
+    fn evict(&mut self, need: usize) {
+        let frame = self.frame;
+        self.order.clear();
+        self.order.extend(
+            self.entries
+                .iter()
+                .filter(|(_, e)| e.last_used < frame && e.slot.is_some())
+                .map(|(k, e)| (e.last_used, *k)),
+        );
+        self.order.sort_unstable_by_key(|(used, _)| *used);
+        let target = need.max(self.max_pages * (self.side * self.side) as usize / 8);
+        let mut freed = 0;
+        let mut order = core::mem::take(&mut self.order);
+        for (_, key) in &order {
+            if freed >= target {
+                break;
+            }
+            if let Some(entry) = self.entries.remove(key) {
+                freed += (entry.placement.width * entry.placement.height) as usize;
+                self.release(&entry);
+                self.evictions += 1;
+            }
+        }
+        order.clear();
+        self.order = order;
+    }
+
+    /// Repacks every live bitmap into fresh shelves, tallest first, so the
+    /// space eviction freed inside shelves becomes usable again.
+    fn compact(&mut self) {
+        self.compactions += 1;
+        let side = self.side as usize;
+        // Copy every live bitmap out, packed, in a stable order.
+        self.order.clear();
+        self.order.extend(
+            self.entries
+                .iter()
+                .filter(|(_, e)| e.slot.is_some())
+                .map(|(k, e)| (u64::from(e.placement.height), *k)),
+        );
+        self.order
+            .sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.glyph.cmp(&b.1.glyph)));
+        self.moving.clear();
+        for (_, key) in &self.order {
+            let entry = &self.entries[key];
+            let Some(slot) = entry.slot else { continue };
+            let page = &self.pages[slot.page as usize];
+            for row in 0..entry.placement.height as usize {
+                let at = (slot.y as usize + row) * side + slot.x as usize;
+                self.moving
+                    .extend_from_slice(&page.data[at..at + entry.placement.width as usize]);
+            }
+        }
+        for page in &mut self.pages {
+            page.shelves.clear();
+            page.top = 0;
+        }
+        // Lay them back down.
+        let order = core::mem::take(&mut self.order);
+        let moving = core::mem::take(&mut self.moving);
+        let mut offset = 0;
+        for (_, key) in &order {
+            let placement = self.entries[key].placement;
+            let len = (placement.width * placement.height) as usize;
+            match self.allocate(placement.width, placement.height) {
+                Some(slot) => {
+                    self.write(slot, placement.width, placement.height, &moving[offset..]);
+                    if let Some(entry) = self.entries.get_mut(key) {
+                        entry.slot = Some(slot);
+                    }
+                }
+                // Repacking never needs more room than the packing it
+                // replaces, but should it, the glyph is dropped.
+                None => {
+                    self.entries.remove(key);
+                    self.live_bytes -= len;
+                    self.evictions += 1;
+                }
+            }
+            offset += len;
+        }
+        self.order = order;
+        self.moving = moving;
+    }
 }

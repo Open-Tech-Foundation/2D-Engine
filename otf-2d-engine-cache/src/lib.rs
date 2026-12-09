@@ -6,4 +6,7 @@
 
 mod glyph;
 
-pub use glyph::{CacheStats, GlyphCache, GlyphKey, GlyphPlacement};
+pub use glyph::{
+    CacheBudgets, CacheStats, Coverage, GlyphCache, GlyphKey, GlyphPlacement, PAGE_SIDE,
+    SMALL_PAGE_SIDE,
+};

@@ -9,6 +9,7 @@
 pub mod fill;
 pub mod image;
 pub mod stroke;
+pub mod text;
 
 use std::path::{Path, PathBuf};
 

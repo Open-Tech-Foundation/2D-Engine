@@ -130,6 +130,32 @@
         0.0,
         0.0
       ]
+    },
+    "text/page_1080p": {
+      "name": "text/page_1080p",
+      "wall_nanos": 6921424.094,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "text/page_uncached_1080p": {
+      "name": "text/page_uncached_1080p",
+      "wall_nanos": 84792198.8,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
     }
   }
 }

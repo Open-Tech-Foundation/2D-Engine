@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The glyph cache in full (T4.3, D-93).** Glyph positions snap to a
+  quarter pixel across and a whole pixel down, and glyph shapes to a quarter
+  pixel per em, so text at fractional positions and sizes shares bitmaps.
+  Coverage packs into shelf-packed A8 atlas pages that never exceed
+  `CacheBudgets::glyph_coverage_bytes` (16 MiB by default, set with
+  `CpuBackend::set_cache_budgets`); least recently used glyphs are evicted,
+  never one the current frame draws, and the atlas is compacted when
+  eviction alone leaves no room. Resolved fonts are bounded too.
+  `CacheStats` adds bypassed glyphs, live bytes, evictions and compactions.
+  A new text benchmark corpus — a 1080p page, warm and uncached — hits the
+  cache 97.5% of the time in its first frame and 99.75% over ten; a
+  million-draw soak never exceeds the budget; a forced-fragmentation run
+  compacts and still renders byte-identical to the caches bypassed.
 - **Text renders: glyph runs through a glyph cache (T4.2, D-92).** Each
   glyph is rasterized once, by the same stages as a filled path, into A8
   coverage kept in the new glyph cache; every later draw, in any colour,

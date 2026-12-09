@@ -6,11 +6,16 @@
 //! buffer becomes strips for stage 6. So every paint — solid, gradient,
 //! image — clips, layers and both pipelines draw text exactly as they draw
 //! paths, and a cached glyph serves every colour it is drawn in.
+//!
+//! Glyphs are keyed coarsely enough to share (D-93): the origin snaps to a
+//! quarter pixel across and a whole pixel down, and the shape's 2×2 matrix to
+//! a quarter pixel per em. Snapping happens before rasterizing, whether the
+//! cache is used or bypassed, so the two draw the same bytes (I-6).
 
 use alloc::vec::Vec;
 use std::sync::Arc;
 
-use otf_2d_engine_cache::{CacheStats, GlyphCache, GlyphKey, GlyphPlacement};
+use otf_2d_engine_cache::{CacheStats, Coverage, GlyphCache, GlyphKey, GlyphPlacement};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::otf_fonts_core::Font;
 use otf_2d_engine_raster::{
@@ -24,6 +29,13 @@ use otf_2d_engine_scene::{FillRule, FontRef, GlyphRunDesc, Scene};
 /// would cost more atlas than it saves (Doc 03 §5).
 pub(crate) const LARGE_GLYPH: u32 = 128;
 
+/// Resolved fonts kept across frames. Past this, the least recently used
+/// one not drawn this render is dropped, with its glyphs.
+const MAX_FACES: usize = 64;
+
+/// Subpixel buckets across a pixel (D-93).
+const SUBPIXELS: f64 = 4.0;
+
 /// One font at one variation location, resolved once and kept across frames.
 #[derive(Debug)]
 struct Face {
@@ -32,6 +44,8 @@ struct Face {
     font: Font,
     coords: Vec<u32>,
     outlines: GlyphOutlines,
+    /// The render that last drew from it.
+    last_used: u64,
 }
 
 impl Face {
@@ -71,6 +85,8 @@ enum Source {
 #[derive(Debug, Default)]
 pub(crate) struct Text {
     cache: GlyphCache,
+    /// Renders so far.
+    render: u64,
     faces: Vec<Face>,
     /// This render's face for each of the scene's glyph runs.
     run_faces: Vec<u32>,
@@ -113,17 +129,22 @@ impl Text {
     }
 
     pub(crate) fn stats(&self) -> CacheStats {
-        CacheStats {
-            glyph_hits: self.cache.hits(),
-            glyph_misses: self.cache.misses(),
-            glyph_coverage_bytes: self.cache.bytes(),
-            ..CacheStats::default()
-        }
+        self.cache.stats()
     }
 
     pub(crate) fn clear_cache(&mut self) {
         self.cache.clear();
         self.faces.clear();
+    }
+
+    /// Starts over with a glyph atlas of at most `bytes`.
+    pub(crate) fn set_budget(&mut self, bytes: usize) {
+        self.cache = GlyphCache::with_budget(bytes);
+    }
+
+    /// Starts over with a glyph atlas of `side`² pages within `bytes`.
+    pub(crate) fn set_pages(&mut self, bytes: usize, side: u32) {
+        self.cache = GlyphCache::with_pages(bytes, side);
     }
 
     /// Resolves the font of every glyph run in the scene before anything is
@@ -137,6 +158,9 @@ impl Text {
         params: &RenderParams<'_>,
     ) -> Result<(), RenderError> {
         self.run_faces.clear();
+        self.render += 1;
+        self.cache.begin_frame();
+        let render = self.render;
         for desc in scene.glyph_runs() {
             let font_ref = FontRef::new(desc.font);
             let font = params
@@ -153,14 +177,38 @@ impl Text {
                             error,
                         }
                     })?;
-                    self.faces.push(Face {
+                    let face = Face {
                         font: font.clone(),
                         coords: coords.iter().map(|c| c.to_bits()).collect(),
                         outlines,
-                    });
-                    self.faces.len() - 1
+                        last_used: render,
+                    };
+                    // Past the limit, reuse the least recently used face
+                    // this render has not drawn from, dropping its glyphs.
+                    let stale = (self.faces.len() >= MAX_FACES)
+                        .then(|| {
+                            self.faces
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, f)| f.last_used < render)
+                                .min_by_key(|(_, f)| f.last_used)
+                                .map(|(i, _)| i)
+                        })
+                        .flatten();
+                    match stale {
+                        Some(index) => {
+                            self.cache.remove_face(index as u32);
+                            self.faces[index] = face;
+                            index
+                        }
+                        None => {
+                            self.faces.push(face);
+                            self.faces.len() - 1
+                        }
+                    }
                 }
             };
+            self.faces[face].last_used = render;
             self.run_faces.push(face as u32);
         }
         Ok(())
@@ -189,13 +237,17 @@ impl Text {
         let outlines = &self.faces.get(face)?.outlines;
 
         // Design units to target pixels, without the translation: the part
-        // that decides a glyph's shape.
+        // that decides a glyph's shape. Snapped to a quarter pixel per em
+        // (D-93), so sizes and scales that differ by less share a bitmap.
         let [a, b, c, d, _, _] = transform.as_coefficients();
-        let scale = f64::from(desc.size) / f64::from(outlines.units_per_em());
-        let linear = [a * scale, b * scale, -c * scale, -d * scale];
-        if !linear.iter().all(|v| v.is_finite()) {
+        let upem = f64::from(outlines.units_per_em());
+        let size = f64::from(desc.size);
+        let per_em = [a * size, b * size, -c * size, -d * size];
+        if !per_em.iter().all(|v| v.is_finite()) {
             return None;
         }
+        let matrix = per_em.map(|v| (v * SUBPIXELS).round() as i32);
+        let linear = matrix.map(|q| f64::from(q) / SUBPIXELS / upem);
         let window = Rect::new(cut.x0.floor(), cut.y0.floor(), cut.x1.ceil(), cut.y1.ceil());
 
         self.placed.clear();
@@ -207,21 +259,25 @@ impl Text {
                 stats.glyphs_skipped += 1;
                 continue;
             }
-            let (ix, iy) = (origin.x.floor(), origin.y.floor());
-            let (fx, fy) = (origin.x - ix, origin.y - iy);
-            let (ix, iy) = (ix as i64, iy as i64);
+            // Across, to the nearest quarter pixel; down, to the nearest
+            // whole pixel (D-93).
+            let quarters = (origin.x * SUBPIXELS).round();
+            let ix = (quarters / SUBPIXELS).floor();
+            let subpixel = (quarters - ix * SUBPIXELS) as u8;
+            let fx = f64::from(subpixel) / SUBPIXELS;
+            let (ix, iy) = (ix as i64, origin.y.round() as i64);
             let key = GlyphKey {
                 face: face as u32,
                 glyph: glyph.id,
-                matrix: linear.map(f64::to_bits),
-                offset: [fx.to_bits(), fy.to_bits()],
+                matrix,
+                subpixel,
             };
-            let shape = Affine::new([linear[0], linear[1], linear[2], linear[3], fx, fy]);
+            let shape = Affine::new([linear[0], linear[1], linear[2], linear[3], fx, 0.0]);
 
             let cached = if params.bypass_caches {
                 None
             } else {
-                self.cache.get(&key).map(|(placement, _)| placement)
+                self.cache.get(&key)
             };
             let placed = match cached {
                 Some(placement) => {
@@ -274,13 +330,20 @@ impl Text {
                         raster,
                         &mut self.bitmap,
                     );
-                    if large || params.bypass_caches {
+                    if large {
+                        self.cache.note_bypass();
+                    }
+                    if !large
+                        && !params.bypass_caches
+                        && self.cache.insert(key, placement, &self.bitmap)
+                    {
+                        Some((placement, Source::Cache(key)))
+                    } else {
+                        // Too large to cache, caches bypassed, or an atlas
+                        // full of glyphs this frame draws: for this run only.
                         let offset = self.scratch.len();
                         self.scratch.extend_from_slice(&self.bitmap);
                         Some((placement, Source::Scratch(offset)))
-                    } else {
-                        self.cache.insert(key, placement, &self.bitmap);
-                        Some((placement, Source::Cache(key)))
                     }
                 }
             };
@@ -323,15 +386,18 @@ impl Text {
         self.run.resize(width * height, 0);
 
         for placed in &self.placed {
-            let bytes: &[u8] = match placed.source {
-                Source::Cache(key) => match self.cache.peek(&key) {
-                    Some((_, bytes)) => bytes,
+            let coverage = match placed.source {
+                Source::Cache(key) => match self.cache.coverage(&key) {
+                    Some((_, coverage)) => coverage,
                     None => continue,
                 },
-                Source::Scratch(offset) => self
-                    .scratch
-                    .get(offset..offset + placed.width as usize * placed.height as usize)
-                    .unwrap_or(&[]),
+                Source::Scratch(offset) => Coverage::packed(
+                    self.scratch
+                        .get(offset..offset + placed.width as usize * placed.height as usize)
+                        .unwrap_or(&[]),
+                    placed.width,
+                    placed.height,
+                ),
             };
             let gx0 = placed.x.max(rx0);
             let gx1 = (placed.x + i64::from(placed.width)).min(rx1);
@@ -341,12 +407,12 @@ impl Text {
                 continue;
             }
             for y in gy0..gy1 {
-                let src = (y - placed.y) as usize * placed.width as usize;
+                let row = coverage.row((y - placed.y) as usize);
                 let dst = (y - ry0) as usize * width;
                 let (sx, dx) = ((gx0 - placed.x) as usize, (gx0 - rx0) as usize);
                 let len = (gx1 - gx0) as usize;
                 let (Some(from), Some(to)) = (
-                    bytes.get(src + sx..src + sx + len),
+                    row.get(sx..sx + len),
                     self.run.get_mut(dst + dx..dst + dx + len),
                 ) else {
                     continue;

@@ -75,6 +75,14 @@ fn glyphs(fonts: &[Font], font: FontRef, text: &str, x: f32, y: f32, size: f32) 
 }
 
 /// The same glyphs as filled paths: the reference a glyph run must match.
+///
+/// Each glyph is placed as D-93 places it: its origin, in device space,
+/// snapped to a quarter pixel across and a whole pixel down, and its shape's
+/// 2×2 matrix snapped to a quarter pixel per em. The points are transformed
+/// before filling, as the glyph path transforms them, so both flatten the
+/// same device-space curves: filled under a transform instead, the flattener
+/// picks other chords within its tolerance and edge pixels differ by that
+/// much.
 fn as_paths(
     sb: &mut SceneBuilder<'_>,
     fonts: &[Font],
@@ -85,18 +93,17 @@ fn as_paths(
     run: &[Glyph],
 ) {
     let outlines = GlyphOutlines::new(&fonts[font.get().unwrap()], &[]).unwrap();
+    let upem = f64::from(outlines.units_per_em());
+    let [a, b, c, d, _, _] = transform.as_coefficients();
+    let size = f64::from(size);
+    let snap = |v: f64| (v * size * 4.0).round() / 4.0 / upem;
+    let linear = [snap(a), snap(b), snap(-c), snap(-d)];
     let mut path = PathBuilder::new();
-    // The run's transform goes into the points, as the glyph path applies
-    // it, so both flatten the same device-space curves: filled under a
-    // transform instead, the flattener picks other chords within its
-    // tolerance and edge pixels differ by that much.
     for glyph in run {
-        let t = outlines
-            .glyph_transform(
-                f64::from(size),
-                Point::new(f64::from(glyph.x), f64::from(glyph.y)),
-            )
-            .then(transform);
+        let origin = transform * Point::new(f64::from(glyph.x), f64::from(glyph.y));
+        let x = (origin.x * 4.0).round() / 4.0;
+        let y = origin.y.round();
+        let t = Affine::new([linear[0], linear[1], linear[2], linear[3], x, y]);
         outlines.outline(glyph.id, t, &mut path).unwrap();
     }
     sb.fill(FillRule::NonZero, Affine::IDENTITY, paint, &path.build())
@@ -334,16 +341,18 @@ fn gradients_clips_and_large_glyphs_paint_text_as_they_paint_paths() {
         let text = render(&scene(|sb| build(sb, true)), 200, 200, &fonts);
         let paths = render(&scene(|sb| build(sb, false)), 200, 200, &fonts);
         let diff = difference(&text.pixels, &paths.pixels);
+        // Float rounding, as in `text_matches_its_outlines_filled_as_paths`:
+        // the glyph is rasterized relative to its own pixel, the path at its
+        // place on the target.
         assert!(
-            diff <= 1,
+            diff <= 2,
             "size {size}, clipped {clipped}: differs by {diff}"
         );
         if size > 128.0 {
             // Large glyphs bypass the cache (Doc 03 §5).
-            assert_eq!(
-                text.renderer.backend().cache_stats().glyph_coverage_bytes,
-                0
-            );
+            let stats = text.renderer.backend().cache_stats();
+            assert_eq!(stats.glyph_coverage_bytes, 0, "{stats:?}");
+            assert_eq!(stats.glyph_bypassed, run.len() as u64, "{stats:?}");
         }
     }
 }
@@ -673,4 +682,119 @@ fn threads_and_kernels_change_no_text_byte() {
             assert_eq!(pixmap.data(), &reference[..], "{threads} threads, {simd:?}");
         }
     }
+}
+
+/// Renders one glyph run of `glyph` placed at `(x, y)` at `size`.
+fn one_glyph(
+    fonts: &dyn FontRegistry,
+    renderer: &mut CpuRenderer,
+    glyph: u32,
+    x: f32,
+    y: f32,
+    size: f32,
+) -> Vec<u8> {
+    let text = scene(|sb| {
+        sb.draw_glyphs(
+            SANS,
+            size,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &[Glyph { id: glyph, x, y }],
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    render_with(renderer, &text, 40, 40, Some(fonts), false).unwrap()
+}
+
+#[test]
+fn glyphs_snap_to_quarter_pixels_across_and_whole_pixels_down() {
+    let fonts = registry();
+    let g = fonts[0].glyph_id('e').unwrap().0;
+    let mut renderer = CpuRenderer::new();
+    let base = one_glyph(&fonts, &mut renderer, g, 10.0, 24.0, 18.0);
+    // Within an eighth of a pixel across, or half a pixel down: same bytes,
+    // from the same cached bitmap.
+    for (x, y) in [
+        (10.1, 24.0),
+        (9.9, 24.0),
+        (10.0, 24.4),
+        (10.0, 23.6),
+        (10.12, 24.49),
+    ] {
+        assert_eq!(
+            one_glyph(&fonts, &mut renderer, g, x, y, 18.0),
+            base,
+            "({x}, {y})"
+        );
+    }
+    let stats = renderer.backend().cache_stats();
+    assert_eq!((stats.glyph_misses, stats.glyph_hits), (1, 5), "{stats:?}");
+    // A quarter pixel across is another bucket; a whole pixel down is the
+    // same bitmap, moved.
+    assert_ne!(one_glyph(&fonts, &mut renderer, g, 10.25, 24.0, 18.0), base);
+    assert_eq!(renderer.backend().cache_stats().glyph_misses, 2);
+    let lower = one_glyph(&fonts, &mut renderer, g, 10.0, 25.0, 18.0);
+    assert_eq!(&lower[40 * 4..], &base[..base.len() - 40 * 4]);
+    assert_eq!(renderer.backend().cache_stats().glyph_misses, 2);
+    // Sizes within an eighth of a pixel per em share a bitmap too.
+    let before = renderer.backend().cache_stats().glyph_misses;
+    one_glyph(&fonts, &mut renderer, g, 10.0, 24.0, 18.1);
+    assert_eq!(renderer.backend().cache_stats().glyph_misses, before);
+    one_glyph(&fonts, &mut renderer, g, 10.0, 24.0, 18.25);
+    assert_eq!(renderer.backend().cache_stats().glyph_misses, before + 1);
+}
+
+/// T4.3: an atlas small enough that every frame evicts and compacts still
+/// draws every frame exactly as a render with the caches bypassed does.
+#[test]
+fn eviction_and_compaction_never_change_a_byte() {
+    let fonts = registry();
+    let mut small = CpuRenderer::new();
+    // Two 128² pages: a few dozen glyphs at these sizes.
+    small
+        .backend_mut()
+        .set_glyph_atlas_pages(2 * 128 * 128, 128);
+    let words = [
+        "Hamburgefonts",
+        "gene",
+        "Megabust",
+        "fragments",
+        "tuba",
+        "Sofa",
+    ];
+    for frame in 0..24 {
+        let text = scene(|sb| {
+            for line in 0..6 {
+                let word = words[(frame + line) % words.len()];
+                let size = 14.0 + ((frame * 7 + line * 5) % 30) as f32;
+                let run = glyphs(
+                    &fonts,
+                    SANS,
+                    word,
+                    3.0 + line as f32 * 0.3,
+                    20.0 + 26.0 * line as f32,
+                    size,
+                );
+                sb.draw_glyphs(
+                    SANS,
+                    size,
+                    Affine::IDENTITY,
+                    &solid(0x20, 0x30, 0x60),
+                    &run,
+                    GlyphOptions::default(),
+                    None,
+                )
+                .unwrap();
+            }
+        });
+        let cached = render_with(&mut small, &text, 240, 170, Some(&fonts), false).unwrap();
+        let bypassed =
+            render_with(&mut CpuRenderer::new(), &text, 240, 170, Some(&fonts), true).unwrap();
+        assert!(cached == bypassed, "frame {frame} differs");
+    }
+    let stats = small.backend().cache_stats();
+    assert!(stats.evictions > 0 && stats.compactions > 0, "{stats:?}");
+    assert!(stats.glyph_coverage_bytes <= 2 * 128 * 128, "{stats:?}");
 }
