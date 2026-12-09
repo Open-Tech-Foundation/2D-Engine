@@ -42,8 +42,10 @@ use crate::stroke::{StrokeSpec, Stroker, Vertex};
 
 /// Default flattening error, in device pixels.
 ///
-/// A quarter pixel is the usual choice: coverage is quantised to 1/255, and a
-/// deviation this small moves an antialiased edge by well under one code.
+/// A quarter pixel is the usual choice. Chords straddle the curve (D-89), so
+/// what is left is a deviation of either sign along the edge, not a bias: a
+/// circle's edge comes out about half as far from exact as with chords inside
+/// it, at the same segment count.
 pub const DEFAULT_TOLERANCE: f64 = 0.25;
 
 /// Largest angle, in radians, a spiral's end tangent may make with its chord.
@@ -100,6 +102,11 @@ pub(crate) struct Spiral {
     value: f64,
     /// What the density was built to hold to, once the fit took its share.
     line_tolerance: f64,
+    /// A flat piece taken as its chord. Its ends are corners of the run —
+    /// the curve turned there over less than the tolerance can see — so they
+    /// must be vertices; the density walk, which only sees curvature, would
+    /// cut across them.
+    straight: bool,
 }
 
 /// Turns path geometry into device-space line segments.
@@ -343,26 +350,49 @@ impl Flattener {
         }
 
         let total: f64 = spirals.iter().map(|spiral| spiral.value).sum();
-        if !total.is_finite() || total <= 0.0 {
+        if spirals.is_empty() || !total.is_finite() {
             self.spirals = spirals;
             self.line_to(to);
             return;
         }
-        // One rounding for the whole curve, not one per spiral.
-        let step = total / ceil(total - COUNT_EPSILON).max(1.0);
+        // One rounding for the whole curve, not one per spiral. Straight
+        // spirals are worth nothing to the walk, and a curve can be all of
+        // them — a thin loop, every half of it flat — whose chords are then
+        // the whole of its outline.
+        let step = if total > 0.0 {
+            total / ceil(total - COUNT_EPSILON).max(1.0)
+        } else {
+            1.0
+        };
 
         let mut first_of_piece = 0usize;
         for piece in 0..piece_count {
             let range = &spirals[first_of_piece..piece_ends[piece]];
             first_of_piece = piece_ends[piece];
-            if !range.is_empty() {
-                let piece_total: f64 = range.iter().map(|spiral| spiral.value).sum();
-                let count = tighten(range, ceil(piece_total / step - COUNT_EPSILON).max(1.0));
-                walk(range, count, |index, at| {
-                    let point = range[index].seg.eval(at);
-                    let device = self.transform.transform_point(point);
+            // Runs of curved spirals are cut by the density walk; a straight
+            // one is its own chord, its ends vertices (see `Spiral::straight`).
+            let mut rest = range;
+            while let Some(head) = rest.first() {
+                let length = if head.straight {
+                    1
+                } else {
+                    rest.iter().take_while(|spiral| !spiral.straight).count()
+                };
+                let (run, after) = rest.split_at(length);
+                rest = after;
+                if !head.straight {
+                    let run_total: f64 = run.iter().map(|spiral| spiral.value).sum();
+                    let count = tighten(run, ceil(run_total / step - COUNT_EPSILON).max(1.0));
+                    place_centred(run, count, |point| {
+                        let device = self.transform.transform_point(point);
+                        self.emit(device);
+                    });
+                }
+                if !rest.is_empty() {
+                    let end = run[run.len() - 1].seg.eval(1.0);
+                    let device = self.transform.transform_point(end);
                     self.emit(device);
-                });
+                }
             }
             // The piece's own endpoint, exactly, rather than whatever the
             // spiral evaluates to there.
@@ -419,8 +449,17 @@ pub(crate) fn fit_spirals(curve: &[Point; 4], tolerance: f64, out: &mut Vec<Spir
         // depth limit in fits every time, and the pieces around it have long
         // since stopped being distinguishable from their chords.
         let bow = flatness(&sub) * FLATNESS_MARGIN;
-        let fitted = if bow <= fit_tolerance {
-            fit_spiral_only(&sub).map(|seg| (seg, bow))
+        let flat = bow <= fit_tolerance;
+        if flat && !runs_forward(&sub, fit_tolerance) && depth < MAX_SPLIT_DEPTH {
+            // Flat, but running past an end and back — a cusp, or a line
+            // that doubles back on itself. No spiral fits that either; the
+            // halves, once they run one way, are chords.
+            start_index <<= 1;
+            depth += 1;
+            continue;
+        }
+        let fitted = if flat {
+            straight(&sub).map(|seg| (seg, bow))
         } else {
             fit_spiral(&sub)
         };
@@ -435,7 +474,9 @@ pub(crate) fn fit_spirals(curve: &[Point; 4], tolerance: f64, out: &mut Vec<Spir
         };
         if accept || depth >= MAX_SPLIT_DEPTH {
             if let Some((seg, error)) = fitted {
-                out.push(Spiral::new(seg, tolerance, error));
+                let mut spiral = Spiral::new(seg, tolerance, error);
+                spiral.straight = flat;
+                out.push(spiral);
             }
             start_index += 1;
             while depth > 0 && start_index.is_multiple_of(2) {
@@ -536,21 +577,104 @@ impl Spiral {
             density,
             value: density.value(),
             line_tolerance,
+            straight: false,
         }
     }
 }
 
 /// Cuts a run of spirals into chords, and calls `visit` with each interior
 /// vertex. The ends are the caller's, who knows them exactly.
-pub(crate) fn place_chords(spirals: &[Spiral], mut visit: impl FnMut(Point)) {
+pub(crate) fn place_chords(spirals: &[Spiral], visit: impl FnMut(Point)) {
     let total: f64 = spirals.iter().map(|spiral| spiral.value).sum();
     if !total.is_finite() || total <= 0.0 {
         return;
     }
     let count = tighten(spirals, ceil(total - COUNT_EPSILON).max(1.0));
-    walk(spirals, count, |index, at| {
-        visit(spirals[index].seg.eval(at))
+    place_centred(spirals, count, visit);
+}
+
+/// Cuts a run of spirals into `count` chords that straddle the curve rather
+/// than lie inside it, and calls `visit` with each interior vertex (D-89).
+///
+/// A chord between two points on a curve lies wholly on its inner side, so
+/// a flattened shape is always a little smaller than the curve — by about
+/// two thirds of the sagitta on average, which at a quarter-pixel tolerance
+/// is a tenth of a pixel along every curved edge, tens of codes on its
+/// antialiased pixels. Pushing each interior vertex outward, away from the
+/// centre of curvature, by two thirds of the mean sagitta of the chords
+/// either side of it balances the area. Each sagitta comes from the
+/// spiral's curvature at the middle of the chord's stretch — exact there,
+/// since it is linear — and no vertex moves further than the larger sagitta
+/// beside it, so no chord strays further than it did. For a circular arc the polygon then
+/// encloses the arc's own area to second order, its vertices lie ⅔ of a
+/// sagitta outside and its chord middles ⅓ inside, so the worst deviation
+/// falls too. The ends stay exactly on the curve, where it meets corners,
+/// lines and other curves.
+fn place_centred(spirals: &[Spiral], count: f64, mut visit: impl FnMut(Point)) {
+    let (Some(first), Some(last)) = (spirals.first(), spirals.last()) else {
+        return;
+    };
+    let cap = spirals.iter().fold(f64::INFINITY, |least, spiral| {
+        least.min(spiral.line_tolerance)
     });
+    // A vertex: where it is, and which spiral at what fraction.
+    type Vertex = (Point, usize, f64);
+    // A chord's sagitta, signed (positive bows to the right of the chord),
+    // without evaluating the curve again. Within one spiral the curvature is
+    // linear, so L²·κ/8 at the middle of the chord's stretch is the arc's.
+    // Across a spiral boundary the curvature can jump, and an estimate from
+    // it can overshoot; there the boundary itself is measured — a point on
+    // the curve, the spiral's own end, so free — which can only fall short
+    // of the bow, never past it.
+    let sagitta = |from: Vertex, to: Vertex| {
+        let (dx, dy) = (to.0.x - from.0.x, to.0.y - from.0.y);
+        let sag = if from.1 == to.1 {
+            0.125 * (dx * dx + dy * dy) * spirals[from.1].seg.curvature(0.5 * (from.2 + to.2))
+        } else {
+            let length = sqrt(dx * dx + dy * dy);
+            let on = spirals[from.1].seg.eval(1.0);
+            let (px, py) = (on.x - from.0.x, on.y - from.0.y);
+            // Right of the chord is a negative cross product.
+            (px * dy - py * dx) / length
+        };
+        if sag.is_finite() { sag } else { 0.0 }
+    };
+    // Moves the held vertex outward: two thirds of the mean sagitta either
+    // side, an end chord's counting twice (only one of its vertices may
+    // move), never further than the larger sagitta beside it nor past the
+    // budget, along the normal to the line through its neighbours.
+    let mut settle = |before: Point, at: Point, after: Point, left: f64, right: f64| {
+        let shift = (left + right) / 3.0;
+        let limit = left.abs().max(right.abs()).min(cap);
+        let shift = shift.clamp(-limit, limit);
+        let (dx, dy) = (after.x - before.x, after.y - before.y);
+        let length = sqrt(dx * dx + dy * dy);
+        if shift == 0.0 || length.is_nan() || length <= 0.0 || !shift.is_finite() {
+            visit(at);
+            return;
+        }
+        let k = shift / length;
+        visit(Point::new(at.x + k * dy, at.y - k * dx));
+    };
+    let mut previous: Vertex = (first.seg.eval(0.0), 0, 0.0);
+    // The vertex waiting for its right-hand chord, the point before it, and
+    // the sagitta of its left-hand chord, weighted.
+    let mut held: Option<(Vertex, Point, f64)> = None;
+    walk(spirals, count, |index, at| {
+        let here: Vertex = (spirals[index].seg.eval(at), index, at);
+        let left = sagitta(previous, here);
+        if let Some((vertex, before, weighted)) = held {
+            settle(before, vertex.0, here.0, weighted, left);
+        }
+        let weight = if held.is_none() { 2.0 } else { 1.0 };
+        held = Some((here, previous.0, weight * left));
+        previous = here;
+    });
+    if let Some((vertex, before, weighted)) = held {
+        let end: Vertex = (last.seg.eval(1.0), spirals.len() - 1, 1.0);
+        let right = 2.0 * sagitta(vertex, end);
+        settle(before, vertex.0, end.0, weighted, right);
+    }
 }
 
 /// Calls `visit` with the spiral and parameter of every interior vertex, given
@@ -805,17 +929,39 @@ fn flatness(curve: &[Point; 4]) -> f64 {
 /// anyway.
 const FLATNESS_MARGIN: f64 = 4.0;
 
-/// The spiral through a cubic's endpoints and end tangents, without measuring
-/// how far it strays.
-fn fit_spiral_only(curve: &[Point; 4]) -> Option<EulerSeg> {
+/// A flat piece as the straight segment along its chord.
+///
+/// Not the spiral through its end tangents: a flat cubic can still have end
+/// tangents nowhere near its chord — a control point a ten-thousandth of a
+/// pixel from its end point sets the tangent, yet the curve runs straight
+/// along the chord — and a spiral made to honour them swings out into an S
+/// pixels wide (resvg's `line-as-curve` tests found it, D-89). The chord is
+/// within the piece's bow of the curve, which is what made it flat.
+fn straight(curve: &[Point; 4]) -> Option<EulerSeg> {
     let chord = Vec2::new(curve[3].x - curve[0].x, curve[3].y - curve[0].y);
     if chord.length_squared() <= 0.0 {
         return None;
     }
-    let (start, end) = end_tangents(curve, chord);
-    let th0 = atan2(start.cross(chord), start.dot(chord));
-    let th1 = atan2(chord.cross(end), chord.dot(end));
-    Some(EulerSeg::new(curve[0], curve[3], th0, th1))
+    Some(EulerSeg::new(curve[0], curve[3], 0.0, 0.0))
+}
+
+/// Whether a flat piece stays between its ends along its chord.
+///
+/// [`flatness`] bounds how far a cubic strays *across* its chord, not along
+/// it: control points on the chord's line but beyond an end make the curve
+/// run past that end and come back. Such a piece is not a chord, and goes to
+/// the full fit, which halves it until its pieces run one way.
+fn runs_forward(curve: &[Point; 4], slack: f64) -> bool {
+    let chord = Vec2::new(curve[3].x - curve[0].x, curve[3].y - curve[0].y);
+    let length = chord.length();
+    if !length.is_finite() || length <= 0.0 {
+        return false;
+    }
+    let along =
+        |point: Point| Vec2::new(point.x - curve[0].x, point.y - curve[0].y).dot(chord) / length;
+    [curve[1], curve[2]]
+        .iter()
+        .all(|&point| (-slack..=length + slack).contains(&along(point)))
 }
 
 /// The spiral through a cubic's endpoints and end tangents, with an upper bound

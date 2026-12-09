@@ -588,6 +588,46 @@ fn a_closed_dash_through_the_start_is_joined_not_capped() {
 }
 
 #[test]
+fn a_dash_ending_exactly_at_a_closed_start_runs_on_into_the_first() {
+    // A square 400 round under 40 on, 0 off: ten dashes, the last ending
+    // exactly where the first begins. With nothing between them they are one
+    // dash, so the corner at the start is a miter, as Skia draws it (resvg's
+    // `stroke-dasharray/n-0`).
+    let mut builder = PathBuilder::new();
+    builder.move_to(Point::new(0.0, 0.0));
+    builder.line_to(Point::new(100.0, 0.0));
+    builder.line_to(Point::new(100.0, 100.0));
+    builder.line_to(Point::new(0.0, 100.0));
+    builder.close();
+    let path = builder.build();
+    let style = dashed(
+        4.0,
+        Join::Miter { limit: 4.0 },
+        Cap::Butt,
+        &[40.0, 0.0],
+        0.0,
+    );
+    let segments = outline(&path, &style);
+    assert!(
+        covers(&segments, Point::new(-1.5, -1.5)),
+        "the corner at the start is capped instead of joined"
+    );
+    // A gap there, though, still ends the dash: 40 on, 10 off entered forty
+    // in leaves 0..10 a gap and the last dash 360..400 capped at the start.
+    let style = dashed(
+        4.0,
+        Join::Miter { limit: 4.0 },
+        Cap::Butt,
+        &[40.0, 10.0],
+        40.0,
+    );
+    let segments = outline(&path, &style);
+    assert!(!covers(&segments, Point::new(-1.5, -1.5)));
+    assert!(!covers(&segments, Point::new(5.0, 0.0)));
+    assert!(covers(&segments, Point::new(0.0, 20.0)));
+}
+
+#[test]
 fn a_closed_path_the_pattern_never_breaks_is_the_solid_ring() {
     let path = PathBuilder::new()
         .circle(Point::new(0.0, 0.0), 30.0)

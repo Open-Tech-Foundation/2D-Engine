@@ -182,15 +182,20 @@ fn a_sub_pixel_sliver_is_drawn_rather_than_dropped() {
     assert!((area(&image) - 0.3 * 80.0).abs() < 0.5);
 }
 
-/// The area a flattened convex curve loses to its chords.
+/// The area a flattened convex curve would lose to chords lying inside it.
 ///
 /// A chord of sagitta `s` cuts off about `(2/3)·chord·s`, and the flattener
-/// keeps `s` under the tolerance, so the whole shape loses at most
-/// `(2/3)·perimeter·tolerance`. The deficit is one-sided: chords lie inside, so
-/// a filled curve is never *larger* than the true shape.
+/// keeps `s` under the tolerance, so chords on the curve would lose at most
+/// `(2/3)·perimeter·tolerance`. Stage 3's chords straddle the curve instead
+/// (D-89), so a filled curve comes out a little larger or smaller, by
+/// [`CENTRED_SHARE`] of this at most.
 fn flattening_deficit(perimeter: f64, tolerance: f64) -> f64 {
     (2.0 / 3.0) * perimeter * tolerance
 }
+
+/// What is left of [`flattening_deficit`] once chords straddle the curve:
+/// a tenth, either way (D-89).
+const CENTRED_SHARE: f64 = 0.1;
 
 fn circle_image(tolerance: f64) -> Image {
     render_case_with_tolerance(SIZE, SIZE, tolerance, |sb: &mut SceneBuilder<'_>| {
@@ -211,17 +216,13 @@ fn circle_image(tolerance: f64) -> Image {
 fn a_circle_covers_its_analytic_area_to_within_the_flattening_bound() {
     let radius = 36.0;
     let expected = core::f64::consts::PI * radius * radius;
-    let bound = flattening_deficit(core::f64::consts::TAU * radius, 0.25);
+    let bound = CENTRED_SHARE * flattening_deficit(core::f64::consts::TAU * radius, 0.25);
 
     let measured = area(&circle_image(0.25));
-    let deficit = expected - measured;
+    let error = measured - expected;
     assert!(
-        deficit >= 0.0,
-        "a flattened circle cannot be larger than the true one: {measured} > {expected}"
-    );
-    assert!(
-        deficit <= bound,
-        "circle lost {deficit} to flattening, bound is {bound}"
+        error.abs() <= bound,
+        "circle is off by {error} after flattening, bound is {bound}"
     );
 }
 
@@ -229,8 +230,8 @@ fn a_circle_covers_its_analytic_area_to_within_the_flattening_bound() {
 fn tightening_the_tolerance_converges_on_the_true_area() {
     let radius = 36.0;
     let expected = core::f64::consts::PI * radius * radius;
-    let coarse = expected - area(&circle_image(1.0));
-    let fine = expected - area(&circle_image(0.01));
+    let coarse = (expected - area(&circle_image(1.0))).abs();
+    let fine = (expected - area(&circle_image(0.01))).abs();
 
     assert!(
         fine < coarse,
@@ -263,12 +264,11 @@ fn an_ellipse_covers_its_analytic_area_to_within_the_flattening_bound() {
     // Ramanujan's approximation; well inside the slack the bound allows.
     let perimeter =
         core::f64::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt());
-    let deficit = expected - area(&image);
-    assert!(deficit >= 0.0, "an ellipse came out larger than analytic");
+    let error = area(&image) - expected;
+    let bound = CENTRED_SHARE * flattening_deficit(perimeter, 0.25);
     assert!(
-        deficit <= flattening_deficit(perimeter, 0.25),
-        "ellipse lost {deficit}, bound is {}",
-        flattening_deficit(perimeter, 0.25)
+        error.abs() <= bound,
+        "ellipse is off by {error}, bound is {bound}"
     );
 }
 
@@ -356,10 +356,9 @@ fn an_annulus_has_a_hole() {
     assert!(white(&image, 48, 48), "the hole is not open");
     assert!(coverage(&image, 48, 18) > 0.9, "the ring is not filled");
     let expected = core::f64::consts::PI * (40.0 * 40.0 - 20.0 * 20.0);
-    // Both circles lose area to their chords, and the inner one is a hole, so
-    // its deficit *adds* to the ring rather than subtracting. The bound is the
-    // sum of the two perimeters either way.
-    let bound = flattening_deficit(core::f64::consts::TAU * (40.0 + 20.0), 0.25);
+    // Each circle's chords straddle it; the inner one is a hole, so its error
+    // runs the other way. The bound is the sum of the two perimeters either way.
+    let bound = CENTRED_SHARE * flattening_deficit(core::f64::consts::TAU * (40.0 + 20.0), 0.25);
     assert!(
         (area(&image) - expected).abs() <= bound,
         "annulus area {} differs from {expected} by more than {bound}",
@@ -872,13 +871,15 @@ fn a_stroked_circle_covers_the_ring_it_traces() {
         b.circle(Point::new(48.0, 48.0), radius);
     });
     let expected = core::f64::consts::TAU * radius * width;
-    // Both edges of the ring are flattened, and each falls inside its own
-    // curve, so the shortfall is the bound twice over.
-    let bound = 2.0 * flattening_deficit(core::f64::consts::TAU * (radius + 0.5 * width), 0.25);
-    let deficit = expected - area(&image);
+    // Both edges of the ring are flattened, each straddling its own curve,
+    // so the error is the bound twice over at most, either way.
+    let bound = 2.0
+        * CENTRED_SHARE
+        * flattening_deficit(core::f64::consts::TAU * (radius + 0.5 * width), 0.25);
+    let error = area(&image) - expected;
     assert!(
-        deficit >= 0.0 && deficit <= bound,
-        "a stroked circle covered {} against {expected}, short by {deficit} of {bound}",
+        error.abs() <= bound,
+        "a stroked circle covered {} against {expected}, off by {error} of {bound}",
         area(&image)
     );
 }

@@ -150,6 +150,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-byte character, such as `(ኲ®)`: it sliced the string four bytes on
   to look for `none`, inside the character. It compares bytes now, and the
   string is an error. Found by the parser's property test.
+- **Curves with a vanishing control leg** — a control point within a hair of
+  its end point — flattened into an S-curve pixels wide instead of the
+  straight line they are; flat pieces are now their chords (D-89, found by
+  resvg's `line-as-curve` and `control-points-clamping` tests).
+- **Cusps and thin loops**: a flat piece that runs past an end and back is
+  halved until it runs one way, and a curve made only of flat pieces keeps
+  them all instead of collapsing to one line (D-89).
+- **A dash ending exactly at the start of a closed subpath** now runs on into
+  the first dash, joined, instead of stopping capped there (resvg's
+  `stroke-dasharray/n-0`).
 - **Shapes cut by a clip rectangle on a slant lost area.** Clipping a
   segment to the surface, a rect clip or a path clip's mask rectangle
   clamped each end's `x` to the sides, so a segment crossing a side partway
@@ -172,6 +182,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normalised; missing axes take their defaults, and a consumer that knows
   the font refuses more values than axes. Written into the
   `intern_variations` rustdoc and Doc 02, as the PDF project asked.
+- **Flattened chords straddle the curve (D-89).** Chords used to lie inside
+  every curve, so filled curves came out a little small all round — edge
+  pixels about 26 codes light on average at the default tolerance. Interior
+  vertices now move outward by two thirds of the chords' sagitta, read from
+  the spiral's curvature without evaluating it again; the error is
+  roughly halved, of either sign, at the same segment count, and the worst
+  deviation still keeps to the tolerance. 38 goldens re-recorded: each is
+  closer to a near-exact (0.005 px) render than before.
 - **Docs: the stateless drawing API is planned (Doc 05).** `otf-2d-engine-draw`
   takes a drawing as plain data — size, background, a list of steps (rect,
   ellipse, line, path, image, text box, group) — and builds one `Scene`. It

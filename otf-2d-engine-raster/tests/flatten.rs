@@ -528,3 +528,106 @@ fn every_verb_advances_the_cursor_correctly() {
         last.y1
     );
 }
+
+/// The signed area a flattened outline encloses: the trapezoid rule over its
+/// edges, which needs no horizontal ones (stage 3 drops them).
+fn enclosed_area(segments: &[Segment]) -> f64 {
+    segments
+        .iter()
+        .map(|s| 0.5 * (s.x0 as f64 + s.x1 as f64) * (s.y1 as f64 - s.y0 as f64))
+        .sum()
+}
+
+/// The area a closed run of cubics encloses, by dense sampling.
+fn curve_area(curves: &[[Point; 4]]) -> f64 {
+    const SAMPLES: usize = 20_000;
+    let mut area = 0.0;
+    for curve in curves {
+        let mut previous = curve[0];
+        for sample in 1..=SAMPLES {
+            let point = eval_cubic(curve, sample as f64 / SAMPLES as f64);
+            area += 0.5 * (previous.x + point.x) * (point.y - previous.y);
+            previous = point;
+        }
+    }
+    area
+}
+
+/// D-89: chords straddle the curve, so a flattened shape keeps the curve's
+/// area instead of coming up short by two thirds of a sagitta all round.
+#[test]
+fn centred_chords_keep_a_circles_area() {
+    let (cx, cy, r) = (60.0, 50.0, 40.0);
+    let k = 0.552_284_749_830_793_6 * r;
+    let p = |x: f64, y: f64| Point::new(cx + x, cy + y);
+    let curves = [
+        [p(r, 0.0), p(r, k), p(k, r), p(0.0, r)],
+        [p(0.0, r), p(-k, r), p(-r, k), p(-r, 0.0)],
+        [p(-r, 0.0), p(-r, -k), p(-k, -r), p(0.0, -r)],
+        [p(0.0, -r), p(k, -r), p(r, -k), p(r, 0.0)],
+    ];
+    let mut builder = PathBuilder::new();
+    builder.move_to(curves[0][0]);
+    for c in &curves {
+        builder.curve_to(c[1], c[2], c[3]);
+    }
+    let path = builder.close().build();
+    let truth = curve_area(&curves);
+    let perimeter = 2.0 * core::f64::consts::PI * r;
+    for tolerance in [0.05, 0.25, 1.0] {
+        let segments = flatten(&path, Affine::IDENTITY, tolerance);
+        let error = enclosed_area(&segments) - truth;
+        // Chords inside the curve would lose about two thirds of the
+        // tolerance along the whole perimeter; straddling, a twentieth of
+        // that is left.
+        assert!(
+            error.abs() <= 0.05 * tolerance * perimeter,
+            "at tolerance {tolerance} the area is off by {error} ({} segments)",
+            segments.len()
+        );
+    }
+}
+
+/// A control point a ten-thousandth of a pixel from its end point sets the
+/// end tangent, yet the curve is a straight line: it flattens to that line,
+/// not to a spiral swung out into an S to honour the tangent (resvg's
+/// `painting/stroke/line-as-curve-1`, D-89).
+#[test]
+fn a_vanishing_control_leg_still_flattens_to_its_line() {
+    for curve in [
+        [
+            Point::new(20.0, 160.0),
+            Point::new(20.0001, 160.0),
+            Point::new(160.0, 20.0),
+            Point::new(160.0001, 20.0),
+        ],
+        [
+            Point::new(175.0, 15.0),
+            Point::new(175.0, 30.0),
+            Point::new(175.1, 175.0),
+            Point::new(175.0, 175.0),
+        ],
+    ] {
+        for tolerance in [0.05, 0.25] {
+            let deviation = max_deviation(curve, tolerance);
+            assert!(
+                deviation <= tolerance,
+                "{curve:?} strays {deviation} at tolerance {tolerance}"
+            );
+        }
+    }
+}
+
+/// A loop so thin that every half of it is flat is all straight pieces, and
+/// they are the outline — not the single chord across its mouth.
+#[test]
+fn a_thin_loop_keeps_its_outline() {
+    let curve = [
+        Point::new(2.606_417, 9.592_820),
+        Point::new(2.553_276, 10.228_188),
+        Point::new(15.645_678, 4.490_715),
+        Point::new(3.946_856, 9.607_028),
+    ];
+    let deviation = max_deviation(curve, 1.0);
+    assert!(deviation <= 1.0, "the loop strays {deviation}");
+}

@@ -436,11 +436,17 @@ impl Stroker {
             }
         }
 
-        // Elements that run out exactly at the end of the subpath end there.
+        // Elements that run out exactly at the end of the subpath end there —
+        // except, on a closed subpath, a dash: it reached the start, and runs
+        // on into the first dash as one, as Skia and so the browsers draw it
+        // (resvg's `stroke-dasharray/n-0`, D-89).
         let last = path[path.len() - 1];
         let (end, forward) = (last.eval(1.0), last.tangent(1.0));
         let mut settled = 0;
         while remaining <= 0.0 && settled < self.pattern.len() {
+            if closed && index.is_multiple_of(2) && !self.centre.is_empty() {
+                break;
+            }
             end_element(
                 self,
                 &mut index,
