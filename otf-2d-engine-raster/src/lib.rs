@@ -37,7 +37,7 @@ pub use fine::{
     render_solid_paint,
 };
 pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
-pub use glyph::{FontRegistry, GlyphError, GlyphOutlines};
+pub use glyph::{FontRegistry, GlyphError, GlyphOutlines, OutlineSink, RawPath};
 pub use image::{ImageError, ImageSource, ImageView};
 pub use mask::CoverageMask;
 /// The font crate the renderer reads outlines through; lend fonts as its

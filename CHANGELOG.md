@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Text renders: glyph runs through a glyph cache (T4.2, D-92).** Each
+  glyph is rasterized once, by the same stages as a filled path, into A8
+  coverage kept in the new glyph cache; every later draw, in any colour,
+  gradient or image paint, reuses it. A run's coverage is painted by the
+  same stage 6 as every other draw, so clips, layers, both pipelines,
+  threads and SIMD all apply to text unchanged. Fonts come in through
+  `RenderParams::fonts`; a missing font, or one that cannot be drawn at the
+  run's variation values, fails the render before a pixel is written
+  (`RenderError::MissingFont`, `RenderError::InvalidFont`). Glyphs larger
+  than 128 px skip the cache. `CpuBackend::cache_stats` reports hits,
+  misses and bytes; `RenderStats` counts glyphs cached, rasterized and
+  skipped; `Capabilities::glyphs` is now true. One glyph drawn in three
+  colours rasterizes once; text matches its own outlines filled as paths
+  within 2 codes (float rounding); bypassing the cache changes no byte; a
+  steady-state text frame allocates nothing. Two golden images, at 1× and
+  2×. Exact cache keys and no eviction yet: T4.3 adds the budget. Runs with
+  synthetic bold or slant are skipped until T4.5.
 - **Glyph outlines from `otf-fonts` (T4.1, D-91).** The raster crate takes
   fonts as `otf_fonts_core::Font`s, lent per render through a `FontRegistry`
   keyed by the scene's `FontRef`, as images are; it re-exports
@@ -201,6 +218,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`RenderError` is no longer `Copy`:** `InvalidFont` carries the font's
+  error, which can include a message from `otf-fonts`.
 - **Docs: what a glyph run's variation coordinates mean (D-90).** One value
   per axis in the font's `fvar` order, in user-space units (`wght` 700), not
   normalised; missing axes take their defaults, and a consumer that knows

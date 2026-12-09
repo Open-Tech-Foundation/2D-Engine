@@ -314,8 +314,7 @@ fn the_cpu_backend_says_what_it_draws() {
     assert!(capabilities.u8_pipeline && capabilities.f32_pipeline);
     assert!(capabilities.path_clips && capabilities.strokes && capabilities.gradients);
     assert!(capabilities.threads && capabilities.images && capabilities.layers);
-    // Not yet: M4.
-    assert!(!capabilities.glyphs);
+    assert!(capabilities.glyphs);
     assert_eq!(capabilities.simd, Simd::detect());
     assert_eq!(Capabilities::NONE, Capabilities::default());
 }

@@ -10,10 +10,11 @@ use core::fmt;
 
 use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
 use otf_2d_engine_geom::{Affine, Rect};
-use otf_2d_engine_scene::{ImageRef, ResolveParams, ResolvedScene, Resolver, Scene};
+use otf_2d_engine_scene::{FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene};
 
 use crate::{
-    DEFAULT_TOLERANCE, ImageError, ImageSource, PixelFormat, Simd, ThreadPool, TileGeometry,
+    DEFAULT_TOLERANCE, FontRegistry, GlyphError, ImageError, ImageSource, PixelFormat, Simd,
+    ThreadPool, TileGeometry,
 };
 
 /// Which precision the fine stage works in.
@@ -65,6 +66,10 @@ pub struct RenderParams<'a> {
     /// a scene that draws no image. Every image the scene uses is checked
     /// before anything is drawn.
     pub images: Option<&'a dyn ImageSource>,
+    /// The fonts behind the scene's [`FontRef`]s (D-91). `None` for a scene
+    /// that draws no text. Every font a glyph run uses is checked before
+    /// anything is drawn.
+    pub fonts: Option<&'a dyn FontRegistry>,
 }
 
 impl fmt::Debug for RenderParams<'_> {
@@ -77,6 +82,7 @@ impl fmt::Debug for RenderParams<'_> {
             .field("simd", &self.simd)
             .field("tile", &self.tile)
             .field("images", &self.images.is_some())
+            .field("fonts", &self.fonts.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -98,12 +104,13 @@ impl RenderParams<'_> {
             tolerance: DEFAULT_TOLERANCE,
             cmyk: None,
             images: None,
+            fonts: None,
         }
     }
 }
 
 /// Why a render could not be produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RenderError {
     /// The target is not the size the parameters describe.
@@ -126,6 +133,11 @@ pub enum RenderError {
     MissingImage(ImageRef),
     /// The pixels lent for an image cannot be read as described.
     InvalidImage { image: ImageRef, error: ImageError },
+    /// The scene draws text in a font [`RenderParams::fonts`] does not have,
+    /// or there is no font registry at all.
+    MissingFont(FontRef),
+    /// A glyph run's font cannot be drawn from at its variation values.
+    InvalidFont { font: FontRef, error: GlyphError },
 }
 
 impl fmt::Display for RenderError {
@@ -150,6 +162,8 @@ impl fmt::Display for RenderError {
             Self::InvalidImage { image, error } => {
                 write!(f, "image {}: {error}", image.index())
             }
+            Self::MissingFont(font) => write!(f, "no font for font {}", font.index()),
+            Self::InvalidFont { font, error } => write!(f, "font {}: {error}", font.index()),
         }
     }
 }
@@ -185,6 +199,13 @@ pub struct RenderStats {
     /// The pipeline that ran: [`Pipeline::U8`] or [`Pipeline::F32`], never
     /// `Auto`.
     pub pipeline: Pipeline,
+    /// Glyphs drawn from cached coverage.
+    pub glyphs_cached: usize,
+    /// Glyphs rasterized this render: cache misses, and every glyph when
+    /// caches are bypassed.
+    pub glyphs_rasterized: usize,
+    /// Glyphs that drew nothing: no outline in the font, or a damaged one.
+    pub glyphs_skipped: usize,
 }
 
 /// What a raster backend can draw in this build.

@@ -3,9 +3,8 @@
 //! (TV.8). Each pair of scenes here differs only in that data, and must
 //! render to the same bytes with the same statistics.
 //!
-//! Glyph runs are skipped by the renderer until M4 draws them, so for source
-//! text this pins the contract now and checks it for real from T4.6 on, when
-//! the same test starts rendering the runs.
+//! Glyph runs are drawn (T4.2) in a real test font, so source text is
+//! checked against glyphs that actually reach the pixels.
 
 use otf_2d_engine_color::{Cmyk, CmykConversion, CmykTableError, Color, ColorSpace, ProcessColor};
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderError, RenderParams, RenderStats};
@@ -35,6 +34,12 @@ fn render_with(
     let mut params = RenderParams::new(SIZE, SIZE);
     params.base_color = Color::WHITE;
     params.cmyk = cmyk;
+    let fonts = [otf_2d_engine_cpu::otf_fonts_core::Font::from_bytes(
+        otf_2d_engine_testing::fonts::bytes(otf_2d_engine_testing::fonts::TRUETYPE_VARIABLE),
+        0,
+    )
+    .expect("test font")];
+    params.fonts = Some(&fonts);
     let mut stats = CpuRenderer::new().render(&scene, &mut pixmap.as_target(), &params)?;
     // Memory differs by the size of the carried data; that is not output.
     stats.peak_memory = 0;
@@ -101,6 +106,9 @@ fn source_text_does_not_change_a_byte() {
     });
     assert!(plain.0 == carried.0, "source text changed the pixels");
     assert_eq!(plain.1, carried.1);
+    // The run really drew: the comparison is not between two skipped runs.
+    assert_eq!(plain.1.glyphs_rasterized, 3);
+    assert_eq!(plain.1.glyphs_skipped, 0);
 }
 
 // ------------------------------------------------------------ TV.7

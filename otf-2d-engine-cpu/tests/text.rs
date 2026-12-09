@@ -1,0 +1,676 @@
+//! Glyph runs through the glyph cache (T4.2, D-92).
+//!
+//! A glyph is rasterized once into A8 coverage and painted from it in any
+//! colour, so the tests state what must hold: a cached glyph in three colours
+//! rasterizes once, text renders exactly as the same outlines filled as
+//! paths, bypassing the caches changes no byte, a missing font fails the
+//! render before a pixel is written, and a steady-state frame allocates
+//! nothing.
+
+mod support;
+
+use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_cpu::otf_fonts_core::Font;
+use otf_2d_engine_cpu::{
+    CpuRenderer, FontRegistry, GlyphError, PixelFormat, Pixmap, RenderError, RenderParams,
+};
+use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
+use otf_2d_engine_raster::GlyphOutlines;
+use otf_2d_engine_scene::{
+    ColorStop, Extend, FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
+};
+use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
+use otf_2d_engine_testing::fonts;
+
+use support::background;
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+const SANS: FontRef = FontRef::new(0);
+const CFF: FontRef = FontRef::new(1);
+
+fn registry() -> Vec<Font> {
+    [fonts::TRUETYPE_VARIABLE, fonts::CFF]
+        .iter()
+        .map(|name| Font::from_bytes(fonts::bytes(name), 0).expect("test font"))
+        .collect()
+}
+
+fn solid(r: u8, g: u8, b: u8) -> Paint {
+    Paint::Solid(Color::from_srgb8(r, g, b, 0xff).into())
+}
+
+fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        build(&mut sb);
+        sb.finish().expect("balanced");
+    }
+    scene
+}
+
+/// The glyphs of `text` in `font` at `size`, from `(x, y)`, each advanced
+/// by the font's own advance: a stand-in for a shaper.
+fn glyphs(fonts: &[Font], font: FontRef, text: &str, x: f32, y: f32, size: f32) -> Vec<Glyph> {
+    let font = &fonts[font.get().unwrap()];
+    let instance = font
+        .instance(size, &otf_2d_engine_cpu::otf_fonts_core::Variations::new())
+        .unwrap();
+    let mut pen = x;
+    // The test fonts are subsets: characters they lack are left out.
+    text.chars()
+        .filter_map(|ch| font.glyph_id(ch))
+        .map(|id| {
+            let glyph = Glyph {
+                id: id.0,
+                x: pen,
+                y,
+            };
+            pen += instance.advance(id).unwrap_or(size * 0.5);
+            glyph
+        })
+        .collect()
+}
+
+/// The same glyphs as filled paths: the reference a glyph run must match.
+fn as_paths(
+    sb: &mut SceneBuilder<'_>,
+    fonts: &[Font],
+    font: FontRef,
+    size: f32,
+    transform: Affine,
+    paint: &Paint,
+    run: &[Glyph],
+) {
+    let outlines = GlyphOutlines::new(&fonts[font.get().unwrap()], &[]).unwrap();
+    let mut path = PathBuilder::new();
+    // The run's transform goes into the points, as the glyph path applies
+    // it, so both flatten the same device-space curves: filled under a
+    // transform instead, the flattener picks other chords within its
+    // tolerance and edge pixels differ by that much.
+    for glyph in run {
+        let t = outlines
+            .glyph_transform(
+                f64::from(size),
+                Point::new(f64::from(glyph.x), f64::from(glyph.y)),
+            )
+            .then(transform);
+        outlines.outline(glyph.id, t, &mut path).unwrap();
+    }
+    sb.fill(FillRule::NonZero, Affine::IDENTITY, paint, &path.build())
+        .unwrap();
+}
+
+struct Render {
+    pixels: Vec<u8>,
+    renderer: CpuRenderer,
+}
+
+fn render_with(
+    renderer: &mut CpuRenderer,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    fonts: Option<&dyn FontRegistry>,
+    bypass: bool,
+) -> Result<Vec<u8>, RenderError> {
+    let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(width, height);
+    params.base_color = background();
+    params.fonts = fonts;
+    params.bypass_caches = bypass;
+    renderer.render(scene, &mut pixmap.as_target(), &params)?;
+    Ok(pixmap.into_data())
+}
+
+fn render(scene: &Scene, width: u32, height: u32, fonts: &dyn FontRegistry) -> Render {
+    let mut renderer = CpuRenderer::new();
+    let pixels =
+        render_with(&mut renderer, scene, width, height, Some(fonts), false).expect("render");
+    let mut params = RenderParams::new(width, height);
+    params.base_color = background();
+    params.fonts = Some(fonts);
+    support::pipelines_agree(scene, &params, PixelFormat::Rgba8Premul, &pixels)
+        .expect("u8 and f32 agree");
+    Render { pixels, renderer }
+}
+
+fn translate(x: f64, y: f64) -> Affine {
+    Affine::translate(Vec2::new(x, y))
+}
+
+/// The largest difference in any channel.
+fn difference(a: &[u8], b: &[u8]) -> u8 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn one_cached_glyph_renders_in_three_colours_without_rerasterizing() {
+    let fonts = registry();
+    let g = fonts[0].glyph_id('g').unwrap().0;
+    // The same glyph at the same subpixel position, three times, three colours.
+    let run = |x: f32| [Glyph { id: g, x, y: 30.0 }];
+    let colours = [
+        solid(0xd0, 0x20, 0x20),
+        solid(0x20, 0xa0, 0x30),
+        solid(0x20, 0x40, 0xd0),
+    ];
+    let text = scene(|sb| {
+        for (i, paint) in colours.iter().enumerate() {
+            let shift = translate(40.0 * i as f64, 0.0);
+            sb.draw_glyphs(
+                SANS,
+                28.0,
+                shift,
+                paint,
+                &run(4.25),
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        }
+    });
+    let out = render(&text, 120, 40, &fonts);
+    let stats = out.renderer.backend().cache_stats();
+    assert_eq!(stats.glyph_misses, 1, "{stats:?}");
+    assert_eq!(stats.glyph_hits, 2, "{stats:?}");
+    assert!(stats.glyph_coverage_bytes > 0);
+
+    // Each copy matches the glyph filled as a path in its colour.
+    let paths = scene(|sb| {
+        for (i, paint) in colours.iter().enumerate() {
+            let shift = translate(40.0 * i as f64, 0.0);
+            as_paths(sb, &fonts, SANS, 28.0, shift, paint, &run(4.25));
+        }
+    });
+    let reference = render(&paths, 120, 40, &fonts).pixels;
+    assert!(difference(&out.pixels, &reference) <= 1);
+    assert_ne!(out.pixels, render(&scene(|_| {}), 120, 40, &fonts).pixels);
+
+    // A second frame draws all three from the cache.
+    let mut renderer = out.renderer;
+    let again = render_with(&mut renderer, &text, 120, 40, Some(&fonts), false).unwrap();
+    assert_eq!(again, out.pixels);
+    let stats = renderer.backend().cache_stats();
+    assert_eq!((stats.glyph_misses, stats.glyph_hits), (1, 5), "{stats:?}");
+}
+
+#[test]
+fn text_matches_its_outlines_filled_as_paths() {
+    let fonts = registry();
+    for (font, text, size) in [(SANS, "Hamburgefonts", 22.0), (CFF, "abc", 30.0)] {
+        let Some(_) = fonts[font.get().unwrap()].glyph_id(text.chars().next().unwrap()) else {
+            continue;
+        };
+        let chars: String = text
+            .chars()
+            .filter(|&ch| fonts[font.get().unwrap()].glyph_id(ch).is_some())
+            .collect();
+        if chars.is_empty() {
+            continue;
+        }
+        for transform in [
+            Affine::IDENTITY,
+            translate(0.3, 0.7),
+            Affine::rotate(0.2).then(translate(10.0, -4.0)),
+            Affine::scale_non_uniform(1.3, 0.8).then(Affine::skew(0.25, 0.0)),
+        ] {
+            let run = glyphs(&fonts, font, &chars, 6.0, 40.0, size);
+            let ink = solid(0x10, 0x18, 0x30);
+            let text_scene = scene(|sb| {
+                sb.draw_glyphs(
+                    font,
+                    size,
+                    transform,
+                    &ink,
+                    &run,
+                    GlyphOptions::default(),
+                    None,
+                )
+                .unwrap();
+            });
+            let path_scene = scene(|sb| as_paths(sb, &fonts, font, size, transform, &ink, &run));
+            let text_pixels = render(&text_scene, 220, 64, &fonts).pixels;
+            let path_pixels = render(&path_scene, 220, 64, &fonts).pixels;
+            let diff = difference(&text_pixels, &path_pixels);
+            assert!(diff <= 2, "{chars} at {transform:?}: differs by {diff}");
+        }
+    }
+}
+
+#[test]
+fn bypassing_the_cache_changes_no_byte() {
+    let fonts = registry();
+    let run = glyphs(&fonts, SANS, "Text, cached", 3.4, 24.0, 20.0);
+    let text = scene(|sb| {
+        sb.draw_glyphs(
+            SANS,
+            20.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+        sb.draw_glyphs(
+            SANS,
+            20.0,
+            translate(0.5, 18.25),
+            &solid(200, 0, 0),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let cached = render_with(&mut CpuRenderer::new(), &text, 180, 48, Some(&fonts), false).unwrap();
+    let mut bypassing = CpuRenderer::new();
+    let bypassed = render_with(&mut bypassing, &text, 180, 48, Some(&fonts), true).unwrap();
+    assert_eq!(cached, bypassed);
+    assert_eq!(bypassing.backend().cache_stats().glyph_hits, 0);
+    assert_eq!(bypassing.backend().cache_stats().glyph_coverage_bytes, 0);
+}
+
+#[test]
+fn gradients_clips_and_large_glyphs_paint_text_as_they_paint_paths() {
+    let fonts = registry();
+    let stops = [
+        ColorStop::new(0.0, Color::from_srgb8(255, 0, 0, 255)),
+        ColorStop::new(1.0, Color::from_srgb8(0, 0, 255, 255)),
+    ];
+    let small = glyphs(&fonts, SANS, "Gradient", 4.0, 34.0, 26.0);
+    let big = glyphs(&fonts, SANS, "Ag", 10.0, 190.0, 180.0);
+    let clip = PathBuilder::new()
+        .circle(Point::new(100.0, 110.0), 90.0)
+        .build();
+    for (size, run, clipped) in [
+        (26.0, &small, false),
+        (180.0, &big, false),
+        (26.0, &small, true),
+        (180.0, &big, true),
+    ] {
+        let build = |sb: &mut SceneBuilder<'_>, as_text: bool| {
+            let gradient = Paint::LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(200.0, 0.0),
+                stops: sb.intern_stops(&stops).unwrap(),
+                extend: Extend::Pad,
+            };
+            if clipped {
+                let edge = PathBuilder::new()
+                    .rect(Rect::new(2.5, 0.5, 197.25, 199.75))
+                    .build();
+                sb.push_layer(BlendMode::SrcOver, 1.0, Affine::IDENTITY, Some(&edge))
+                    .unwrap();
+                sb.push_layer(BlendMode::SrcOver, 1.0, Affine::IDENTITY, Some(&clip))
+                    .unwrap();
+            }
+            if as_text {
+                sb.draw_glyphs(
+                    SANS,
+                    size,
+                    Affine::IDENTITY,
+                    &gradient,
+                    run,
+                    GlyphOptions::default(),
+                    None,
+                )
+                .unwrap();
+            } else {
+                as_paths(sb, &fonts, SANS, size, Affine::IDENTITY, &gradient, run);
+            }
+            if clipped {
+                sb.pop_layer().unwrap();
+                sb.pop_layer().unwrap();
+            }
+        };
+        let text = render(&scene(|sb| build(sb, true)), 200, 200, &fonts);
+        let paths = render(&scene(|sb| build(sb, false)), 200, 200, &fonts);
+        let diff = difference(&text.pixels, &paths.pixels);
+        assert!(
+            diff <= 1,
+            "size {size}, clipped {clipped}: differs by {diff}"
+        );
+        if size > 128.0 {
+            // Large glyphs bypass the cache (Doc 03 §5).
+            assert_eq!(
+                text.renderer.backend().cache_stats().glyph_coverage_bytes,
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_unusable_font_fails_before_a_pixel_is_written() {
+    let fonts = registry();
+    let run = glyphs(&fonts, SANS, "H", 2.0, 20.0, 16.0);
+    let paint = solid(0, 0, 0);
+    let missing = scene(|sb| {
+        sb.draw_glyphs(
+            FontRef::new(7),
+            16.0,
+            Affine::IDENTITY,
+            &paint,
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let too_many = scene(|sb| {
+        let variations = sb.intern_variations(&[700.0, 90.0, 1.0]).unwrap();
+        let options = GlyphOptions {
+            variations,
+            ..GlyphOptions::default()
+        };
+        sb.draw_glyphs(SANS, 16.0, Affine::IDENTITY, &paint, &run, options, None)
+            .unwrap();
+    });
+    let cases: [(&Scene, Option<&dyn FontRegistry>, RenderError); 3] = [
+        (
+            &missing,
+            Some(&fonts),
+            RenderError::MissingFont(FontRef::new(7)),
+        ),
+        (&missing, None, RenderError::MissingFont(FontRef::new(7))),
+        (
+            &too_many,
+            Some(&fonts),
+            RenderError::InvalidFont {
+                font: SANS,
+                error: GlyphError::TooManyCoordinates { given: 3, axes: 2 },
+            },
+        ),
+    ];
+    for (scene, registry, expected) in cases {
+        let mut pixmap = Pixmap::new(16, 16, PixelFormat::Rgba8Premul);
+        let before = pixmap.data().to_vec();
+        let mut params = RenderParams::new(16, 16);
+        params.base_color = background();
+        params.fonts = registry;
+        let error = CpuRenderer::new()
+            .render(scene, &mut pixmap.as_target(), &params)
+            .unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(pixmap.data(), &before[..], "the target was written");
+    }
+}
+
+#[test]
+fn glyphs_without_outlines_draw_nothing() {
+    let fonts = registry();
+    let count = fonts[1].info().glyph_count;
+    let run = [
+        Glyph {
+            id: count + 5,
+            x: 4.0,
+            y: 20.0,
+        },
+        Glyph {
+            id: u32::MAX,
+            x: 9.0,
+            y: 20.0,
+        },
+    ];
+    let text = scene(|sb| {
+        sb.draw_glyphs(
+            CFF,
+            16.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let mut renderer = CpuRenderer::new();
+    let mut pixmap = Pixmap::new(32, 32, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(32, 32);
+    params.base_color = background();
+    params.fonts = Some(&fonts);
+    let stats = renderer
+        .render(&text, &mut pixmap.as_target(), &params)
+        .unwrap();
+    assert_eq!(stats.glyphs_skipped, 2);
+    assert_eq!(
+        pixmap.data(),
+        &render(&scene(|_| {}), 32, 32, &fonts).pixels[..]
+    );
+}
+
+#[test]
+fn variations_change_the_glyphs_drawn() {
+    let fonts = registry();
+    let run = glyphs(&fonts, SANS, "wide", 4.0, 30.0, 24.0);
+    let draw = |coords: &[f32]| {
+        let coords = coords.to_vec();
+        let run = run.clone();
+        let text = scene(move |sb| {
+            let variations = sb.intern_variations(&coords).unwrap();
+            let options = GlyphOptions {
+                variations,
+                ..GlyphOptions::default()
+            };
+            sb.draw_glyphs(
+                SANS,
+                24.0,
+                Affine::IDENTITY,
+                &solid(0, 0, 0),
+                &run,
+                options,
+                None,
+            )
+            .unwrap();
+        });
+        render(&text, 96, 40, &fonts).pixels
+    };
+    assert_eq!(draw(&[]), draw(&[400.0, 100.0]));
+    assert_ne!(draw(&[]), draw(&[900.0]));
+}
+
+#[test]
+fn a_steady_state_text_frame_allocates_nothing() {
+    let fonts = registry();
+    let run = glyphs(&fonts, SANS, "Steady state text", 2.0, 20.0, 18.0);
+    let text = scene(|sb| {
+        sb.draw_glyphs(
+            SANS,
+            18.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+        sb.draw_glyphs(
+            SANS,
+            18.0,
+            translate(0.0, 22.0),
+            &solid(0, 0, 200),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let mut renderer = CpuRenderer::new();
+    let mut pixmap = Pixmap::new(200, 48, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(200, 48);
+    params.fonts = Some(&fonts);
+    let ((), first) = measure(|| {
+        renderer
+            .render(&text, &mut pixmap.as_target(), &params)
+            .unwrap();
+    });
+    assert!(
+        first.acquisitions() > 0,
+        "the counting allocator is not installed"
+    );
+    let ((), second) = measure(|| {
+        renderer
+            .render(&text, &mut pixmap.as_target(), &params)
+            .unwrap();
+    });
+    assert_eq!(
+        second.acquisitions(),
+        0,
+        "I-9: a steady-state text frame allocated ({second:?})"
+    );
+}
+
+/// The sample every golden text case draws: two sizes, three paints, a
+/// rotated line and a clip, on white.
+fn sample(sb: &mut SceneBuilder<'_>, fonts: &[Font], scale: f64) {
+    let line = |text: &str, size: f32, y: f32| glyphs(fonts, SANS, text, 6.0, y, size);
+    let ink = solid(0x18, 0x2a, 0x60);
+    let base = Affine::scale(scale);
+    let options = GlyphOptions::default;
+    sb.draw_glyphs(
+        SANS,
+        30.0,
+        base,
+        &ink,
+        &line("Hamburgefonts", 30.0, 32.0),
+        options(),
+        None,
+    )
+    .unwrap();
+    for (i, paint) in [
+        solid(0xc0, 0x30, 0x20),
+        solid(0x20, 0x90, 0x40),
+        solid(0x30, 0x40, 0xc0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let shift = translate(0.0, 22.0 * i as f64).then(base);
+        sb.draw_glyphs(
+            SANS,
+            16.0,
+            shift,
+            paint,
+            &line("glyph cache", 16.0, 58.0),
+            options(),
+            None,
+        )
+        .unwrap();
+    }
+    let stops = sb
+        .intern_stops(&[
+            ColorStop::new(0.0, Color::from_srgb8(206, 68, 44, 255)),
+            ColorStop::new(1.0, Color::from_srgb8(24, 42, 160, 255)),
+        ])
+        .unwrap();
+    let gradient = Paint::LinearGradient {
+        start: Point::new(0.0, 0.0),
+        end: Point::new(180.0, 0.0),
+        stops,
+        extend: Extend::Pad,
+    };
+    let circle = PathBuilder::new()
+        .circle(Point::new(150.0, 125.0), 32.0)
+        .build();
+    sb.push_layer(BlendMode::SrcOver, 1.0, base, Some(&circle))
+        .unwrap();
+    sb.draw_glyphs(
+        SANS,
+        40.0,
+        base,
+        &gradient,
+        &line("Megafont", 40.0, 140.0),
+        options(),
+        None,
+    )
+    .unwrap();
+    sb.pop_layer().unwrap();
+    let tilt = Affine::rotate(-0.25)
+        .then(translate(10.0, 150.0))
+        .then(base);
+    sb.draw_glyphs(
+        SANS,
+        14.0,
+        tilt,
+        &ink,
+        &line("rotated text", 14.0, 0.0),
+        options(),
+        None,
+    )
+    .unwrap();
+}
+
+fn golden_sample(scale: f64, bypass: bool) -> Result<otf_2d_engine_testing::image::Image, String> {
+    let fonts = registry();
+    let size = (200.0 * scale) as u32;
+    let text = scene(|sb| sample(sb, &fonts, scale));
+    let pixels = render_with(
+        &mut CpuRenderer::new(),
+        &text,
+        size,
+        size,
+        Some(&fonts),
+        bypass,
+    )
+    .map_err(|e| format!("{e}"))?;
+    let mut params = RenderParams::new(size, size);
+    params.base_color = background();
+    params.fonts = Some(&fonts);
+    support::pipelines_agree(&text, &params, PixelFormat::Rgba8Premul, &pixels)?;
+    otf_2d_engine_testing::image::Image::from_rgba8(size, size, pixels).map_err(|e| format!("{e}"))
+}
+
+#[test]
+fn golden_text() {
+    use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
+    fn text_sample_1x(bypass: bool) -> Result<otf_2d_engine_testing::image::Image, String> {
+        golden_sample(1.0, bypass)
+    }
+    fn text_sample_2x(bypass: bool) -> Result<otf_2d_engine_testing::image::Image, String> {
+        golden_sample(2.0, bypass)
+    }
+    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    suite.register(GoldenCase::new("text_sample_1x", text_sample_1x));
+    suite.register(GoldenCase::new("text_sample_2x", text_sample_2x));
+    suite.run_or_panic();
+}
+
+#[test]
+fn threads_and_kernels_change_no_text_byte() {
+    use otf_2d_engine_cpu::Simd;
+    use otf_2d_engine_testing::pool::ScopedPool;
+    let fonts = registry();
+    let text = scene(|sb| sample(sb, &fonts, 1.5));
+    let reference = render_with(
+        &mut CpuRenderer::new(),
+        &text,
+        300,
+        300,
+        Some(&fonts),
+        false,
+    )
+    .unwrap();
+    for threads in [1, 3, 8] {
+        let pool = ScopedPool::new(threads);
+        for simd in [Simd::Scalar, Simd::detect()] {
+            let mut pixmap = Pixmap::new(300, 300, PixelFormat::Rgba8Premul);
+            let mut params = RenderParams::new(300, 300);
+            params.base_color = background();
+            params.fonts = Some(&fonts);
+            params.threads = Some(&pool);
+            params.simd = simd;
+            CpuRenderer::new()
+                .render(&text, &mut pixmap.as_target(), &params)
+                .unwrap();
+            assert_eq!(pixmap.data(), &reference[..], "{threads} threads, {simd:?}");
+        }
+    }
+}

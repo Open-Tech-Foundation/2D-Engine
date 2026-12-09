@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 otf-2d-engine-geom.workspace = true
+otf-2d-engine-cache.workspace = true
 otf-2d-engine-color.workspace = true
 otf-2d-engine-scene.workspace = true
 otf-2d-engine-raster.workspace = true

@@ -8,13 +8,15 @@ extern crate alloc;
 
 mod pixmap;
 mod render;
+mod text;
 
+pub use otf_2d_engine_cache::CacheStats;
 pub use otf_2d_engine_raster::{
     Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
 };
 pub use otf_2d_engine_raster::{
-    FineTables, ImageError, ImageSource, ImageView, PixelFormat, Simd, TargetError, TargetMut,
-    ThreadPool,
+    FineTables, FontRegistry, GlyphError, ImageError, ImageSource, ImageView, PixelFormat, Simd,
+    TargetError, TargetMut, ThreadPool, otf_fonts_core,
 };
 pub use pixmap::Pixmap;
 pub use render::{CpuBackend, CpuRenderer};

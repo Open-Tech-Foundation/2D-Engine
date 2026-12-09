@@ -8,7 +8,9 @@
 
 use core::fmt;
 
-use otf_2d_engine_geom::{Affine, PathBuilder, Point};
+use alloc::vec::Vec;
+
+use otf_2d_engine_geom::{Affine, PathBuilder, PathVerb, Point, Rect};
 use otf_2d_engine_scene::FontRef;
 use otf_fonts_core::{Error as FontError, Font, GlyphId, Instance, Pen, Variations};
 
@@ -42,7 +44,7 @@ impl FontRegistry for alloc::vec::Vec<Font> {
 }
 
 /// Why a font cannot be drawn from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GlyphError {
     /// The font has no usable `head` table, so its units per em are unknown.
     NoUnitsPerEm,
@@ -151,7 +153,8 @@ impl GlyphOutlines {
         Affine::new([scale, 0.0, 0.0, -scale, origin.x, origin.y])
     }
 
-    /// Appends `glyph`'s outline to `path`, every point mapped through
+    /// Appends `glyph`'s outline to `path` (a [`PathBuilder`] or a
+    /// [`RawPath`]), every point mapped through
     /// `transform` from design units.
     ///
     /// `Ok(false)` when the font has no outline for the glyph — an ID past
@@ -163,7 +166,7 @@ impl GlyphOutlines {
         &self,
         glyph: u32,
         transform: Affine,
-        path: &mut PathBuilder,
+        path: &mut impl OutlineSink,
     ) -> Result<bool, GlyphError> {
         // Checked here: past the end, some formats (CFF) report damage
         // rather than a missing glyph.
@@ -179,18 +182,111 @@ impl GlyphOutlines {
     }
 }
 
-struct BuilderPen<'p> {
-    path: &'p mut PathBuilder,
+/// Where [`GlyphOutlines::outline`] writes: a [`PathBuilder`], or a
+/// [`RawPath`] the flattener reads without building a path.
+pub trait OutlineSink {
+    fn move_to(&mut self, p: Point);
+    fn line_to(&mut self, p: Point);
+    fn quad_to(&mut self, c: Point, p: Point);
+    fn curve_to(&mut self, c0: Point, c1: Point, p: Point);
+    fn close(&mut self);
+}
+
+impl OutlineSink for PathBuilder {
+    fn move_to(&mut self, p: Point) {
+        PathBuilder::move_to(self, p);
+    }
+    fn line_to(&mut self, p: Point) {
+        PathBuilder::line_to(self, p);
+    }
+    fn quad_to(&mut self, c: Point, p: Point) {
+        PathBuilder::quad_to(self, c, p);
+    }
+    fn curve_to(&mut self, c0: Point, c1: Point, p: Point) {
+        PathBuilder::curve_to(self, c0, c1, p);
+    }
+    fn close(&mut self) {
+        PathBuilder::close(self);
+    }
+}
+
+/// A path as the flattener reads it: verb bytes ([`PathVerb`]
+/// discriminants) and `x, y` pairs. Kept across draws, so filling it again
+/// allocates nothing once it has grown.
+#[derive(Clone, Debug, Default)]
+pub struct RawPath {
+    pub verbs: Vec<u8>,
+    pub points: Vec<f64>,
+}
+
+impl RawPath {
+    pub fn new() -> RawPath {
+        RawPath::default()
+    }
+
+    /// Empties the path, keeping its capacity.
+    pub fn clear(&mut self) {
+        self.verbs.clear();
+        self.points.clear();
+    }
+
+    /// True when nothing has been written.
+    pub fn is_empty(&self) -> bool {
+        self.verbs.is_empty()
+    }
+
+    /// The bounds of every point, control points included; `None` when
+    /// empty or not finite.
+    pub fn control_bounds(&self) -> Option<Rect> {
+        let (pairs, _) = self.points.as_chunks::<2>();
+        let (&[x, y], rest) = pairs.split_first()?;
+        let r = rest.iter().fold(Rect::new(x, y, x, y), |r, &[x, y]| {
+            Rect::new(r.x0.min(x), r.y0.min(y), r.x1.max(x), r.y1.max(y))
+        });
+        [r.x0, r.y0, r.x1, r.y1]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(r)
+    }
+
+    fn push(&mut self, verb: PathVerb, points: &[Point]) {
+        self.verbs.push(verb as u8);
+        for p in points {
+            self.points.extend([p.x, p.y]);
+        }
+    }
+}
+
+impl OutlineSink for RawPath {
+    fn move_to(&mut self, p: Point) {
+        self.push(PathVerb::MoveTo, &[p]);
+    }
+    fn line_to(&mut self, p: Point) {
+        self.push(PathVerb::LineTo, &[p]);
+    }
+    fn quad_to(&mut self, c: Point, p: Point) {
+        self.push(PathVerb::QuadTo, &[c, p]);
+    }
+    fn curve_to(&mut self, c0: Point, c1: Point, p: Point) {
+        self.push(PathVerb::CurveTo, &[c0, c1, p]);
+    }
+    fn close(&mut self) {
+        self.push(PathVerb::ClosePath, &[]);
+    }
+}
+
+struct BuilderPen<'p, S> {
+    path: &'p mut S,
     transform: Affine,
 }
 
-impl BuilderPen<'_> {
+impl<S: OutlineSink> BuilderPen<'_, S> {
     fn point(&self, x: f32, y: f32) -> Point {
         self.transform * Point::new(f64::from(x), f64::from(y))
     }
 }
 
-impl Pen for BuilderPen<'_> {
+impl<S: OutlineSink> Pen for BuilderPen<'_, S> {
     fn move_to(&mut self, x: f32, y: f32) {
         let p = self.point(x, y);
         self.path.move_to(p);

@@ -166,6 +166,42 @@ impl<'a> Strips<'a> {
             StripKind::Uniform { .. } => alphas.get(row as usize).copied().unwrap_or(0),
         }
     }
+
+    /// Writes the coverage these strips hold inside the `width × height`
+    /// window from `(x, y)` into `out`, row-major, one byte per pixel.
+    /// Pixels no strip reaches are left as they were; clear `out` first for
+    /// a plain coverage image.
+    pub fn write_coverage(&self, x: u32, y: u32, width: u32, height: u32, out: &mut [u8]) {
+        let band_height = self.geometry.height as u32;
+        let (x1, y1) = (x.saturating_add(width), y.saturating_add(height));
+        for strip in self.strips {
+            let first = strip.x.max(x);
+            let last = strip.x.saturating_add(strip.width).min(x1);
+            if first >= last {
+                continue;
+            }
+            let alphas = self.strip_alphas(strip);
+            for row in 0..strip.rows as u32 {
+                let py = strip.band * band_height + row;
+                if py < y || py >= y1 {
+                    continue;
+                }
+                let line = (py - y) as usize * width as usize;
+                for px in first..last {
+                    let alpha = match strip.kind {
+                        StripKind::Uniform { .. } => alphas.get(row as usize),
+                        StripKind::Alpha { .. } => alphas
+                            .get(row as usize * strip.width as usize + (px - strip.x) as usize),
+                    };
+                    if let (Some(&alpha), Some(slot)) =
+                        (alpha, out.get_mut(line + (px - x) as usize))
+                    {
+                        *slot = alpha;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Reusable stage 5 workspace.
@@ -253,6 +289,116 @@ impl Striper {
         Strips {
             geometry: TileGeometry::new(width.max(1) as u16, 1),
             surface: SurfaceSize::new(width, 1),
+            strips: &self.strips,
+            alphas: &self.alphas,
+            stats: self.stats,
+        }
+    }
+
+    /// Strips for a coverage bitmap already computed: `bitmap` is
+    /// `width × height` bytes, row-major, placed with its top-left pixel at
+    /// `(x, y)` on `surface`. The cached-glyph path (T4.2) paints through
+    /// these, so every paint, clip and pipeline treats a glyph as it treats a
+    /// filled path.
+    ///
+    /// Columns with no coverage in a band are skipped; runs of fully covered
+    /// columns become solid runs. Anything outside `surface` is dropped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_bitmap(
+        &mut self,
+        bitmap: &[u8],
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        geometry: TileGeometry,
+        surface: SurfaceSize,
+    ) -> Strips<'_> {
+        self.strips.clear();
+        self.alphas.clear();
+        self.stats = StripStats::default();
+
+        let band_height = geometry.height.max(1) as u32;
+        let x1 = x.saturating_add(width).min(surface.width);
+        let y1 = y.saturating_add(height).min(surface.height);
+        let complete = bitmap.len() >= width as usize * height as usize;
+        if complete && x < x1 && y < y1 {
+            let at = |px: u32, py: u32| -> u8 {
+                if py < y || py >= y1 {
+                    return 0;
+                }
+                bitmap[(py - y) as usize * width as usize + (px - x) as usize]
+            };
+            for band in y / band_height..y1.div_ceil(band_height) {
+                let top = band * band_height;
+                let rows = band_height.min(surface.height - top);
+                let first_strip = self.strips.len();
+                // 0 empty, 1 solid, 2 varying, for the run being built.
+                let mut run_kind = 0u8;
+                let mut run_start = x;
+                for px in x..=x1 {
+                    let kind = if px == x1 {
+                        0
+                    } else {
+                        let mut all_zero = true;
+                        let mut all_full = true;
+                        for row in 0..rows {
+                            let a = at(px, top + row);
+                            all_zero &= a == 0;
+                            all_full &= a == 255;
+                        }
+                        if all_zero {
+                            0
+                        } else if all_full {
+                            1
+                        } else {
+                            2
+                        }
+                    };
+                    if kind == run_kind {
+                        continue;
+                    }
+                    if run_kind != 0 {
+                        let span = px - run_start;
+                        let offset = self.alphas.len() as u32;
+                        if run_kind == 1 {
+                            self.alphas.extend((0..rows).map(|_| 255u8));
+                            self.stats.uniform_strips += 1;
+                            self.strips.push(Strip {
+                                x: run_start,
+                                band,
+                                width: span,
+                                rows: rows as u16,
+                                kind: StripKind::Uniform { offset },
+                            });
+                        } else {
+                            for row in 0..rows {
+                                for column in run_start..px {
+                                    self.alphas.push(at(column, top + row));
+                                }
+                            }
+                            self.stats.alpha_strips += 1;
+                            self.stats.alpha_pixels += span as usize * rows as usize;
+                            self.strips.push(Strip {
+                                x: run_start,
+                                band,
+                                width: span,
+                                rows: rows as u16,
+                                kind: StripKind::Alpha { offset },
+                            });
+                        }
+                    }
+                    run_kind = kind;
+                    run_start = px;
+                }
+                if self.strips.len() > first_strip {
+                    self.stats.bands += 1;
+                }
+            }
+        }
+        Strips {
+            geometry: TileGeometry::new(geometry.width, band_height as u16),
+            surface,
             strips: &self.strips,
             alphas: &self.alphas,
             stats: self.stats,
