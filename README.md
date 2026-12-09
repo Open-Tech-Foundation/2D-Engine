@@ -147,7 +147,8 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
 | Layers with group opacity (`src-over`) | ✅ |
-| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients | 🚧 DA.1 core; images, text, SVG paths and CSS colours to come |
+| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, SVG path strings, CSS colours | ✅ DA.1, DA.2 (unpublished); text with M4 |
+| Checked against resvg's SVG test suite (761 files, both pipelines) | ✅ M3 gate |
 | f32 pipeline for wide gamut and heavy compositing | ✅ |
 | Text: glyph runs from `otf-fonts`, glyph cache | Planned (M4) |
 | Tile cache and incremental redraw | Planned (M5) |

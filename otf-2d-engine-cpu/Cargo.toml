@@ -20,5 +20,6 @@ otf-2d-engine-raster.workspace = true
 otf-2d-engine-raster.workspace = true
 otf-2d-engine-testing.workspace = true
 tiny-skia.workspace = true
+resvg.workspace = true
 proptest.workspace = true
 static_assertions.workspace = true

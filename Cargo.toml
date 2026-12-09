@@ -40,8 +40,23 @@ png = "0.18"
 criterion = { version = "0.7", default-features = false }
 proptest = "1"
 tiny-skia = "0.11"
+# The M3 gate's SVG corpus (D-88): usvg parses each file, resvg renders the
+# reference. No text, fonts or raster images.
+resvg = { version = "0.51", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The SVG corpus test (D-88) renders every file through resvg twice, once
+# at 4x; unoptimised, that alone takes minutes. Third-party crates only:
+# the engine's own crates stay as `cargo test` builds them.
+[profile.dev.package.resvg]
+opt-level = 3
+[profile.dev.package.usvg]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

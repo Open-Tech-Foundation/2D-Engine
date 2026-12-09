@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The M3 gate: resvg's SVG test suite (D-88).** 761 files from resvg
+  v0.51.0 — shapes, painting, gradients, structure and clip paths, everything
+  that uses only M3 features — in `otf-2d-engine-cpu/tests/svg/`, with
+  resvg's MIT licence. `usvg` parses each once; resvg renders the reference
+  and a test-only converter builds our `Scene` from the same tree, so only
+  rasterization is compared, through both the `U8` and `F32` pipelines.
+  `manifest.txt` records each file's outcome: 690 pass, 44 differ only in
+  colour by design (linear-light compositing, D-31; premultiplied stops,
+  D-71), 3 are rendered but not compared (coincident hairlines, where the
+  references model coverage differently), 24 use features outside M3. Any
+  change of outcome fails the test. `resvg` is a dev-dependency only.
 - **The `f32` pipeline and `Pipeline::Auto` (T3.8, D-87).** Renders in
   linear light with `f32` from paint to pixel: into the new
   `PixelFormat::Rgba32FPremul` target (premultiplied, extended sRGB,
