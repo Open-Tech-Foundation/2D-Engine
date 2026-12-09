@@ -290,16 +290,10 @@ impl CpuBackend {
         stats: &mut RenderStats,
     ) {
         let scene = resolved.scene();
-        let Some((run, desc)) = run.and_then(|run| Some((run, scene.glyph_runs().get(run)?)))
-        else {
+        let Some(run) = run.filter(|&run| scene.glyph_runs().get(run).is_some()) else {
             stats.draws_skipped += 1;
             return;
         };
-        // Synthetic emboldening and slant arrive with T4.5.
-        if desc.synthetic_bold != 0.0 || desc.synthetic_skew != 0.0 {
-            stats.draws_skipped += 1;
-            return;
-        }
         let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
             stats.draws_skipped += 1;
             return;

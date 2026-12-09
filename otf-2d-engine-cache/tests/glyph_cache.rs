@@ -10,6 +10,7 @@ fn key(glyph: u32) -> GlyphKey {
         glyph,
         matrix: [64, 0, 0, -64],
         subpixel: (glyph % 4) as u8,
+        embolden: 0,
     }
 }
 

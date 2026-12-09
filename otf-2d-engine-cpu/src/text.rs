@@ -20,9 +20,9 @@ use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::otf_fonts_core::Font;
 use otf_2d_engine_raster::{
     Binner, Flattener, GlyphOutlines, RawPath, RenderError, RenderParams, RenderStats, Segment,
-    Striper, SurfaceSize, clip_segments,
+    Striper, StrokeSpec, SurfaceSize, clip_segments,
 };
-use otf_2d_engine_scene::{FillRule, FontRef, GlyphRunDesc, Scene};
+use otf_2d_engine_scene::{Cap, FillRule, FontRef, GlyphRunDesc, Join, Scene};
 
 /// Glyphs whose bitmap would be wider or taller than this many pixels are
 /// rasterized straight into the run, clipped to it, and never cached: one
@@ -35,6 +35,18 @@ const MAX_FACES: usize = 64;
 
 /// Subpixel buckets across a pixel (D-93).
 const SUBPIXELS: f64 = 4.0;
+
+/// Synthetic emboldening is keyed in steps of 1/4096 em (D-94).
+const EMBOLDEN_STEPS: f64 = 4096.0;
+
+/// Synthetic emboldening, ready to stroke.
+#[derive(Clone, Copy)]
+struct Bold {
+    /// Design units to pixels relative to the bitmap's corner.
+    transform: Affine,
+    /// The stroke's full width, in design units: the total widening.
+    width: f64,
+}
 
 /// One font at one variation location, resolved once and kept across frames.
 #[derive(Debug)]
@@ -85,6 +97,10 @@ enum Source {
 #[derive(Debug, Default)]
 pub(crate) struct Text {
     cache: GlyphCache,
+    /// A glyph's outline in design units, to stroke for synthetic bold.
+    design: RawPath,
+    /// The stroke's coverage, united with the fill's.
+    stroke_bitmap: Vec<u8>,
     /// Renders so far.
     render: u64,
     faces: Vec<Face>,
@@ -242,10 +258,20 @@ impl Text {
         let [a, b, c, d, _, _] = transform.as_coefficients();
         let upem = f64::from(outlines.units_per_em());
         let size = f64::from(desc.size);
-        let per_em = [a * size, b * size, -c * size, -d * size];
+        // Synthetic slant (T4.5): a horizontal shear of the em, x += skew·y
+        // with y up, folded into the shape so it is keyed and snapped too.
+        let skew = f64::from(desc.synthetic_skew);
+        let (p0, p1) = (a * size, b * size);
+        let per_em = [p0, p1, -c * size + skew * p0, -d * size + skew * p1];
         if !per_em.iter().all(|v| v.is_finite()) {
             return None;
         }
+        // Synthetic bold: the total widening, snapped; zero or less draws
+        // none, and more than one em draws one em (D-94).
+        let embolden = (f64::from(desc.synthetic_bold) * EMBOLDEN_STEPS)
+            .round()
+            .clamp(0.0, EMBOLDEN_STEPS) as i32;
+        let bold_width = f64::from(embolden) / EMBOLDEN_STEPS * upem;
         let matrix = per_em.map(|v| (v * SUBPIXELS).round() as i32);
         let linear = matrix.map(|q| f64::from(q) / SUBPIXELS / upem);
         let window = Rect::new(cut.x0.floor(), cut.y0.floor(), cut.x1.ceil(), cut.y1.ceil());
@@ -271,6 +297,7 @@ impl Text {
                 glyph: glyph.id,
                 matrix,
                 subpixel,
+                embolden,
             };
             let shape = Affine::new([linear[0], linear[1], linear[2], linear[3], fx, 0.0]);
 
@@ -299,12 +326,29 @@ impl Text {
                         }
                     }
                     stats.glyphs_rasterized += 1;
-                    let Some(extent) = self.outline.control_bounds() else {
+                    let bold = (embolden > 0).then_some(bold_width);
+                    if bold.is_some() {
+                        self.design.clear();
+                        // The same outline read again cannot fail now.
+                        let _ = outlines.outline(glyph.id, Affine::IDENTITY, &mut self.design);
+                    }
+                    let Some(mut extent) = self.outline.control_bounds() else {
                         if !params.bypass_caches {
                             self.cache.insert(key, GlyphPlacement::default(), &[]);
                         }
                         continue;
                     };
+                    if let Some(width) = bold {
+                        // A stroke reaches half its width out, scaled by at
+                        // most the sum of the shape's entries.
+                        let reach = width / 2.0 * linear.iter().map(|v| v.abs()).sum::<f64>();
+                        extent = Rect::new(
+                            extent.x0 - reach,
+                            extent.y0 - reach,
+                            extent.x1 + reach,
+                            extent.y1 + reach,
+                        );
+                    }
                     let full = Rect::new(
                         extent.x0.floor(),
                         extent.y0.floor(),
@@ -330,6 +374,25 @@ impl Text {
                         raster,
                         &mut self.bitmap,
                     );
+                    if let Some(width) = bold {
+                        let corner = Affine::translate(otf_2d_engine_geom::Vec2::new(
+                            -f64::from(placement.left),
+                            -f64::from(placement.top),
+                        ));
+                        embolden_coverage(
+                            &self.design,
+                            Bold {
+                                transform: corner * shape,
+                                width,
+                            },
+                            placement,
+                            params.tolerance,
+                            params.tile,
+                            raster,
+                            &mut self.stroke_bitmap,
+                            &mut self.bitmap,
+                        );
+                    }
                     if large {
                         self.cache.note_bypass();
                     }
@@ -521,5 +584,60 @@ fn rasterize(
         top: top as i32,
         width,
         height,
+    }
+}
+
+/// Synthetic bold (T4.5, D-94): strokes `design` at `bold.width` with round
+/// joins over the bitmap `placement` covers, and unites that coverage with
+/// the fill's already in `bitmap`, pixel by pixel. Every stem widens by the
+/// stroke's full width, half on each side.
+#[allow(clippy::too_many_arguments)]
+fn embolden_coverage(
+    design: &RawPath,
+    bold: Bold,
+    placement: GlyphPlacement,
+    tolerance: f64,
+    tile: otf_2d_engine_raster::TileGeometry,
+    raster: &mut Raster<'_>,
+    stroke: &mut Vec<u8>,
+    bitmap: &mut [u8],
+) {
+    let (width, height) = (placement.width, placement.height);
+    if width == 0 || height == 0 || bitmap.len() != width as usize * height as usize {
+        return;
+    }
+    stroke.clear();
+    stroke.resize(bitmap.len(), 0);
+    raster.flattener.reset();
+    raster.flattener.add_stroke(
+        &design.verbs,
+        &design.points,
+        bold.transform,
+        tolerance,
+        &StrokeSpec {
+            width: bold.width,
+            join: Join::Round,
+            start_cap: Cap::Butt,
+            end_cap: Cap::Butt,
+            dash: None,
+        },
+    );
+    clip_segments(
+        raster.flattener.segments(),
+        0.0,
+        0.0,
+        width as f32,
+        height as f32,
+        raster.clipped,
+    );
+    if raster.clipped.is_empty() {
+        return;
+    }
+    let surface = SurfaceSize::new(width, height);
+    let bins = raster.binner.bin(raster.clipped, tile, surface);
+    let strips = raster.striper.generate(&bins, FillRule::NonZero);
+    strips.write_coverage(0, 0, width, height, stroke);
+    for (to, from) in bitmap.iter_mut().zip(stroke.iter()) {
+        *to = (*to).max(*from);
     }
 }

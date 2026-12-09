@@ -44,6 +44,8 @@ pub struct GlyphKey {
     pub matrix: [i32; 4],
     /// The glyph origin's horizontal offset within its pixel, in quarters.
     pub subpixel: u8,
+    /// Synthetic emboldening, in 1/4096 em: the total widening (T4.5).
+    pub embolden: i32,
 }
 
 /// Where a cached glyph's coverage lies, relative to the pixel its origin

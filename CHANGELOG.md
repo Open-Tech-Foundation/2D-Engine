@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Synthetic slant and bold, and variable-font weights (T4.5, D-94).**
+  `GlyphOptions::synthetic_skew` shears glyphs (x += skew·y, y up) and
+  `synthetic_bold` widens every stem by that many em in total, half on each
+  side (stroked with round joins, capped at 1 em); runs using them now draw
+  instead of being skipped. Both are part of the glyph cache key, and
+  bypassing the cache changes no byte. Tests check the slant against the
+  sheared outline, the widening against the requested amount within 1/8 px,
+  zero values against none, and a variable font at four weights against
+  otf-fonts' outlines. Colour glyphs (T4.4) wait for otf-fonts to expose
+  COLR and CPAL data.
 - **The glyph cache in full (T4.3, D-93).** Glyph positions snap to a
   quarter pixel across and a whole pixel down, and glyph shapes to a quarter
   pixel per em, so text at fractional positions and sizes shares bitmaps.
