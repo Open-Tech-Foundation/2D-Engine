@@ -150,7 +150,7 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, SVG path strings, CSS colours | ✅ DA.1, DA.2 (unpublished); text with M4 |
 | Checked against resvg's SVG test suite (761 files, both pipelines) | ✅ M3 gate |
 | f32 pipeline for wide gamut and heavy compositing | ✅ |
-| Text: glyph runs from `otf-fonts`, glyph cache | 🚧 T4.1–T4.5: outlines, A8 glyph cache with budget, synthetic bold and slant; colour glyphs to come |
+| Text: glyph runs from `otf-fonts`, glyph cache | 🚧 T4.1–T4.6: outlines, A8 glyph cache with budget, synthetic bold and slant, 51 text goldens; colour glyphs to come |
 | Tile cache and incremental redraw | Planned (M5) |
 | Blend modes, blur, conic gradients | Planned (M6) |
 | GPU backend | Planned (v2) |

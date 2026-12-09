@@ -251,6 +251,8 @@ Settled as D-94.
 ### T4.6 `draw_glyphs` end to end
 **Done when** ≥15 text golden cases pass at 1×, 2×, 3× scale, and the text benchmark meets its recorded gate.
 
+The cases are `otf-2d-engine-cpu/tests/text_golden.rs`; the benchmark is `text/page_1080p` and `text/page_uncached_1080p`, recorded with T4.3.
+
 **M4 gate — v1.0.** Public API documented. Three example programs build and run.
 
 ---

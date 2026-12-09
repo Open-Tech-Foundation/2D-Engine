@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Text golden corpus (T4.6).** Seventeen `draw_glyphs` cases, each
+  recorded at 1×, 2× and 3× device scale (51 images): a size ramp, a
+  paragraph, the three outline formats (TrueType, CFF, CFF2), quarter-pixel
+  phases, TrueType and CFF2 variations, rotation, stretch and shear,
+  synthetic styles, gradient ink, clips, translucent runs and group
+  opacity, light text on dark, glyphs too large for the atlas, runs off
+  every edge, repeated glyphs and fractional baselines. Each also renders
+  with the caches bypassed and through the f32 pipeline, and must draw
+  every glyph it names.
 - **Synthetic slant and bold, and variable-font weights (T4.5, D-94).**
   `GlyphOptions::synthetic_skew` shears glyphs (x += skew·y, y up) and
   `synthetic_bold` widens every stem by that many em in total, half on each
