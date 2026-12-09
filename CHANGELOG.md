@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Colour glyphs (T4.4, D-95).** Glyph runs in a font with `COLR` v0 or v1
+  data now draw in colour: layers, solid fills, linear, two-circle radial
+  and sweep gradients with pad, repeat and reflect, transforms, glyph clips
+  and clip boxes, all 28 composite modes, `PaintColrGlyph` and variable
+  paints, from palette 0. Each glyph is painted in float into its own RGBA
+  bitmap, cached in an RGBA atlas within `CacheBudgets::glyph_color_bytes`
+  (previously unused), and drawn like an image. The foreground colour is a
+  solid run's colour; under a gradient or image paint it is black. A damaged
+  paint graph skips the glyph, counted in `glyphs_skipped`, with nothing of
+  it drawn. Bitmap emoji (`sbix`, `CBDT`) are not drawn yet. Three goldens
+  cover every glyph of otf-fonts' `COLR` test font, copied into
+  `otf-2d-engine-testing/fonts/` with its damaged twin; tests check solid
+  and gradient glyphs against the same shapes drawn as paths, the cache and
+  its eviction, threads and SIMD, damage, and allocation.
 - **Text golden corpus (T4.6).** Seventeen `draw_glyphs` cases, each
   recorded at 1×, 2× and 3× device scale (51 images): a size ramp, a
   paragraph, the three outline formats (TrueType, CFF, CFF2), quarter-pixel

@@ -4,8 +4,9 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_cache::{CacheBudgets, CacheStats};
-use otf_2d_engine_color::{CmykConversion, Color, ColorSpace};
+use otf_2d_engine_color::{CmykConversion, Color, ColorSpace, linear_to_srgb8};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
+use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
     GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
@@ -91,9 +92,11 @@ impl CpuBackend {
     }
 
     /// Sets how much the caches may hold (Doc 03 §6), dropping what they
-    /// hold now. Only the glyph coverage budget is in use so far.
+    /// hold now. The glyph coverage and colour glyph budgets are in use so
+    /// far.
     pub fn set_cache_budgets(&mut self, budgets: CacheBudgets) {
-        self.text.set_budget(budgets.glyph_coverage_bytes);
+        self.text
+            .set_budget(budgets.glyph_coverage_bytes, budgets.glyph_color_bytes);
     }
 
     /// A glyph atlas of `side`² pages within `bytes`, so a test can fill one
@@ -101,6 +104,13 @@ impl CpuBackend {
     #[doc(hidden)]
     pub fn set_glyph_atlas_pages(&mut self, bytes: usize, side: u32) {
         self.text.set_pages(bytes, side);
+    }
+
+    /// A colour glyph atlas of `side`² RGBA pages within `bytes`, so a test
+    /// can fill one quickly. Not part of the stable API.
+    #[doc(hidden)]
+    pub fn set_color_atlas_pages(&mut self, bytes: usize, side: u32) {
+        self.text.set_color_pages(bytes, side);
     }
 
     /// The transfer-function tables, for encoding colours the same way the
@@ -311,41 +321,110 @@ impl CpuBackend {
             binner: &mut self.binner,
             striper: &mut self.striper,
         };
-        let Some(coverage) =
-            self.text
-                .coverage(scene, run, draw_transform, cut, params, &mut raster, stats)
-        else {
-            return;
+        // A colour glyph's foreground entries take a solid run's colour,
+        // opaque, and its alpha fades the whole glyph; any other paint gives
+        // opaque black (D-95).
+        let (foreground, alpha) = match paint {
+            DrawPaint::Solid(color) => {
+                let [r, g, b, a] = color.convert_to(ColorSpace::Srgb).to_straight();
+                let byte =
+                    |v: f32| linear_to_srgb8(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
+                let a = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
+                (
+                    Rgba {
+                        r: byte(r),
+                        g: byte(g),
+                        b: byte(b),
+                        a: 255,
+                    },
+                    a,
+                )
+            }
+            _ => (
+                Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+                1.0,
+            ),
         };
-        let (bytes, striper) = self.text.run_and_striper();
-        let strips = striper.from_bitmap(
-            bytes,
-            coverage.x,
-            coverage.y,
-            coverage.width,
-            coverage.height,
-            params.tile,
-            surface,
+        let coverage = self.text.coverage(
+            scene,
+            run,
+            draw_transform,
+            cut,
+            foreground,
+            params,
+            &mut raster,
+            stats,
         );
         let mask = masked.then_some(&*self.mask);
         if masked {
             stats.draws_masked += 1;
         }
-        let fine = paint_strips(
-            target,
-            &strips,
-            paint,
-            mask,
-            &self.tables,
-            &mut self.stops,
-            resolved,
-            draw,
-            draw_transform,
-            params,
-            simd,
-        );
-        stats.alpha_pixels += fine.pixels_blended;
-        stats.solid_pixels += fine.pixels_stored;
+        if let Some(coverage) = coverage {
+            let (bytes, striper) = self.text.run_and_striper();
+            let strips = striper.from_bitmap(
+                bytes,
+                coverage.x,
+                coverage.y,
+                coverage.width,
+                coverage.height,
+                params.tile,
+                surface,
+            );
+            let fine = paint_strips(
+                target,
+                &strips,
+                paint,
+                mask,
+                &self.tables,
+                &mut self.stops,
+                resolved,
+                draw,
+                draw_transform,
+                params,
+                simd,
+            );
+            stats.alpha_pixels += fine.pixels_blended;
+            stats.solid_pixels += fine.pixels_stored;
+        }
+        // Colour glyphs: each its own RGBA, placed at whole pixels, so
+        // nearest sampling copies it texel for pixel (T4.4).
+        let float = target.format().is_float();
+        for index in 0..self.text.color_glyph_count() {
+            let Some((strips, view, (x, y))) = self.text.color_glyph(index, surface, params.tile)
+            else {
+                continue;
+            };
+            let Some(image) = ImagePaint::new(
+                view,
+                Affine::translate(Vec2::new(x as f64, y as f64)),
+                Sampling::Nearest,
+                alpha,
+                ImageEdge::Transparent,
+                target.format(),
+            ) else {
+                continue;
+            };
+            let fine = if float {
+                render_image_f32(target, &strips, &image, mask, simd, params.threads)
+            } else {
+                render_image(
+                    target,
+                    &strips,
+                    &image,
+                    mask,
+                    &self.tables,
+                    simd,
+                    params.threads,
+                )
+            };
+            stats.alpha_pixels += fine.pixels_blended;
+            stats.solid_pixels += fine.pixels_stored;
+        }
         stats.draws_resolved += 1;
     }
 

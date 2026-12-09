@@ -13,14 +13,15 @@
 //! cache is used or bypassed, so the two draw the same bytes (I-6).
 
 use alloc::vec::Vec;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use otf_2d_engine_cache::{CacheStats, Coverage, GlyphCache, GlyphKey, GlyphPlacement};
 use otf_2d_engine_geom::{Affine, Point, Rect};
-use otf_2d_engine_raster::otf_fonts_core::Font;
+use otf_2d_engine_raster::otf_fonts_core::{Font, GlyphId, Rgba};
 use otf_2d_engine_raster::{
-    Binner, Flattener, GlyphOutlines, RawPath, RenderError, RenderParams, RenderStats, Segment,
-    Striper, StrokeSpec, SurfaceSize, clip_segments,
+    Binner, Flattener, GlyphOutlines, ImageView, PixelFormat, RawPath, RenderError, RenderParams,
+    RenderStats, Segment, Striper, Strips, StrokeSpec, SurfaceSize, TileGeometry, clip_segments,
 };
 use otf_2d_engine_scene::{Cap, FillRule, FontRef, GlyphRunDesc, Join, Scene};
 
@@ -58,6 +59,9 @@ struct Face {
     outlines: GlyphOutlines,
     /// The render that last drew from it.
     last_used: u64,
+    /// `CPAL` palette 0, for colour glyphs (T4.4). A font without one has
+    /// no colour glyphs as far as the renderer is concerned.
+    palette: Option<Vec<Rgba>>,
 }
 
 impl Face {
@@ -93,10 +97,46 @@ enum Source {
     Scratch(usize),
 }
 
+/// A glyph of a font with a palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColorKind {
+    /// No colour data: coverage, painted in the run's paint.
+    Outline,
+    /// Colour data; `foreground` when it uses the text colour, which then
+    /// belongs in its cache key.
+    Color { foreground: bool },
+}
+
+/// The colour glyph cache: RGBA, under its own budget (T4.4).
+#[derive(Debug)]
+struct ColorCache(GlyphCache);
+
+impl Default for ColorCache {
+    fn default() -> Self {
+        ColorCache(GlyphCache::color_with_budget(
+            otf_2d_engine_cache::CacheBudgets::default().glyph_color_bytes,
+        ))
+    }
+}
+
 /// Text state, kept across frames.
 #[derive(Debug, Default)]
 pub(crate) struct Text {
     cache: GlyphCache,
+    color_cache: ColorCache,
+    /// Whether each (face, glyph) of a font with a palette is a colour
+    /// glyph, asked once.
+    is_color: HashMap<(u32, u32), ColorKind>,
+    canvas: crate::color_glyph::ColorCanvas,
+    /// One colour glyph's RGBA, and those of this run kept out of the cache.
+    color_bitmap: Vec<u8>,
+    color_scratch: Vec<u8>,
+    /// This run's colour glyphs, drawn after its coverage.
+    color_placed: Vec<Placed>,
+    /// The window the run is drawn in, whole pixels.
+    window: Rect,
+    /// Full coverage, for a colour glyph's rectangle of strips.
+    ones: Vec<u8>,
     /// A glyph's outline in design units, to stroke for synthetic bold.
     design: RawPath,
     /// The stroke's coverage, united with the fill's.
@@ -134,6 +174,13 @@ pub(crate) struct RunCoverage {
 impl Text {
     pub(crate) fn memory_usage(&self) -> usize {
         self.cache.memory_usage()
+            + self.color_cache.0.memory_usage()
+            + self.is_color.capacity() * 12
+            + self.canvas.memory_usage()
+            + self.color_bitmap.capacity()
+            + self.color_scratch.capacity()
+            + self.color_placed.capacity() * core::mem::size_of::<Placed>()
+            + self.ones.capacity()
             + self.run_faces.capacity() * 4
             + self.outline.verbs.capacity()
             + self.outline.points.capacity() * 8
@@ -144,18 +191,39 @@ impl Text {
             + self.striper.memory_usage()
     }
 
+    /// The coverage cache's counters, with the colour cache's hits, misses,
+    /// bypasses, evictions and compactions added in and its pages reported
+    /// apart.
     pub(crate) fn stats(&self) -> CacheStats {
-        self.cache.stats()
+        let (a, c) = (self.cache.stats(), self.color_cache.0.stats());
+        CacheStats {
+            glyph_hits: a.glyph_hits + c.glyph_hits,
+            glyph_misses: a.glyph_misses + c.glyph_misses,
+            glyph_bypassed: a.glyph_bypassed + c.glyph_bypassed,
+            glyph_color_bytes: c.glyph_coverage_bytes,
+            evictions: a.evictions + c.evictions,
+            compactions: a.compactions + c.compactions,
+            ..a
+        }
     }
 
     pub(crate) fn clear_cache(&mut self) {
         self.cache.clear();
+        self.color_cache.0.clear();
+        self.is_color.clear();
         self.faces.clear();
     }
 
-    /// Starts over with a glyph atlas of at most `bytes`.
-    pub(crate) fn set_budget(&mut self, bytes: usize) {
-        self.cache = GlyphCache::with_budget(bytes);
+    /// Starts over with glyph atlases of at most `coverage` and `color`
+    /// bytes.
+    pub(crate) fn set_budget(&mut self, coverage: usize, color: usize) {
+        self.cache = GlyphCache::with_budget(coverage);
+        self.color_cache = ColorCache(GlyphCache::color_with_budget(color));
+    }
+
+    /// Starts over with a colour atlas of `side`² pages within `bytes`.
+    pub(crate) fn set_color_pages(&mut self, bytes: usize, side: u32) {
+        self.color_cache = ColorCache(GlyphCache::with_format(bytes, side, 4));
     }
 
     /// Starts over with a glyph atlas of `side`² pages within `bytes`.
@@ -176,6 +244,7 @@ impl Text {
         self.run_faces.clear();
         self.render += 1;
         self.cache.begin_frame();
+        self.color_cache.0.begin_frame();
         let render = self.render;
         for desc in scene.glyph_runs() {
             let font_ref = FontRef::new(desc.font);
@@ -193,11 +262,18 @@ impl Text {
                             error,
                         }
                     })?;
+                    // Palette 0 (T4.4, D-95). A damaged `CPAL` leaves the
+                    // font without colour glyphs: its outlines still draw.
+                    let palette = match font.palette_count() {
+                        Ok(count) if count > 0 => font.palette(0).ok().flatten().map(|p| p.colors),
+                        _ => None,
+                    };
                     let face = Face {
                         font: font.clone(),
                         coords: coords.iter().map(|c| c.to_bits()).collect(),
                         outlines,
                         last_used: render,
+                        palette,
                     };
                     // Past the limit, reuse the least recently used face
                     // this render has not drawn from, dropping its glyphs.
@@ -214,6 +290,8 @@ impl Text {
                     match stale {
                         Some(index) => {
                             self.cache.remove_face(index as u32);
+                            self.color_cache.0.remove_face(index as u32);
+                            self.is_color.retain(|(f, _), _| *f != index as u32);
                             self.faces[index] = face;
                             index
                         }
@@ -240,10 +318,13 @@ impl Text {
         run: usize,
         transform: Affine,
         cut: Rect,
+        foreground: Rgba,
         params: &RenderParams<'_>,
         raster: &mut Raster<'_>,
         stats: &mut RenderStats,
     ) -> Option<RunCoverage> {
+        self.color_placed.clear();
+        self.color_scratch.clear();
         let desc = scene.glyph_runs().get(run)?;
         let face = *self.run_faces.get(run)? as usize;
         let glyphs = scene
@@ -275,6 +356,8 @@ impl Text {
         let matrix = per_em.map(|v| (v * SUBPIXELS).round() as i32);
         let linear = matrix.map(|q| f64::from(q) / SUBPIXELS / upem);
         let window = Rect::new(cut.x0.floor(), cut.y0.floor(), cut.x1.ceil(), cut.y1.ceil());
+        self.window = window;
+        let palette = self.faces.get(face)?.palette.as_deref();
 
         self.placed.clear();
         self.scratch.clear();
@@ -298,8 +381,71 @@ impl Text {
                 matrix,
                 subpixel,
                 embolden,
+                foreground: 0,
             };
             let shape = Affine::new([linear[0], linear[1], linear[2], linear[3], fx, 0.0]);
+
+            // A colour glyph (T4.4): painted into RGBA and drawn after the
+            // run's coverage, like an image.
+            if let Some(palette) = palette {
+                let canvas = &mut self.canvas;
+                let path = &mut self.outline;
+                let kind = *self
+                    .is_color
+                    .entry((face as u32, glyph.id))
+                    .or_insert_with(|| classify(outlines, glyph.id, path, canvas));
+                if let ColorKind::Color {
+                    foreground: uses_foreground,
+                } = kind
+                {
+                    let key = GlyphKey {
+                        face: face as u32,
+                        glyph: glyph.id,
+                        matrix,
+                        subpixel,
+                        embolden: 0,
+                        // Only a glyph that uses the text colour is keyed by
+                        // it: recolouring text repaints no other.
+                        foreground: if uses_foreground {
+                            u32::from_be_bytes([
+                                foreground.r,
+                                foreground.g,
+                                foreground.b,
+                                foreground.a,
+                            ])
+                        } else {
+                            0
+                        },
+                    };
+                    let job = ColorJob {
+                        key,
+                        shape,
+                        origin: (ix, iy),
+                        upem,
+                        colors: crate::color_glyph::Colors {
+                            palette,
+                            foreground,
+                        },
+                    };
+                    paint_color_glyph(
+                        job,
+                        outlines,
+                        ColorWork {
+                            cache: &mut self.color_cache.0,
+                            canvas: &mut self.canvas,
+                            path: &mut self.outline,
+                            bitmap: &mut self.color_bitmap,
+                            scratch: &mut self.color_scratch,
+                            placed: &mut self.color_placed,
+                        },
+                        window,
+                        params,
+                        raster,
+                        stats,
+                    );
+                    continue;
+                }
+            }
 
             let cached = if params.bypass_caches {
                 None
@@ -524,6 +670,245 @@ impl Text {
     pub(crate) fn run_and_striper(&mut self) -> (&[u8], &mut Striper) {
         (&self.run, &mut self.striper)
     }
+
+    /// How many colour glyphs the run being drawn has.
+    pub(crate) fn color_glyph_count(&self) -> usize {
+        self.color_placed.len()
+    }
+
+    /// Colour glyph `index` of the run: its strips (the part of its
+    /// rectangle inside the run's window and the target), its pixels, and
+    /// where its top-left pixel is.
+    pub(crate) fn color_glyph(
+        &mut self,
+        index: usize,
+        surface: SurfaceSize,
+        tile: TileGeometry,
+    ) -> Option<(Strips<'_>, ImageView<'_>, (i64, i64))> {
+        let placed = *self.color_placed.get(index)?;
+        let (width, height) = (placed.width, placed.height);
+        let (x0, y0) = (
+            placed.x.max(self.window.x0 as i64).max(0),
+            placed.y.max(self.window.y0 as i64).max(0),
+        );
+        let x1 = (placed.x + i64::from(width))
+            .min(self.window.x1 as i64)
+            .min(i64::from(surface.width));
+        let y1 = (placed.y + i64::from(height))
+            .min(self.window.y1 as i64)
+            .min(i64::from(surface.height));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let len = w as usize * h as usize;
+        if self.ones.len() < len {
+            self.ones.resize(len, 255);
+        }
+        let Text {
+            striper,
+            ones,
+            color_cache,
+            color_scratch,
+            ..
+        } = self;
+        let view = match placed.source {
+            Source::Cache(key) => {
+                let (_, pixels) = color_cache.0.coverage(&key)?;
+                let (bytes, stride) = pixels.parts();
+                ImageView {
+                    pixels: bytes,
+                    width,
+                    height,
+                    stride,
+                    format: PixelFormat::Rgba8Premul,
+                }
+            }
+            Source::Scratch(offset) => ImageView::new(
+                color_scratch.get(offset..offset + width as usize * height as usize * 4)?,
+                width,
+                height,
+                PixelFormat::Rgba8Premul,
+            ),
+        };
+        let strips = striper.from_bitmap(&ones[..len], x0 as u32, y0 as u32, w, h, tile, surface);
+        Some((strips, view, (placed.x, placed.y)))
+    }
+}
+
+/// Whether `glyph` has colour data, and whether it uses the text colour:
+/// one walk of its graph. A damaged `COLR` makes it a colour glyph that
+/// fails to paint later: skipped, never half-drawn.
+fn classify(
+    outlines: &GlyphOutlines,
+    glyph: u32,
+    path: &mut RawPath,
+    canvas: &mut crate::color_glyph::ColorCanvas,
+) -> ColorKind {
+    match outlines.instance().color_format(GlyphId(glyph)) {
+        Ok(None) => ColorKind::Outline,
+        Ok(Some(_)) => {
+            let mut walk = crate::color_glyph::Bounds::new(
+                outlines,
+                path,
+                canvas,
+                Affine::IDENTITY,
+                Rect::new(0.0, 0.0, 1.0, 1.0),
+            );
+            let _ = outlines.instance().paint_color(GlyphId(glyph), &mut walk);
+            ColorKind::Color {
+                foreground: walk.uses_foreground,
+            }
+        }
+        Err(_) => ColorKind::Color { foreground: false },
+    }
+}
+
+/// One colour glyph to place.
+struct ColorJob<'a> {
+    key: GlyphKey,
+    /// Design units to pixels, relative to the origin's pixel.
+    shape: Affine,
+    origin: (i64, i64),
+    upem: f64,
+    colors: crate::color_glyph::Colors<'a>,
+}
+
+/// What painting a colour glyph uses, borrowed from [`Text`].
+struct ColorWork<'a> {
+    cache: &'a mut GlyphCache,
+    canvas: &'a mut crate::color_glyph::ColorCanvas,
+    path: &'a mut RawPath,
+    bitmap: &'a mut Vec<u8>,
+    scratch: &'a mut Vec<u8>,
+    placed: &'a mut Vec<Placed>,
+}
+
+/// Finds a colour glyph in the cache or paints it (T4.4, D-95), and places
+/// it for the run. A glyph whose paint graph is damaged is skipped whole.
+fn paint_color_glyph(
+    job: ColorJob<'_>,
+    outlines: &GlyphOutlines,
+    work: ColorWork<'_>,
+    window: Rect,
+    params: &RenderParams<'_>,
+    raster: &mut Raster<'_>,
+    stats: &mut RenderStats,
+) {
+    let ColorJob {
+        key,
+        shape,
+        origin: (ix, iy),
+        upem,
+        colors,
+    } = job;
+    let cached = if params.bypass_caches {
+        None
+    } else {
+        work.cache.get(&key)
+    };
+    let placed = match cached {
+        Some(placement) => {
+            stats.glyphs_cached += 1;
+            Some((placement, Source::Cache(key)))
+        }
+        None => {
+            // Where it paints: walked once without painting. Outside every
+            // clip a fill could reach anywhere; the em square, a quarter em
+            // below the baseline, bounds it then.
+            let em = Rect::new(0.0, -0.25 * upem, upem, upem);
+            let mut bounds = crate::color_glyph::Bounds::new(
+                outlines,
+                work.path,
+                work.canvas,
+                shape,
+                crate::color_glyph::transformed(em, shape),
+            );
+            match outlines
+                .instance()
+                .paint_color(GlyphId(key.glyph), &mut bounds)
+            {
+                Ok(Some(_)) => {}
+                _ => {
+                    stats.glyphs_skipped += 1;
+                    return;
+                }
+            }
+            let Some(extent) = bounds.painted else {
+                // Paints nothing.
+                if !params.bypass_caches {
+                    work.cache.insert(key, GlyphPlacement::default(), &[]);
+                }
+                return;
+            };
+            let full = Rect::new(
+                extent.x0.floor(),
+                extent.y0.floor(),
+                extent.x1.ceil(),
+                extent.y1.ceil(),
+            );
+            if !(full.width().is_finite() && full.height().is_finite()) {
+                stats.glyphs_skipped += 1;
+                return;
+            }
+            let large =
+                full.width() > f64::from(LARGE_GLYPH) || full.height() > f64::from(LARGE_GLYPH);
+            let area = if large {
+                full.intersect(
+                    window.translate(otf_2d_engine_geom::Vec2::new(-(ix as f64), -(iy as f64))),
+                )
+            } else {
+                full
+            };
+            if area.is_empty() || area.width() < 1.0 || area.height() < 1.0 {
+                return;
+            }
+            let (width, height) = (area.width() as u32, area.height() as u32);
+            let corner = Affine::translate(otf_2d_engine_geom::Vec2::new(-area.x0, -area.y0));
+            let mut painter = crate::color_glyph::Paint {
+                canvas: work.canvas,
+                outlines,
+                raster,
+                colors,
+                tolerance: params.tolerance,
+                tile: params.tile,
+            };
+            if !painter.glyph(key.glyph, width, height, shape.then(corner), work.bitmap) {
+                stats.glyphs_skipped += 1;
+                return;
+            }
+            stats.glyphs_rasterized += 1;
+            let placement = GlyphPlacement {
+                left: area.x0 as i32,
+                top: area.y0 as i32,
+                width,
+                height,
+            };
+            if large {
+                work.cache.note_bypass();
+            }
+            if !large && !params.bypass_caches && work.cache.insert(key, placement, work.bitmap) {
+                Some((placement, Source::Cache(key)))
+            } else {
+                let offset = work.scratch.len();
+                work.scratch.extend_from_slice(work.bitmap);
+                Some((placement, Source::Scratch(offset)))
+            }
+        }
+    };
+    let Some((placement, source)) = placed else {
+        return;
+    };
+    if placement.width == 0 || placement.height == 0 {
+        return;
+    }
+    work.placed.push(Placed {
+        x: ix + i64::from(placement.left),
+        y: iy + i64::from(placement.top),
+        width: placement.width,
+        height: placement.height,
+        source,
+    });
 }
 
 /// The run's variation values: one per axis in `fvar` order (D-90).

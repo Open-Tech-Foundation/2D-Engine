@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+mod color_glyph;
 mod pixmap;
 mod render;
 mod text;

@@ -145,6 +145,17 @@ impl GlyphOutlines {
         self.units_per_em
     }
 
+    /// The resolved font instance, at the font's own units per em: its
+    /// colour-glyph walk ([`Instance::paint_color`]) reports design units.
+    pub fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    /// How many glyphs the font has.
+    pub fn glyph_count(&self) -> u32 {
+        self.glyph_count
+    }
+
     /// The transform from design units to a run's space for a glyph at
     /// `origin`, `size` units per em: scales by `size / units_per_em` and
     /// flips y, since fonts point y up and scenes point it down.

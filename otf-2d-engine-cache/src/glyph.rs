@@ -6,9 +6,13 @@
 //! baked in. The backend does the rasterizing; this module keeps the results
 //! within a byte budget and counts what it does.
 //!
+//! Colour glyphs (T4.4) are the exception: they are painted once into RGBA
+//! and kept in a second cache of the same kind, four bytes per pixel, under
+//! their own budget.
+//!
 //! # Atlas
 //!
-//! Bitmaps live in square A8 pages, packed into shelves: rows of one height
+//! Bitmaps live in square pages, packed into shelves: rows of one height
 //! class (a multiple of four pixels) filled left to right. Pages are made as
 //! needed, never more than the budget holds, so the atlas can never grow past
 //! it — an unbounded glyph atlas is the classic renderer leak.
@@ -46,6 +50,9 @@ pub struct GlyphKey {
     pub subpixel: u8,
     /// Synthetic emboldening, in 1/4096 em: the total widening (T4.5).
     pub embolden: i32,
+    /// For a colour glyph, the text colour its foreground entries take, as
+    /// packed sRGB8 RGBA (T4.4); zero otherwise.
+    pub foreground: u32,
 }
 
 /// Where a cached glyph's coverage lies, relative to the pixel its origin
@@ -60,8 +67,9 @@ pub struct GlyphPlacement {
     pub height: u32,
 }
 
-/// A glyph's coverage, borrowed: `height` rows of `width` bytes, `stride`
-/// bytes apart.
+/// A glyph's bitmap, borrowed: `height` rows of `width` pixels, `stride`
+/// bytes apart. A row is `width` bytes of coverage, or `4 × width` bytes of
+/// RGBA in a colour cache.
 #[derive(Clone, Copy, Debug)]
 pub struct Coverage<'a> {
     bytes: &'a [u8],
@@ -79,6 +87,11 @@ impl<'a> Coverage<'a> {
             width: width as usize,
             height: height as usize,
         }
+    }
+
+    /// The bytes from the first pixel on, and the distance between rows.
+    pub fn parts(&self) -> (&'a [u8], usize) {
+        (self.bytes, self.stride)
     }
 
     /// Row `row`, or an empty slice past the end.
@@ -128,6 +141,9 @@ pub struct CacheStats {
     pub glyph_coverage_bytes: usize,
     /// Bytes of coverage the cached glyphs themselves take.
     pub glyph_live_bytes: usize,
+    /// Bytes of colour glyph atlas pages held: never more than the colour
+    /// budget (T4.4).
+    pub glyph_color_bytes: usize,
     pub evictions: u64,
     pub compactions: u64,
 }
@@ -170,6 +186,8 @@ pub struct GlyphCache {
     entries: HashMap<GlyphKey, Entry>,
     pages: Vec<Page>,
     side: u32,
+    /// Bytes per pixel: 1 for coverage, 4 for colour.
+    bpp: u32,
     max_pages: usize,
     frame: u64,
     live_bytes: usize,
@@ -210,12 +228,32 @@ impl GlyphCache {
     /// A cache of `side`² pages within `bytes`: for tests that need to fill
     /// an atlas quickly.
     pub fn with_pages(bytes: usize, side: u32) -> GlyphCache {
+        GlyphCache::with_format(bytes, side, 1)
+    }
+
+    /// A colour cache within `bytes`: RGBA, four bytes per pixel, in
+    /// [`PAGE_SIDE`]² pages when the budget holds one and
+    /// [`SMALL_PAGE_SIDE`]² otherwise.
+    pub fn color_with_budget(bytes: usize) -> GlyphCache {
+        let full = (PAGE_SIDE * PAGE_SIDE * 4) as usize;
+        let side = if bytes >= full {
+            PAGE_SIDE
+        } else {
+            SMALL_PAGE_SIDE
+        };
+        GlyphCache::with_format(bytes, side, 4)
+    }
+
+    /// A cache of `side`² pages of `bpp` bytes per pixel within `bytes`.
+    pub fn with_format(bytes: usize, side: u32, bpp: u32) -> GlyphCache {
         let side = side.max(4);
+        let bpp = bpp.max(1);
         GlyphCache {
             entries: HashMap::new(),
             pages: Vec::new(),
             side,
-            max_pages: bytes / (side as usize * side as usize),
+            bpp,
+            max_pages: bytes / (side as usize * side as usize * bpp as usize),
             frame: 0,
             live_bytes: 0,
             order: Vec::new(),
@@ -259,20 +297,20 @@ impl GlyphCache {
             return Some((placement, Coverage::packed(&[], 0, 0)));
         };
         let page = self.pages.get(slot.page as usize)?;
-        let side = self.side as usize;
-        let start = slot.y as usize * side + slot.x as usize;
+        let (side, bpp) = (self.side as usize, self.bpp as usize);
+        let start = (slot.y as usize * side + slot.x as usize) * bpp;
         Some((
             placement,
             Coverage {
                 bytes: page.data.get(start..)?,
-                stride: side,
-                width: placement.width as usize,
+                stride: side * bpp,
+                width: placement.width as usize * bpp,
                 height: placement.height as usize,
             },
         ))
     }
 
-    /// Keeps `coverage`, `placement.width × placement.height` bytes row
+    /// Keeps `coverage`, `placement.width × placement.height` pixels row
     /// after row, for `key`, evicting and compacting as needed. `false`
     /// when it cannot fit even so — too large for a page, or the atlas full
     /// of glyphs this frame uses — and nothing was kept.
@@ -291,13 +329,14 @@ impl GlyphCache {
             self.entries.insert(key, entry(None));
             return true;
         }
-        if width > self.side || height > self.side || coverage.len() < (width * height) as usize {
+        let bytes = (width * height * self.bpp) as usize;
+        if width > self.side || height > self.side || coverage.len() < bytes {
             return false;
         }
         let slot = match self.allocate(width, height) {
             Some(slot) => Some(slot),
             None => {
-                self.evict((width * height) as usize);
+                self.evict(bytes);
                 match self.allocate(width, height) {
                     Some(slot) => Some(slot),
                     None => {
@@ -311,7 +350,7 @@ impl GlyphCache {
             return false;
         };
         self.write(slot, width, height, coverage);
-        self.live_bytes += (width * height) as usize;
+        self.live_bytes += bytes;
         self.entries.insert(key, entry(Some(slot)));
         true
     }
@@ -372,7 +411,17 @@ impl GlyphCache {
 
     /// Bytes of pages held.
     pub fn atlas_bytes(&self) -> usize {
-        self.pages.len() * self.side as usize * self.side as usize
+        self.pages.len() * self.page_bytes()
+    }
+
+    /// Bytes of one page.
+    fn page_bytes(&self) -> usize {
+        self.side as usize * self.side as usize * self.bpp as usize
+    }
+
+    /// Bytes of one entry's bitmap.
+    fn entry_bytes(&self, placement: &GlyphPlacement) -> usize {
+        (placement.width * placement.height * self.bpp) as usize
     }
 
     /// Bytes held, including the index and spare capacity.
@@ -411,8 +460,9 @@ impl GlyphCache {
         let page = match self.pages.iter().position(|p| p.top + class <= side) {
             Some(page) => page,
             None if self.pages.len() < self.max_pages && class <= side => {
+                let bytes = self.page_bytes();
                 self.pages.push(Page {
-                    data: vec![0; side as usize * side as usize],
+                    data: vec![0; bytes],
                     shelves: Vec::new(),
                     top: 0,
                 });
@@ -440,7 +490,7 @@ impl GlyphCache {
     /// Frees an entry's slot; an emptied shelf starts over.
     fn release(&mut self, entry: &Entry) {
         let Some(slot) = entry.slot else { return };
-        self.live_bytes -= (entry.placement.width * entry.placement.height) as usize;
+        self.live_bytes -= self.entry_bytes(&entry.placement);
         if let Some(shelf) = self
             .pages
             .get_mut(slot.page as usize)
@@ -454,13 +504,13 @@ impl GlyphCache {
     }
 
     fn write(&mut self, slot: Slot, width: u32, height: u32, coverage: &[u8]) {
-        let side = self.side as usize;
+        let (side, bpp) = (self.side as usize, self.bpp as usize);
+        let len = width as usize * bpp;
         let page = &mut self.pages[slot.page as usize];
         for row in 0..height as usize {
-            let to = (slot.y as usize + row) * side + slot.x as usize;
-            let from = row * width as usize;
-            page.data[to..to + width as usize]
-                .copy_from_slice(&coverage[from..from + width as usize]);
+            let to = ((slot.y as usize + row) * side + slot.x as usize) * bpp;
+            let from = row * len;
+            page.data[to..to + len].copy_from_slice(&coverage[from..from + len]);
         }
     }
 
@@ -476,7 +526,7 @@ impl GlyphCache {
                 .map(|(k, e)| (e.last_used, *k)),
         );
         self.order.sort_unstable_by_key(|(used, _)| *used);
-        let target = need.max(self.max_pages * (self.side * self.side) as usize / 8);
+        let target = need.max(self.max_pages * self.page_bytes() / 8);
         let mut freed = 0;
         let mut order = core::mem::take(&mut self.order);
         for (_, key) in &order {
@@ -484,7 +534,7 @@ impl GlyphCache {
                 break;
             }
             if let Some(entry) = self.entries.remove(key) {
-                freed += (entry.placement.width * entry.placement.height) as usize;
+                freed += self.entry_bytes(&entry.placement);
                 self.release(&entry);
                 self.evictions += 1;
             }
@@ -497,7 +547,7 @@ impl GlyphCache {
     /// space eviction freed inside shelves becomes usable again.
     fn compact(&mut self) {
         self.compactions += 1;
-        let side = self.side as usize;
+        let (side, bpp) = (self.side as usize, self.bpp as usize);
         // Copy every live bitmap out, packed, in a stable order.
         self.order.clear();
         self.order.extend(
@@ -513,10 +563,10 @@ impl GlyphCache {
             let entry = &self.entries[key];
             let Some(slot) = entry.slot else { continue };
             let page = &self.pages[slot.page as usize];
+            let len = entry.placement.width as usize * bpp;
             for row in 0..entry.placement.height as usize {
-                let at = (slot.y as usize + row) * side + slot.x as usize;
-                self.moving
-                    .extend_from_slice(&page.data[at..at + entry.placement.width as usize]);
+                let at = ((slot.y as usize + row) * side + slot.x as usize) * bpp;
+                self.moving.extend_from_slice(&page.data[at..at + len]);
             }
         }
         for page in &mut self.pages {
@@ -529,7 +579,7 @@ impl GlyphCache {
         let mut offset = 0;
         for (_, key) in &order {
             let placement = self.entries[key].placement;
-            let len = (placement.width * placement.height) as usize;
+            let len = self.entry_bytes(&placement);
             match self.allocate(placement.width, placement.height) {
                 Some(slot) => {
                     self.write(slot, placement.width, placement.height, &moving[offset..]);
