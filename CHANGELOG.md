@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Drawing capability gallery.** `otf-2d-engine-draw/examples/gallery.rs`
+  renders four data-only drawings — a social card, a badge, a certificate and
+  an annotation label — at 1× and 2× into `target/draw-gallery/`. Between
+  them they use every DA.1–DA.2 step, fill, gradient, stroke, clip, opacity,
+  transform, image fit, CMYK and spot ink, tag and SVG path the crate accepts.
+  The example's tests require every draw to resolve, none to be skipped and
+  the output to be deterministic.
 - **Colour glyphs (T4.4, D-95).** Glyph runs in a font with `COLR` v0 or v1
   data now draw in colour: layers, solid fills, linear, two-circle radial
   and sweep gradients with pad, repeat and reflect, transforms, glyph clips
