@@ -27,8 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests check that a full-opacity unclipped group adds no layer and matches
   the flattened picture, that a group fades its result rather than each step
   inside it, that CMYK and spot inks survive gradients, clips and fades as
-  given, and that a zero-opacity group encodes nothing while still being fully
-  validated.
+  given, that a zero-opacity group encodes nothing while still being fully
+  validated, and that an image inside a nested, clipped, faded group is placed
+  and clipped in the group's space.
 - **Drawing capability gallery.** `otf-2d-engine-draw/examples/gallery.rs`
   renders four data-only drawings — a social card, a badge, a certificate and
   an annotation label — at 1× and 2× into `target/draw-gallery/`. Between

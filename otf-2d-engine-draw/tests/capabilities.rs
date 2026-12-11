@@ -14,10 +14,11 @@
 //! Every case must render byte-identical to the scene a person would build by
 //! hand with `SceneBuilder`; that is the contract in Doc 05 §7.
 
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, BlendMode, Cap, ClipShape, Color, Dash, Drawing, Extend, Fill, Ink, Join, Limits,
-    PathData, Point, Radius, Resources, Step, Stop, Stroke, Style, Vec2, build, parse_path,
+    Affine, BlendMode, Cap, ClipShape, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef, Ink,
+    Join, Limits, PathData, Point, Radius, Resources, Sampling, Step, Stop, Stroke, Style, Tag,
+    Vec2, build, parse_path,
 };
 use otf_2d_engine_geom::{Path, PathBuilder, Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -666,6 +667,131 @@ fn ellipses_lines_and_paths_compose_like_rects() {
         scene
     };
     assert!(render(&drawn) == render(&hand));
+}
+
+#[test]
+fn an_image_inside_a_clipped_faded_group_is_placed_and_clipped_in_group_space() {
+    // The image's own box, its radius clip, and the group's clip and fade are
+    // three layers of geometry; the transform has to reach all of them.
+    const PICTURE: (u32, u32) = (24, 12);
+    static SIZES: [(u32, u32); 1] = [PICTURE];
+    let mut pixels = Vec::new();
+    for y in 0..PICTURE.1 {
+        for x in 0..PICTURE.0 {
+            pixels.extend([(x * 10) as u8, (y * 20) as u8, 200, 255]);
+        }
+    }
+
+    let outer_turn = Affine::rotate_about(0.2, CENTER);
+    let inner_turn = Affine::translate(Vec2::new(3.0, -2.0));
+    let drawing = Drawing {
+        width: SIZE as f32,
+        height: SIZE as f32,
+        background: Some(Color::WHITE.into()),
+        steps: vec![Step::Group {
+            steps: vec![Step::Group {
+                steps: vec![Step::Image {
+                    image: ImageRef::new(0),
+                    x: 20.0,
+                    y: 30.0,
+                    width: 90.0,
+                    height: 60.0,
+                    fit: Fit::Cover,
+                    radius: Radius::All(12.0),
+                    opacity: 0.75,
+                    sampling: Sampling::Bilinear,
+                    tag: Some(Tag {
+                        role: Some("Figure".into()),
+                        alt: Some("A photo".into()),
+                        ..Tag::default()
+                    }),
+                }],
+                transform: inner_turn,
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: None,
+            }],
+            transform: outer_turn,
+            opacity: 0.9,
+            blend: BlendMode::SrcOver,
+            clip: Some(ClipShape::Ellipse {
+                cx: 64.0,
+                cy: 64.0,
+                rx: 52.0,
+                ry: 44.0,
+            }),
+            tag: None,
+        }],
+    };
+
+    let mut drawn = Scene::new();
+    build(
+        &drawing,
+        &mut drawn,
+        &Resources::images(&SIZES),
+        &Limits::default(),
+    )
+    .expect("builds");
+
+    let mut expected = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut expected);
+        let background = PathBuilder::new()
+            .rect(Rect::new(0.0, 0.0, 128.0, 128.0))
+            .build();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::Solid(Color::WHITE.into()),
+            &background,
+        )
+        .expect("background");
+        let accum = inner_turn.then(outer_turn);
+        let group_clip = PathBuilder::new()
+            .ellipse(CENTER, Vec2::new(52.0, 44.0))
+            .build();
+        sb.push_layer(BlendMode::SrcOver, 0.9, outer_turn, Some(&group_clip))
+            .expect("group layer");
+        sb.push_tag(&otf_2d_engine_scene::ContentTag {
+            role: Some("Figure"),
+            alt: Some("A photo"),
+            ..otf_2d_engine_scene::ContentTag::default()
+        })
+        .expect("tag");
+        let image_clip = PathBuilder::new()
+            .rounded_rect(Rect::new(20.0, 30.0, 110.0, 90.0), 12.0)
+            .build();
+        sb.push_layer(BlendMode::SrcOver, 1.0, accum, Some(&image_clip))
+            .expect("image layer");
+        // Cover: 24×12 into 90×60 is a uniform 5×, centred in the box.
+        let placed = Affine::scale(5.0).then(Affine::translate(Vec2::new(5.0, 30.0)));
+        sb.draw_image(
+            ImageRef::new(0),
+            placed.then(accum),
+            Sampling::Bilinear,
+            0.75,
+        )
+        .expect("image");
+        sb.pop_layer().expect("image layer");
+        sb.pop_tag().expect("tag");
+        sb.pop_layer().expect("group layer");
+        sb.finish().expect("balanced scene");
+    }
+    assert_eq!(drawn, expected);
+
+    let views = [ImageView::new(
+        &pixels,
+        PICTURE.0,
+        PICTURE.1,
+        PixelFormat::Rgba8Premul,
+    )];
+    let mut params = RenderParams::new(SIZE, SIZE);
+    params.images = Some(&views);
+    let mut target = Pixmap::new(SIZE, SIZE, PixelFormat::Rgba8Premul);
+    CpuRenderer::new()
+        .render(&drawn, &mut target.as_target(), &params)
+        .expect("renders");
 }
 
 #[test]
