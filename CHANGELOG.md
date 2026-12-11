@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Drawing combination coverage.** A matrix of 864 drawings in
+  `otf-2d-engine-draw/tests/capabilities.rs` crosses 0–2 nested groups, four
+  transform sets, four clip shapes, group and step opacity, linear and radial
+  gradients, three corner-radius forms, and requires every case to render
+  byte-identically to the same scene built by hand with `SceneBuilder`. Other
+  tests check that a full-opacity unclipped group adds no layer and matches
+  the flattened picture, that a group fades its result rather than each step
+  inside it, that CMYK and spot inks survive gradients, clips and fades as
+  given, and that a zero-opacity group encodes nothing while still being fully
+  validated.
 - **Drawing capability gallery.** `otf-2d-engine-draw/examples/gallery.rs`
   renders four data-only drawings — a social card, a badge, a certificate and
   an annotation label — at 1× and 2× into `target/draw-gallery/`. Between
