@@ -184,10 +184,15 @@ fn ink(value: &Ink, at: &Trail<'_>) -> Result<(), BuildError> {
 }
 
 fn check_tag(tag: &Tag, at: &Trail<'_>) -> Result<(), BuildError> {
-    if tag.role.is_none() && tag.id.is_none() {
-        Err(at.error(Problem::EmptyTag))
-    } else {
+    // Match `ContentTag::is_named`: a role or an ID must be present *and*
+    // non-empty, or `SceneBuilder::push_tag` would refuse it after part of the
+    // drawing was already encoded.
+    let named = tag.role.as_deref().is_some_and(|role| !role.is_empty())
+        || tag.id.as_deref().is_some_and(|id| !id.is_empty());
+    if named {
         Ok(())
+    } else {
+        Err(at.error(Problem::EmptyTag))
     }
 }
 

@@ -266,6 +266,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An empty content tag was refused after part of the drawing was encoded.**
+  A tag whose role or ID was `Some("")` passed drawing validation but
+  `SceneBuilder` treats it as unnamed, so `build` could return an error with
+  earlier steps already in the scene. Validation now requires a non-empty
+  role or ID, matching `ContentTag::is_named`. Found by the mostly-valid
+  drawing fuzz profile.
 - **The CSS colour parser panicked** on a component starting with a
   multi-byte character, such as `(ኲ®)`: it sliced the string four bytes on
   to look for `none`, inside the character. It compares bytes now, and the

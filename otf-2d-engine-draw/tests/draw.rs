@@ -1060,6 +1060,39 @@ fn every_bad_field_is_an_error_that_names_it() {
             "steps[0].tag",
             Problem::EmptyTag,
         ),
+        // An empty string is not a role or an ID: `SceneBuilder` would refuse
+        // it, so validation must too, before anything is encoded.
+        (
+            drawing(vec![Step::Group {
+                steps: vec![],
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: Some(Tag {
+                    role: Some(String::new()),
+                    ..Tag::default()
+                }),
+            }]),
+            "steps[0].tag",
+            Problem::EmptyTag,
+        ),
+        (
+            drawing(vec![Step::Group {
+                steps: vec![],
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: BlendMode::SrcOver,
+                clip: None,
+                tag: Some(Tag {
+                    id: Some(String::new()),
+                    alt: Some("empty id".into()),
+                    ..Tag::default()
+                }),
+            }]),
+            "steps[0].tag",
+            Problem::EmptyTag,
+        ),
     ];
     for (drawing, field, problem) in cases {
         let error = error(&drawing);

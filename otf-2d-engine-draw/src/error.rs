@@ -42,7 +42,8 @@ pub enum Problem {
     NoStops,
     /// A name that must not be empty, such as a spot colour's.
     Empty,
-    /// A tag with neither a role nor an ID.
+    /// A tag with neither a role nor an ID. `alt` and `lang` only qualify
+    /// one, and an empty string does not count as a role or an ID.
     EmptyTag,
     /// A string that does not parse, such as SVG path data.
     Syntax { offset: usize, reason: &'static str },

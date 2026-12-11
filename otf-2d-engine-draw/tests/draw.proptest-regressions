@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ccf9961a378b4be6f2d72e7a41256853064503803e5101985a83505b00824eee # shrinks to steps = [Group { steps: [Group { steps: [Image { image: ImageRef(0), x: 0.0, y: 0.0, width: 67.00883, height: 181.90387, fit: Fill, radius: None, opacity: 0.24229199, sampling: Bilinear, tag: Some(Tag { role: None, id: Some(""), alt: None, lang: None }) }], transform: Affine([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), opacity: 0.77213025, blend: SrcOver, clip: None, tag: None }], transform: Affine([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), opacity: 0.020528128, blend: SrcOver, clip: None, tag: None }]

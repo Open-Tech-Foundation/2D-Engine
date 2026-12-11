@@ -9,7 +9,7 @@
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
     Affine, ClipShape, Color, Drawing, Extend, Fill, Limits, PathData, Point, Problem, Radius,
-    Resources, Step, Stop, Stroke, Style, Vec2, build, check,
+    Resources, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
 };
 use otf_2d_engine_geom::{PathBuilder, Rect};
 use otf_2d_engine_scene::Scene;
@@ -154,6 +154,30 @@ fn limits_accept_exactly_the_limit_and_refuse_one_more() {
 }
 
 // ------------------------------------------------------------ reuse
+
+#[test]
+fn an_empty_tag_is_refused_before_anything_is_encoded() {
+    // An empty role or ID is not a name. The scene builder refuses it, so
+    // validation must refuse it first; a valid step before it must not have
+    // been appended by the time the error comes back.
+    let bad = drawing(vec![
+        rect(0.0, 0.0, 10.0, 10.0),
+        Step::Group {
+            steps: vec![rect(4.0, 4.0, 8.0, 8.0)],
+            transform: Affine::IDENTITY,
+            opacity: 0.5,
+            blend: otf_2d_engine_draw::BlendMode::SrcOver,
+            clip: None,
+            tag: Some(Tag {
+                id: Some(String::new()),
+                ..Tag::default()
+            }),
+        },
+    ]);
+    let error = refused(&bad, &Limits::default());
+    assert_eq!(error.field, "steps[1].tag");
+    assert_eq!(error.problem, Problem::EmptyTag);
+}
 
 #[test]
 fn a_refused_build_changes_nothing_in_an_existing_scene() {
