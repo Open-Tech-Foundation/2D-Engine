@@ -371,20 +371,28 @@ records friction, it does not change the contract above.
 These are conveniences, not contract gaps. None of them blocked a drawing
 that the model can express.
 
+### Bug found and fixed
+
+A tag whose role or ID was an empty string (`Tag { id: Some(""), .. }`)
+passed validation but `SceneBuilder` counts it as unnamed, so `build`
+returned an error after earlier steps had already been encoded — a refused
+build that still changed the scene, against the promise in §4. Found by the
+mostly-valid fuzz profile, fixed in `check_tag` to require a non-empty role
+or ID exactly as `ContentTag::is_named` does, with regression cases in
+`tests/draw.rs` and `tests/hostile.rs`.
+
 ### Renderer issue found (reported, not fixed)
 
 A finite but enormous curve stalls the rasterizer. A 64×64 surface drawing an
 ellipse of radius `1e30`, or a rounded rect whose corner radius is `1e30`,
 had not finished after 15 s in a release build; validation accepts both,
 correctly, because they are finite and non-negative. Axis-aligned rects at
-`1e30`, and a `1e30` rect stroked at `1e20`, render immediately. The
-flattener's `MAX_SEGMENTS` (`flatten.rs`) is a ceiling, not a clamp by the
-curve's size on the surface, so a curve orders of magnitude larger than the
-target still asks for the full budget. This is stage 3 behaviour, not a
-drawing-API defect; `tests/hostile.rs` records the build-only extremes. Any
-fix — clamp segments by on-device size, or cap radii at a multiple of the
-drawing size in validation — changes raster output and needs a `tsr bench`
-first.
+`1e30`, and a `1e30` rect stroked at `1e20`, render immediately, so the cost
+is in flattening the curve, not in the coordinate values. This is stage 3
+behaviour, not a drawing-API defect; `tests/hostile.rs` records the build-only
+extremes. Any fix — clamping the segment budget by the curve's size on the
+surface, or capping radii at a multiple of the drawing size in validation —
+changes raster output and needs a `tsr bench` first.
 
 ### Not yet expressible (known phases, not friction)
 
