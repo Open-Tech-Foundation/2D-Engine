@@ -313,3 +313,81 @@ revisited before the crate is published.
 | DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
 | DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
 | DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |
+
+---
+
+## 9. Ergonomics notes from first use (2026-12-11)
+
+Written after building the capability gallery (`examples/gallery.rs`), the
+combination matrix (`tests/capabilities.rs`) and the limit/fuzz suite
+(`tests/hostile.rs`). Each note cites what was actually written; this section
+records friction, it does not change the contract above.
+
+### What already works
+
+- An error names the field and, for path data, the byte:
+  `steps[0].steps[0].x: must be a finite number`. A refused build leaves the
+  scene untouched, and `check` runs the same validation without building.
+- `Style::fill`, `Style::stroke`, `Stop::new`, `Tag::role` and `Radius::Each`
+  read well, and `Into<Fill>`/`Into<Ink>` mean `Style::fill(color)` and
+  `Stop::new(0.5, color)` need no conversion at the call site.
+- A `Drawing` is `Clone + PartialEq` plain data, so tests compare drawings and
+  scenes directly and a binding can cache the last drawing it built.
+
+### Friction, most costly first
+
+1. **Every group repeats four defaults.** Six fields are required, and
+   `opacity: 1.0, blend: BlendMode::SrcOver, clip: None, tag: None` appear on
+   every ordinary group. The gallery and both test files all write them out.
+   A `Step::group(steps)` (and a builder for the rest) would remove most of
+   the noise without hiding anything.
+2. **`Point` is `f64`, the shapes are `f32`.** Every `Step::Line` and every
+   gradient in the gallery carries `x as f64`; the helpers exist mostly to
+   absorb the casts. A `From<(f32, f32)> for Point` would make the common case
+   read like the data it is.
+3. **`Step::Image` is the only step without a `Style`.** It has its own
+   `opacity` but no `transform`, so rotating or skewing an image needs a
+   one-child `Group`. That is why the gallery places every image upright.
+   An explicit `transform` on the step (keeping `opacity` where it is) would
+   make images behave like shapes.
+4. **`ClipShape` restates shape geometry.** `ClipShape::Rect` and
+   `ClipShape::Ellipse` repeat the fields of `Step::Rect`/`Step::Ellipse`
+   without a shared value type, so code that clips to a shape it also draws
+   writes the numbers twice and can drift.
+5. **`build`'s last two arguments are the same most of the time.**
+   `&Resources::NONE, &Limits::default()` recurs at every call site. A
+   `Drawing::build(&mut scene)` for the common case, with the four-argument
+   form kept for bindings, would read better.
+6. **Gradients are struct variants with a mandatory `extend`.** The gallery
+   and both test files grew private `linear`/`radial` helpers for exactly
+   this. `Fill::linear(from, to, stops)` and `Fill::radial(center, radius,
+   stops)` would be the natural front door.
+7. **`Style::default()` has neither fill nor stroke, and that is valid.**
+   Forgetting a fill produces an invisible — not invalid — step. The
+   "what cannot show is not encoded" rule makes this harmless, but a first
+   user can spend a while on it. No change recommended; worth a line in the
+   crate docs.
+
+These are conveniences, not contract gaps. None of them blocked a drawing
+that the model can express.
+
+### Renderer issue found (reported, not fixed)
+
+A finite but enormous curve stalls the rasterizer. A 64×64 surface drawing an
+ellipse of radius `1e30`, or a rounded rect whose corner radius is `1e30`,
+had not finished after 15 s in a release build; validation accepts both,
+correctly, because they are finite and non-negative. Axis-aligned rects at
+`1e30`, and a `1e30` rect stroked at `1e20`, render immediately. The
+flattener's `MAX_SEGMENTS` (`flatten.rs`) is a ceiling, not a clamp by the
+curve's size on the surface, so a curve orders of magnitude larger than the
+target still asks for the full budget. This is stage 3 behaviour, not a
+drawing-API defect; `tests/hostile.rs` records the build-only extremes. Any
+fix — clamp segments by on-device size, or cap radii at a multiple of the
+drawing size in validation — changes raster output and needs a `tsr bench`
+first.
+
+### Not yet expressible (known phases, not friction)
+
+Text (DA.4), blend modes beyond source-over (DA.3), shadows (DA.5) and scene
+units are absent by plan. The gallery stands in for text with rounded bars
+and uses source-over everywhere.

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Drawing API first-use notes.** Doc 05 §9 records what building the
+  gallery and the test suites revealed: the group/list/point/gradient
+  boilerplate that convenience constructors would remove, the image step's
+  missing transform, and a stage-3 renderer stall on finite but enormous
+  curves (reported, not changed). It also records what already reads well.
 - **Drawing limits, reuse and hostile input.** `otf-2d-engine-draw/tests/hostile.rs`
   checks each limit at exactly the limit and one past it (steps, group depth,
   path commands, gradient stops), that a refused build leaves an existing
