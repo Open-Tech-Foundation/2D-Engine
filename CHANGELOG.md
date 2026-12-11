@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Drawing limits, reuse and hostile input.** `otf-2d-engine-draw/tests/hostile.rs`
+  checks each limit at exactly the limit and one past it (steps, group depth,
+  path commands, gradient stops), that a refused build leaves an existing
+  scene untouched, that `build` appends rather than replaces, that 64
+  reset-and-rebuild rounds stay byte-identical and never grow the scene
+  arenas, that validation allocates nothing on success, that a rebuild
+  allocates the same amount each time, and that huge finite coordinates build
+  (and axis-aligned ones render) without a panic. The hostile-input generator
+  gains a second, mostly-valid profile so cases actually reach the rasterizer
+  instead of being refused by the first invalid opacity.
 - **Drawing combination coverage.** A matrix of 864 drawings in
   `otf-2d-engine-draw/tests/capabilities.rs` crosses 0–2 nested groups, four
   transform sets, four clip shapes, group and step opacity, linear and radial

@@ -1374,6 +1374,313 @@ proptest! {
     }
 }
 
+// ------------------------------------------------------------ renderable fuzz
+//
+// The generator above mostly produces values a validator must refuse (an
+// arbitrary `f32` is almost never an opacity in `0..=1` or a gradient whose
+// stops increase), which leaves the render path barely exercised. This second
+// generator is biased the other way: most drawings are valid, so most cases
+// reach rasterization. Its coordinates stay in a sane range because a curve
+// with a 1e30 radius is a known open performance question in stage 3, not a
+// drawing-API question (see `hostile.rs` for the build-only extreme cases).
+
+fn any_sane_f32() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        16 => -200.0f32..200.0,
+        1 => Just(f32::NAN),
+        1 => Just(f32::INFINITY),
+        1 => Just(-1.0f32),
+    ]
+}
+
+fn any_side() -> impl Strategy<Value = f32> {
+    prop_oneof![16 => 0.0f32..200.0, 1 => Just(0.0f32), 1 => Just(-1.0f32)]
+}
+
+fn any_renderable_radius() -> BoxedStrategy<Radius> {
+    prop_oneof![
+        Just(Radius::None),
+        (0.0f32..40.0).prop_map(Radius::All),
+        (0.0f32..30.0, 0.0f32..30.0, 0.0f32..30.0, 0.0f32..30.0)
+            .prop_map(|(tl, tr, br, bl)| Radius::Each { tl, tr, br, bl }),
+    ]
+    .boxed()
+}
+
+fn sorted_stops(stops: Vec<(f32, Ink)>) -> Vec<Stop> {
+    let mut stops: Vec<(f32, Ink)> = stops;
+    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("offsets are finite"));
+    stops.into_iter().map(|(o, c)| Stop::new(o, c)).collect()
+}
+
+fn any_renderable_fill() -> BoxedStrategy<Fill> {
+    prop_oneof![
+        any_ink().prop_map(Fill::Color),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            prop::collection::vec((0.0f32..=1.0, any_ink()), 1..4)
+        )
+            .prop_map(|(x, y, stops)| Fill::Linear {
+                from: Point::new(x as f64, y as f64),
+                to: Point::new(x as f64 + 40.0, y as f64 + 40.0),
+                stops: sorted_stops(stops),
+                extend: Extend::Pad,
+            }),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            0.0f32..80.0,
+            prop::collection::vec((0.0f32..=1.0, any_ink()), 1..4)
+        )
+            .prop_map(|(x, y, radius, stops)| Fill::Radial {
+                center: Point::new(x as f64, y as f64),
+                radius,
+                stops: sorted_stops(stops),
+                extend: Extend::Pad,
+            }),
+    ]
+    .boxed()
+}
+
+fn any_renderable_dash() -> BoxedStrategy<Option<Dash>> {
+    prop::option::of(
+        (prop::collection::vec(0.1f32..30.0, 1..4), 0.0f32..30.0)
+            .prop_map(|(pattern, offset)| Dash::new(&pattern, offset)),
+    )
+    .boxed()
+}
+
+fn any_renderable_stroke() -> BoxedStrategy<Stroke> {
+    (any_renderable_fill(), 0.0f32..40.0, any_renderable_dash())
+        .prop_map(|(fill, width, dash)| Stroke {
+            dash,
+            cap: Cap::Round,
+            join: Join::Bevel,
+            ..Stroke::new(fill, width)
+        })
+        .boxed()
+}
+
+fn any_renderable_style() -> BoxedStrategy<Style> {
+    (
+        prop::option::of(any_renderable_fill()),
+        prop::option::of(any_renderable_stroke()),
+        0.0f32..=1.0,
+        -3.0f32..3.0,
+        prop::option::of(Just(OverprintMode::Nonzero)),
+    )
+        .prop_map(|(fill, stroke, opacity, turn, overprint)| Style {
+            fill,
+            stroke,
+            opacity,
+            transform: Affine::rotate_about(turn as f64, Point::new(40.0, 40.0)),
+            overprint,
+            ..Style::default()
+        })
+        .boxed()
+}
+
+fn any_renderable_tag() -> BoxedStrategy<Option<Tag>> {
+    prop::option::of(
+        (
+            prop::option::of(prop_oneof![
+                Just("Figure"),
+                Just("H1"),
+                Just("Artifact"),
+                Just("")
+            ]),
+            prop::option::of(prop_oneof![Just("id-1"), Just("")]),
+            prop::option::of(prop_oneof![Just("Alt text"), Just("")]),
+            prop::option::of(Just("ta-IN")),
+        )
+            .prop_map(|(role, id, alt, lang)| Tag {
+                role: role.map(String::from),
+                id: id.map(String::from),
+                alt: alt.map(String::from),
+                lang: lang.map(String::from),
+            }),
+    )
+    .boxed()
+}
+
+fn any_renderable_clip() -> BoxedStrategy<Option<ClipShape>> {
+    prop::option::of(prop_oneof![
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_side(),
+            any_side(),
+            any_renderable_radius()
+        )
+            .prop_map(|(x, y, width, height, radius)| ClipShape::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius
+            }),
+        (any_sane_f32(), any_sane_f32(), any_side(), any_side())
+            .prop_map(|(cx, cy, rx, ry)| ClipShape::Ellipse { cx, cy, rx, ry }),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_sane_f32(),
+            any_sane_f32()
+        )
+            .prop_map(|(x, y, x2, y2)| ClipShape::Path(PathData::Svg(format!(
+                "M {x} {y} L {x2} {y2} Z"
+            )))),
+    ])
+    .boxed()
+}
+
+fn any_renderable_path() -> BoxedStrategy<PathData> {
+    prop_oneof![
+        prop::collection::vec((any_sane_f32(), any_sane_f32()), 2..6).prop_map(|points| {
+            let mut builder = PathBuilder::new();
+            for (index, (x, y)) in points.into_iter().enumerate() {
+                if index == 0 {
+                    builder.move_to(Point::new(x as f64, y as f64));
+                } else {
+                    builder.line_to(Point::new(x as f64, y as f64));
+                }
+            }
+            builder.close();
+            PathData::Path(builder.build())
+        }),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_sane_f32(),
+            any_sane_f32()
+        )
+            .prop_map(|(x, y, x2, y2)| PathData::Svg(format!("M {x} {y} L {x2} {y2} Z"))),
+    ]
+    .boxed()
+}
+
+fn any_renderable_step() -> BoxedStrategy<Step> {
+    let leaf = prop_oneof![
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_side(),
+            any_side(),
+            any_renderable_radius(),
+            any_renderable_style()
+        )
+            .prop_map(|(x, y, width, height, radius, style)| Step::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+                style,
+            }),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_side(),
+            any_side(),
+            any_renderable_style()
+        )
+            .prop_map(|(cx, cy, rx, ry, style)| Step::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry,
+                style
+            }),
+        (
+            prop::collection::vec((any_sane_f32(), any_sane_f32()), 2..6),
+            any_renderable_style()
+        )
+            .prop_map(|(points, style)| Step::Line {
+                points: points
+                    .into_iter()
+                    .map(|(x, y)| Point::new(x as f64, y as f64))
+                    .collect(),
+                style: Style {
+                    fill: None,
+                    ..style
+                },
+            }),
+        (any_renderable_path(), any_renderable_style())
+            .prop_map(|(data, style)| Step::Path { data, style }),
+        (
+            any_sane_f32(),
+            any_sane_f32(),
+            any_side(),
+            any_side(),
+            any_renderable_radius(),
+            0.0f32..=1.0,
+            prop_oneof![
+                Just(Fit::Fill),
+                Just(Fit::Contain),
+                Just(Fit::Cover),
+                Just(Fit::None)
+            ],
+            any_renderable_tag()
+        )
+            .prop_map(
+                |(x, y, width, height, radius, opacity, fit, tag)| Step::Image {
+                    image: ImageRef::new(0),
+                    x,
+                    y,
+                    width,
+                    height,
+                    fit,
+                    radius,
+                    opacity,
+                    sampling: Sampling::Bilinear,
+                    tag,
+                }
+            ),
+    ]
+    .boxed();
+    leaf.prop_recursive(3, 24, 4, |inner| {
+        (
+            prop::collection::vec(inner, 0..4),
+            -2.0f32..2.0,
+            0.0f32..=1.0,
+            any_renderable_clip(),
+            any_renderable_tag(),
+        )
+            .prop_map(|(steps, scale, opacity, clip, tag)| Step::Group {
+                steps,
+                transform: Affine::scale(scale as f64),
+                opacity,
+                blend: BlendMode::SrcOver,
+                clip,
+                tag,
+            })
+    })
+    .boxed()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Mostly-valid drawings reach the renderer, and still never panic.
+    #[test]
+    fn any_renderable_drawing_builds_or_is_refused(
+        steps in prop::collection::vec(any_renderable_step(), 0..6)
+    ) {
+        let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
+        let mut scene = Scene::new();
+        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
+            Ok(()) => {
+                render_sized(&scene, 64);
+            }
+            Err(error) => {
+                prop_assert!(scene.is_empty());
+                prop_assert!(!error.field.is_empty());
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------ golden cases
 
 fn golden(drawing: Drawing) -> Result<Image, String> {
