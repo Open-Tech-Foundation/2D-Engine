@@ -351,6 +351,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The release workflow runs `release` 0.45.0** (`release upgrade`), which
+  leaves a path-only dev-dependency without a version when publishing. 0.44.0
+  gave draw's dev-dependency on `-cpu` a version again on the runner, so draw,
+  ordered before cpu, still failed after the manifest fix.
 - **D-78 amended: the renderer and the drawing API are published at 0.x.**
   `otf-2d-engine-raster`, `-cache`, `-cpu` and `-draw` join geom, color and
   scene on crates.io, because Typeset and PDF need them. 0.x carries no
