@@ -581,7 +581,8 @@ impl GlyphCache {
                 }),
         );
         self.order.sort_unstable_by(|a, b| {
-            b.0.cmp(&a.0).then_with(|| key_order(&a.1).cmp(&key_order(&b.1)))
+            b.0.cmp(&a.0)
+                .then_with(|| key_order(&a.1).cmp(&key_order(&b.1)))
         });
         self.moving.clear();
         self.saved_slots.clear();

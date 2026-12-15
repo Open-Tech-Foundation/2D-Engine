@@ -304,15 +304,26 @@ fn even_odd_leaves_untouched_tiles_inside_a_ring_empty() {
     }
     for (x, y) in [(2, 2), (3, 16), (93, 16), (50, 29)] {
         let at = (y * 96 + x) as usize;
-        assert_eq!(even_odd.image[at], 255, "even-odd misses the ring at ({x}, {y})");
+        assert_eq!(
+            even_odd.image[at], 255,
+            "even-odd misses the ring at ({x}, {y})"
+        );
     }
     // Three winding levels: 1 and 3 inside, 2 outside.
     let mut segments = rect(2.0, 2.0, 94.0, 30.0);
     segments.extend(rect(4.0, 4.0, 92.0, 28.0));
     segments.extend(rect(6.0, 6.0, 90.0, 26.0));
     let three = rasterize(&segments, FillRule::EvenOdd, surface, geometry);
-    assert_eq!(three.image[(16 * 96 + 48) as usize], 255, "winding 3 is inside");
-    assert_eq!(three.image[(5 * 96 + 48) as usize], 0, "winding 2 is outside");
+    assert_eq!(
+        three.image[(16 * 96 + 48) as usize],
+        255,
+        "winding 3 is inside"
+    );
+    assert_eq!(
+        three.image[(5 * 96 + 48) as usize],
+        0,
+        "winding 2 is outside"
+    );
 }
 
 #[test]
