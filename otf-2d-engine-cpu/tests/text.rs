@@ -499,6 +499,65 @@ fn glyphs_beyond_any_surface_draw_nothing() {
     }
 }
 
+/// A font collection is a registry: `FontRef::new(i)` is face `i`, so a
+/// scene renders from the collection it was built with exactly as from its
+/// fonts listed in face order, and a face it lacks is a missing font.
+#[test]
+fn a_font_collection_is_a_registry_by_face() {
+    use otf_2d_engine_cpu::otf_fonts_core::{Collection, FaceId};
+    let fonts = registry();
+    let mut collection = Collection::new();
+    for font in &fonts {
+        collection.add(font.clone());
+    }
+    let text = |font: FontRef| {
+        let run = glyphs(&fonts, font, "Hamburg", 2.0, 24.0, 18.0);
+        scene(|sb| {
+            sb.draw_glyphs(
+                font,
+                18.0,
+                Affine::IDENTITY,
+                &solid(0, 0, 0),
+                &run,
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        })
+    };
+    for font in [SANS, CFF] {
+        let scene = text(font);
+        assert_eq!(
+            render(&scene, 96, 32, &collection).pixels,
+            render(&scene, 96, 32, &fonts).pixels
+        );
+    }
+    let face = collection.font(FaceId(1)).expect("face");
+    assert!(std::sync::Arc::ptr_eq(face.data(), fonts[1].data()));
+
+    let missing = scene(|sb| {
+        sb.draw_glyphs(
+            FontRef::new(2),
+            18.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &[Glyph {
+                id: 1,
+                x: 2.0,
+                y: 24.0,
+            }],
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let mut renderer = CpuRenderer::new();
+    assert_eq!(
+        render_with(&mut renderer, &missing, 32, 32, Some(&collection), false),
+        Err(RenderError::MissingFont(FontRef::new(2)))
+    );
+}
+
 #[test]
 fn variations_change_the_glyphs_drawn() {
     let fonts = registry();

@@ -258,6 +258,7 @@ impl Text {
                 .fonts
                 .and_then(|fonts| fonts.font(font_ref))
                 .ok_or(RenderError::MissingFont(font_ref))?;
+            let font = &*font;
             let coords = run_variations(scene, desc);
             let face = match self.faces.iter().position(|f| f.is(font, coords)) {
                 Some(face) => face,

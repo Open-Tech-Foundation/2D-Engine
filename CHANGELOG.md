@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `FontRegistry::font` (raster, cpu) and the SVG writer's
+  `FontSource::font` return `Option<Cow<'_, Font>>` instead of
+  `Option<&Font>`. A list of fonts still lends them; an `otf-fonts-core`
+  `Collection` is now a registry and a source itself, with `FontRef::new(i)`
+  as `FaceId(i)`, the rule the drawing API numbers faces by. A drawing's
+  text is rendered or written with the same collection it was built with,
+  so no list of fonts is built in between and none can be in another
+  order; a face the collection lacks is a `MissingFont` error.
 - The workspace uses `otf-fonts-core` 0.6 (was 0.5), so the engine and
   Typeset can share one Fonts release. No engine code changed, and every
   test passes unchanged, including the text golden corpus and the colour

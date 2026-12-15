@@ -42,14 +42,6 @@ fn collection() -> &'static Collection {
     })
 }
 
-/// The collection's fonts in face order: `FontRef::new(i)` is face `i`.
-fn registry() -> Vec<Font> {
-    let collection = collection();
-    (0..collection.len())
-        .map(|i| collection.font(FaceId(i)).expect("loaded"))
-        .collect()
-}
-
 fn resources() -> Resources<'static> {
     Resources::fonts(collection())
 }
@@ -89,10 +81,10 @@ fn everything() -> ResolveParams {
 }
 
 fn render(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
-    let fonts = registry();
     let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
     let mut params = RenderParams::new(width, height);
-    params.fonts = Some(&fonts);
+    // The collection the drawing was built with, itself.
+    params.fonts = Some(collection());
     let stats = CpuRenderer::new()
         .render(scene, &mut pixmap.as_target(), &params)
         .expect("render");
@@ -395,7 +387,7 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
         .push(Step::Text(boxed(LATIN, x, y, width, size)));
     let ours = built(&drawing).expect("builds");
 
-    let font = registry().remove(0);
+    let font = collection().font(FaceId(0)).expect("loaded");
     let stack = [Shaper::new(&font, &Default::default()).expect("shaper")];
     let style = otf_fonts_layout::Style::new(&stack, size);
     let layout = layout_spans(
@@ -474,6 +466,31 @@ fn glyph_runs_carry_their_source_text() {
     }
     assert!(runs >= 2, "a Latin run and a Hebrew run");
     assert!(backwards, "the Hebrew run lists its clusters right to left");
+}
+
+/// The collection a drawing was built with is what renders and writes it:
+/// the CPU renderer (every golden above) and the SVG writer take it as it
+/// is, so no list of fonts is built in between.
+#[test]
+fn the_collection_draw_built_with_writes_the_svg() {
+    let mut drawing = Drawing::new(360.0, 40.0);
+    drawing.steps.push(Step::Text(TextBox::new(
+        "Hamburg தமிழ் שלום",
+        4.0,
+        4.0,
+        FontSpec::generic(Generic::SansSerif, 18.0),
+        ink(),
+    )));
+    let mut scene = Scene::with_unit(otf_2d_engine_scene::SceneUnit::Pixel);
+    build(&drawing, &mut scene, &resources(), &Limits::default()).expect("builds");
+    let svg = otf_2d_engine_svg::render_svg(
+        &scene,
+        otf_2d_engine_geom::Size::new(360.0, 40.0),
+        &otf_2d_engine_svg::SvgOptions::new().with_fonts(collection()),
+    )
+    .expect("writes");
+    // One outline path per run: Latin, Tamil and Hebrew from three faces.
+    assert_eq!(svg.matches("<path d=\"M ").count(), 3, "{svg}");
 }
 
 // ------------------------------------------------------------ measuring

@@ -50,9 +50,11 @@ pub struct Resources<'a> {
     /// fallback. Without it, a `Text` step is an error.
     ///
     /// A glyph run names its face by its place in the collection:
-    /// `FontRef::new(i)` is `FaceId(i)`. Render the scene with the
-    /// collection's fonts in that order (`collection.font(FaceId(i))` at
-    /// index `i`).
+    /// `FontRef::new(i)` is `FaceId(i)`. Render or write the scene with this
+    /// same collection (`RenderParams::fonts = Some(&collection)` on the CPU
+    /// renderer, `SvgOptions::with_fonts(&collection)` for SVG), which read
+    /// faces by that rule: no list of fonts stands in between, so none can
+    /// be in another order.
     pub fonts: Option<&'a Collection>,
 }
 

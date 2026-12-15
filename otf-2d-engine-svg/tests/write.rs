@@ -691,6 +691,47 @@ fn glyphs_need_their_font_and_colour_glyphs_are_refused() {
     );
 }
 
+/// A font collection is a source by face, as the drawing API numbers the
+/// faces it matched: the same document as from the fonts listed in face
+/// order, and a face it lacks is a missing font.
+#[test]
+fn a_font_collection_is_a_source_by_face() {
+    use otf_2d_engine_svg::otf_fonts_core::Collection;
+    let fonts = vec![font(fonts::CFF), font(fonts::TRUETYPE_VARIABLE)];
+    let mut collection = Collection::new();
+    for font in &fonts {
+        collection.add(font.clone());
+    }
+    let one = |face: u32| {
+        scene(|sb| {
+            sb.draw_glyphs(
+                FontRef::new(face),
+                24.0,
+                Affine::IDENTITY,
+                &red(),
+                &[Glyph {
+                    id: 3,
+                    x: 2.0,
+                    y: 30.0,
+                }],
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        })
+    };
+    for face in [0, 1] {
+        assert_eq!(
+            write_with(&one(face), &SvgOptions::new().with_fonts(&collection)),
+            write_with(&one(face), &SvgOptions::new().with_fonts(&fonts))
+        );
+    }
+    assert_eq!(
+        write_with(&one(2), &SvgOptions::new().with_fonts(&collection)),
+        Err(SvgError::MissingFont(FontRef::new(2)))
+    );
+}
+
 #[test]
 fn errors_describe_themselves() {
     let cases = [

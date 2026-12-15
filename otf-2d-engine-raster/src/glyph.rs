@@ -8,38 +8,54 @@
 
 use core::fmt;
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use otf_2d_engine_geom::{Affine, PathBuilder, PathVerb, Point, Rect};
 use otf_2d_engine_scene::FontRef;
-use otf_fonts_core::{Error as FontError, Font, GlyphId, Instance, Pen, Variations};
+use otf_fonts_core::{
+    Collection, Error as FontError, FaceId, Font, GlyphId, Instance, Pen, Variations,
+};
 
 /// Where the renderer finds the font behind a [`FontRef`].
 ///
-/// The answer for a handle must not change during a render.
+/// The answer for a handle must not change during a render. A registry that
+/// holds its fonts lends them; one that makes them on demand, such as a
+/// [`Collection`], hands out a clone, which shares the font's bytes.
 pub trait FontRegistry {
     /// The font for `font`, or `None` when the caller has none — which fails
     /// the render.
-    fn font(&self, font: FontRef) -> Option<&Font>;
+    fn font(&self, font: FontRef) -> Option<Cow<'_, Font>>;
 }
 
 /// A slice is a registry indexed by the handle: `FontRef::new(i)` is
 /// `fonts[i]`.
 impl FontRegistry for [Font] {
-    fn font(&self, font: FontRef) -> Option<&Font> {
-        self.get(font.get()?)
+    fn font(&self, font: FontRef) -> Option<Cow<'_, Font>> {
+        self.get(font.get()?).map(Cow::Borrowed)
     }
 }
 
 impl<const N: usize> FontRegistry for [Font; N] {
-    fn font(&self, font: FontRef) -> Option<&Font> {
+    fn font(&self, font: FontRef) -> Option<Cow<'_, Font>> {
         self.as_slice().font(font)
     }
 }
 
 impl FontRegistry for alloc::vec::Vec<Font> {
-    fn font(&self, font: FontRef) -> Option<&Font> {
+    fn font(&self, font: FontRef) -> Option<Cow<'_, Font>> {
         self.as_slice().font(font)
+    }
+}
+
+/// A font collection is a registry indexed by face: `FontRef::new(i)` is
+/// `FaceId(i)`, the face the drawing API matched (Doc 05). Render a scene
+/// built from a collection with that same collection: no list of fonts is
+/// built in between, so none can be in another order. A face whose source
+/// fails to load is a missing font.
+impl FontRegistry for Collection {
+    fn font(&self, font: FontRef) -> Option<Cow<'_, Font>> {
+        self.font(FaceId(font.get()?)).map(Cow::Owned)
     }
 }
 

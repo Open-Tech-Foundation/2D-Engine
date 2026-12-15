@@ -318,7 +318,18 @@ revisited before the crate is published.
   style make a CSS Fonts 4 `Query`; `Collection::stack` gives the faces, the
   named ones first, then one for each character they lack. A glyph run
   names its face by its place in the collection: `FontRef::new(i)` is
-  `FaceId(i)`, so the renderer takes the collection's fonts in that order.
+  `FaceId(i)`.
+- **The renderer takes the same collection.** `Collection` implements the
+  renderer's `FontRegistry` and the SVG writer's `FontSource` by that same
+  rule, so the collection lent to `Resources::fonts` is the one passed to
+  `RenderParams::fonts` or `SvgOptions::with_fonts`. No list of fonts is
+  built in between, so none can be in another order. The registry traits
+  return `Cow<Font>`: a list lends its fonts, a collection hands out clones
+  that share the bytes. A collection without a face the scene names fails
+  the render with `MissingFont`. Smallest choice: no new type and no
+  handle, only the implementations. A *different* collection with the same
+  number of faces is not detected: the scene records a face's index, not
+  which font it is, and recording that would change the scene format.
 - **No font** for any family the box lists, or no collection, is a build
   error at `font.families`. Characters no face covers are not an error:
   they draw as the font's missing-glyph box, and `measure_text` reports
@@ -474,20 +485,14 @@ rounded bars.
 Written after the text goldens, `measure_text` and the text fuzz target
 (`tests/text.rs`).
 
-8. **The renderer's font list must follow the collection.** A glyph run
-   names its face by its index in the `Collection`, and the CPU renderer
-   takes a `FontRegistry` indexed the same way. Every test builds that list
-   by hand (`collection.font(FaceId(i))` for each `i`). A
-   `FontRegistry for Collection` in the renderer, or a helper here, would
-   remove the step and the chance of passing fonts in another order.
-9. **`TextBox` has sixteen fields.** `TextBox::new` sets the defaults, and
+8. **`TextBox` has sixteen fields.** `TextBox::new` sets the defaults, and
    every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
    That reads well; a box with a width is common enough that
    `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.
-10. **`Align` comes from `otf-fonts-layout`.** It has `Left` and `Right` as
-    well as Doc 05's four, which a JSON binding mapping CSS `text-align`
-    wants anyway. Re-exported, so callers need not depend on the layout
-    crate.
+9. **`Align` comes from `otf-fonts-layout`.** It has `Left` and `Right` as
+   well as Doc 05's four, which a JSON binding mapping CSS `text-align`
+   wants anyway. Re-exported, so callers need not depend on the layout
+   crate.
 
 ### Renderer issue found and fixed
 

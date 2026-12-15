@@ -58,8 +58,7 @@
 //!
 //! let mut scene = Scene::new();
 //! build(&drawing, &mut scene, &Resources::fonts(&fonts), &Limits::default())?;
-//! // Render with the collection's fonts in face order: `FontRef::new(i)` is
-//! // `FaceId(i)`.
+//! // Render with the same collection: `params.fonts = Some(&fonts)`.
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!

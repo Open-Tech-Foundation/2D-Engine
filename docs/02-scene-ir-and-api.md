@@ -523,7 +523,9 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 pub struct FontRef { /* handle into a caller-registered font */ }
 
 pub trait FontRegistry {                     // otf-2d-engine-raster
-    fn font(&self, font: FontRef) -> Option<&otf_fonts_core::Font>;
+    // Borrowed from a list of fonts; a clone (shared bytes) from a
+    // `Collection`, where `FontRef::new(i)` is `FaceId(i)` (Doc 05 §6).
+    fn font(&self, font: FontRef) -> Option<Cow<'_, otf_fonts_core::Font>>;
 }
 
 impl GlyphOutlines {                         // one font at one variation location

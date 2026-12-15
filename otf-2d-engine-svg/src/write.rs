@@ -432,7 +432,7 @@ impl Document<'_, '_> {
             .fonts
             .and_then(|fonts| fonts.font(font))
             .ok_or(SvgError::MissingFont(font))?;
-        let outlines = Outlines::new(source, variations, font)?;
+        let outlines = Outlines::new(&source, variations, font)?;
         self.faces.push((font, bits, outlines));
         Ok(self.faces.len() - 1)
     }
