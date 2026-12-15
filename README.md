@@ -66,9 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 > [!NOTE]
-> **Pre-1.0.** `otf-2d-engine-geom`, `-color` and `-scene` are on crates.io at
-> 0.x; the renderer crates stay unpublished until 1.0 (use them from git). The
-> API and the scene byte format can change between minor versions; see the
+> **Pre-1.0.** `otf-2d-engine-geom`, `-color`, `-scene`, `-raster`, `-cache`,
+> `-cpu` and `-draw` are published at 0.x; the `otf-2d-engine` facade is not
+> yet (use it from git). The API and the scene byte format can change between
+> minor versions; see the
 > [changelog](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/CHANGELOG.md).
 
 ## Why 2D-Engine
@@ -147,7 +148,7 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
 | Layers with group opacity (`src-over`) | ✅ |
-| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, SVG path strings, CSS colours | ✅ DA.1, DA.2 (unpublished); text with M4 |
+| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, SVG path strings, CSS colours | ✅ DA.1, DA.2; text with M4 |
 | Checked against resvg's SVG test suite (761 files, both pipelines) | ✅ M3 gate |
 | f32 pipeline for wide gamut and heavy compositing | ✅ |
 | Text: glyph runs from `otf-fonts`, glyph cache | ✅ T4.1–T4.6: outlines, A8 glyph cache with budget, `COLR` v0/v1 colour glyphs in an RGBA atlas, synthetic bold and slant, 54 text goldens |

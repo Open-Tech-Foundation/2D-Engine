@@ -837,7 +837,7 @@ impl Pixmap {
 
 **MSRV policy:** the org-wide `rust-version` (1.98.1, D-79), raised together with the other projects. MSRV bumps are minor, not major.
 
-**Publishing:** `-geom`, `-color` and `-scene` are on crates.io at 0.x (D-78) so `otf-pdf` can depend on them; 0.x carries no stability promise, and the table above binds from 1.0.
+**Publishing:** `-geom`, `-color` and `-scene` are on crates.io at 0.x (D-78) so `otf-pdf` can depend on them, and `-raster`, `-cache`, `-cpu` and `-draw` join them at 0.x (D-78, amended) because Typeset and PDF need them; 0.x carries no stability promise, and the table above binds from 1.0. `otf-2d-engine-testing` and the `otf-2d-engine` facade stay unpublished.
 
 ---
 

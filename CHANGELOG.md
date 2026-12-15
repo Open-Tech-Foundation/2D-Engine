@@ -305,6 +305,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **D-78 amended: the renderer and the drawing API are published at 0.x.**
+  `otf-2d-engine-raster`, `-cache`, `-cpu` and `-draw` join geom, color and
+  scene on crates.io, because Typeset and PDF need them. 0.x carries no
+  stability promise, and Doc 02 §8 still binds only at 1.0.
+  `otf-2d-engine-testing`, `-bench` and the `otf-2d-engine` facade stay
+  unpublished. New task TP.2 in Doc 04; Doc 02 §8, Doc 05 and the README
+  say so.
 - **otf-fonts-core 0.5.** Moves from 0.3; nothing here changes. 0.4 added
   the colour-glyph data (`COLR`/`CPAL`) that T4.4 paints; 0.5 changes only
   `otf-fonts-bundled`, which this workspace does not use.

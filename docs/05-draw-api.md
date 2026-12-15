@@ -213,10 +213,11 @@ await Image.open("photo.jpg")
   `Separation`, overprint, and structure elements for tagged PDF (PDF/UA).
 
 ### Releases
-The draw crate is unpublished (D-78). PDF must depend on the same
-`otf-2d-engine-scene` version as draw, or the scene types will not match. When
-draw is released, any breaking scene release (0.2) is announced with it, so
-PDF moves in the same round.
+The draw crate is published at 0.x (D-78, amended), with no stability
+promise before 1.0. PDF must depend on the same `otf-2d-engine-scene` version
+as draw, or the scene types will not match. When draw is released, any
+breaking scene release (0.2) is announced with it, so PDF moves in the same
+round.
 
 ---
 
