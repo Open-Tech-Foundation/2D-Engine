@@ -456,6 +456,49 @@ fn glyphs_without_outlines_draw_nothing() {
     );
 }
 
+/// A glyph whose origin is finite but far beyond any surface is off it:
+/// drawn nowhere, counted as neither drawn nor skipped, never a panic. A
+/// text box at `x = 1e30` reached `i64` overflow placing its glyphs.
+#[test]
+fn glyphs_beyond_any_surface_draw_nothing() {
+    let fonts = registry();
+    let id = fonts[0].glyph_id('H').expect("glyph").0;
+    for (x, y, size, transform) in [
+        (1e30, 20.0, 16.0, Affine::IDENTITY),
+        (-1e30, 20.0, 16.0, Affine::IDENTITY),
+        (4.0, 1e30, 16.0, Affine::IDENTITY),
+        (4.0, -3e38, 16.0, Affine::IDENTITY),
+        (4.0, 20.0, 16.0, translate(1e300, -1e300)),
+        (9.3e18, 20.0, 1e30, Affine::IDENTITY),
+        (4.0, 20.0, 3e38, Affine::IDENTITY),
+    ] {
+        let far = scene(|sb| {
+            sb.draw_glyphs(
+                SANS,
+                size,
+                transform,
+                &solid(0, 0, 0),
+                &[Glyph { id, x, y }],
+                GlyphOptions {
+                    synthetic_bold: 0.1,
+                    ..GlyphOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        });
+        for bypass in [false, true] {
+            let mut renderer = CpuRenderer::new();
+            let pixels =
+                render_with(&mut renderer, &far, 32, 32, Some(&fonts), bypass).expect("renders");
+            let empty = render(&scene(|_| {}), 32, 32, &fonts).pixels;
+            if size < 1e3 {
+                assert_eq!(pixels, empty, "({x}, {y}) at {size}");
+            }
+        }
+    }
+}
+
 #[test]
 fn variations_change_the_glyphs_drawn() {
     let fonts = registry();

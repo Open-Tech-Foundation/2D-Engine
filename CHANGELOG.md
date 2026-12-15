@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The CPU renderer panicked (`i64` overflow) on a glyph whose origin was
+  finite but far off the surface, such as a text box at `x = 1e30`. A glyph
+  more than 2^53 pixels from the origin is now off the surface and draws
+  nothing: none reaches the surface from there, since a glyph's matrix
+  saturates at `i32`. Found by the draw crate's text fuzz target; speed is
+  unchanged.
 - An even-odd fill no longer paints solid across whole tiles that lie
   where the winding number is even. Spans between edges took their
   coverage by the non-zero rule whatever the draw's rule was, so a ring of
