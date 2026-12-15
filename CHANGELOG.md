@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The workspace uses `otf-fonts-core` 0.6 (was 0.5), so the engine and
+  Typeset can share one Fonts release. No engine code changed, and every
+  test passes unchanged, including the text golden corpus and the colour
+  glyph tests.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
