@@ -1,7 +1,7 @@
 //! CPU raster backend for 2D-Engine.
 //!
 //! Assembles the stages in `otf-2d-engine-raster` behind the `RasterBackend`
-//! seam described in `docs/01-architecture.md` §6.
+//! seam described in [Doc 01 §6](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/01-architecture.md).
 #![forbid(unsafe_code)]
 
 extern crate alloc;
@@ -22,7 +22,7 @@ pub use otf_2d_engine_raster::{
 pub use pixmap::Pixmap;
 pub use render::{CpuBackend, CpuRenderer};
 
-// The root README's example runs as a doctest.
+// The README examples run as doctests.
 #[cfg(doctest)]
-#[doc = include_str!("../../README.md")]
+#[doc = include_str!("../README.md")]
 struct ReadmeDoctests;

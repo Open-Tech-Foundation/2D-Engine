@@ -26,9 +26,34 @@ otf-2d-engine-scene = [
     "**/tests/**",
     "**/benches/**",
 ]
+otf-2d-engine-raster = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+    "**/examples/**",
+]
+otf-2d-engine-cache = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+    "**/examples/**",
+]
+otf-2d-engine-cpu = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+    "**/examples/**",
+]
+otf-2d-engine-draw = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+    "**/examples/**",
+]
 
-# In dependency order: geom, then color, then scene, which needs both.
-# The rest of the workspace is `publish = false` until 1.0 (D-78).
+# In dependency order: geom, then color, then scene, which needs both; then
+# raster, cache, cpu and draw (D-78, amended). The testing and bench crates
+# and the `otf-2d-engine` facade are `publish = false`.
 [[package]]
 name = "otf-2d-engine-geom"
 adapter = "crates.io"
@@ -55,3 +80,39 @@ matrix = false
 command = ""
 artifacts = ""
 manifest = "otf-2d-engine-scene/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-raster"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-raster/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-cache"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-cache/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-cpu"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-cpu/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-draw"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-draw/Cargo.toml"

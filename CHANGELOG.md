@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **TP.2 (prepared, not published)** — `otf-2d-engine-raster`, `-cache`,
+  `-cpu` and `-draw` are ready for crates.io at 0.x (D-78, amended): a README
+  for each, whose example runs as a doctest, a description, keywords,
+  categories, a LICENSE copy, and an `include` list anchored at the crate
+  root, so each packages only its sources, README and licence — no tests,
+  benches, examples or goldens. `cargo doc` is warning-free for each, crate
+  docs link to the design documents on GitHub, and `release.toml` lists the
+  four after scene in dependency order. The `package` task dry-runs all
+  seven published crates in one invocation; raster also builds alone against
+  the geom, color and scene 0.1.0 already on crates.io. The repository
+  README's example now runs as a doctest of the unpublished `otf-2d-engine`
+  facade instead of `-cpu`, so no package refers to a file outside itself.
+  The maintainer runs the release.
 - **`oklab()` and `oklch()` in `parse_color`.** CSS Color 4's Oklab
   notations, which Tailwind v4 writes its palette in: lightness as a number
   or percentage (clamped to `0..=1`), `a`, `b` and chroma as numbers or

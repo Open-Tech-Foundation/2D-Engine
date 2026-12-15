@@ -1,0 +1,81 @@
+<div align="center">
+
+# otf-2d-engine-draw
+
+***Drawing as plain data: a list of steps, built into one 2D-Engine scene***
+
+[crates.io](https://crates.io/crates/otf-2d-engine-draw) | [Docs](https://docs.rs/otf-2d-engine-draw) | [2D-Engine](https://github.com/Open-Tech-Foundation/2D-Engine)
+
+</div>
+
+<div align="right">
+
+*An [Open Tech Foundation](https://opentechf.org/) project*
+
+</div>
+
+> A drawing is a size, an optional background and a list of steps — shapes,
+> groups, gradients, images — each carrying its own style. There is no
+> current colour or transform to keep track of. Every field is checked before
+> anything is encoded, so a drawing that arrives as JSON fails with the name
+> of the field at fault, never a panic.
+
+## Use it
+
+```rust
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_draw::{
+    Color, Drawing, Limits, PathData, Radius, Resources, Step, Stroke, Style, build, parse_color,
+};
+use otf_2d_engine_scene::Scene;
+
+let mut drawing = Drawing::new(320.0, 120.0);
+drawing.background = Some(Color::WHITE.into());
+drawing.steps.push(Step::Rect {
+    x: 20.0,
+    y: 20.0,
+    width: 280.0,
+    height: 80.0,
+    radius: Radius::All(16.0),
+    style: Style {
+        stroke: Some(Stroke::new(parse_color("#0f172a")?, 2.0)),
+        // Tailwind v4's blue-500.
+        ..Style::fill(parse_color("oklch(62.3% 0.214 259.815)")?)
+    },
+});
+drawing.steps.push(Step::Path {
+    data: PathData::Svg("M40 60 L80 60 L60 90 Z".into()),
+    style: Style::fill(parse_color("white")?),
+});
+
+let mut scene = Scene::new();
+build(&drawing, &mut scene, &Resources::NONE, &Limits::default())?;
+
+let mut pixmap = Pixmap::new(320, 120, PixelFormat::Rgba8Premul);
+CpuRenderer::new().render(&scene, &mut pixmap.as_target(), &RenderParams::new(320, 120))?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The scene renders on `otf-2d-engine-cpu`, as here, or goes to a vector
+writer such as `otf-pdf` unchanged.
+
+## What is in it
+
+- Steps: `Rect` with per-corner radii, `Ellipse`, `Line`, `Path`, `Image`
+  with `fit`, and `Group` with transform, opacity, blend, clip and a content
+  tag
+- Fills: colours, CMYK and spot inks, linear and radial gradients
+- `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
+  and `device-cmyk()`, as CSS and Canvas 2D write them
+- `parse_path`: SVG path data, arcs included
+- `Limits` on steps, nesting, path commands and gradient stops, for drawings
+  from untrusted input
+
+## Status
+
+0.x: no stability promise yet; the API may change between minor versions.
+2D-Engine's stability policy binds from 1.0. Minimum Rust version: 1.98.1.
+
+## License
+
+Apache-2.0. See [LICENSE](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/LICENSE).

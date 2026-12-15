@@ -55,11 +55,12 @@ run = "rustup target add aarch64-unknown-linux-gnu && cargo check --workspace --
 [tasks.msrv]
 run = "rustup toolchain install 1.98.1 --profile minimal && cargo +1.98.1 check --workspace"
 
-# TP.1 / D-78: the crates published at 0.x, in one invocation so `-scene`
-# builds against `-geom` and `-color` as packaged. Uploads nothing. Local,
-# before a release; --allow-dirty so it runs before a commit.
+# TP.1, TP.2 / D-78: the crates published at 0.x, in one invocation so each
+# builds against the others as packaged, in dependency order: geom, color,
+# scene, raster, cache, cpu, draw. Uploads nothing. Local, before a release;
+# --allow-dirty so it runs before a commit.
 [tasks.package]
-run = "cargo publish --dry-run --allow-dirty -p otf-2d-engine-geom -p otf-2d-engine-color -p otf-2d-engine-scene"
+run = "cargo publish --dry-run --allow-dirty -p otf-2d-engine-geom -p otf-2d-engine-color -p otf-2d-engine-scene -p otf-2d-engine-raster -p otf-2d-engine-cache -p otf-2d-engine-cpu -p otf-2d-engine-draw"
 
 # The benchmarks: a local task, never run in CI, where shared runners make the
 # numbers noise. Compares against benchmarks/baseline.json and fails a

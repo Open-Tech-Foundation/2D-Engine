@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-# Unpublished until 2D-Engine 1.0 (D-78).
+# Unpublished (D-78, amended): depend on the crates it re-exports.
 publish = false
 
 [dependencies]

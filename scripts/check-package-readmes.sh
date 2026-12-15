@@ -16,7 +16,7 @@ status=0
 
 for manifest in otf-2d-engine*/Cargo.toml; do
     crate="$(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
-    # Crates unpublished until 1.0 (D-78) have no crates.io page.
+    # Unpublished crates (D-78) have no crates.io page.
     if grep -q '^publish = false' "$manifest"; then
         continue
     fi

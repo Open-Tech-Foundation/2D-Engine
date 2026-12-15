@@ -1,8 +1,8 @@
 //! Rasterization stages 3–6 for 2D-Engine: flatten, bin, strips, fine raster.
 //!
-//! See `docs/01-architecture.md` §4. This crate never depends on
+//! See [Doc 01 §4](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/01-architecture.md). This crate never depends on
 //! `otf-2d-engine-cache`: caching wraps rasterization, it is not woven through
-//! it (`docs/02-scene-ir-and-api.md` §1).
+//! it ([Doc 02 §1](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/02-scene-ir-and-api.md)).
 // `deny` rather than `forbid`: the AVX2 kernel in `fine::avx2` cannot be
 // written without intrinsics, and `forbid` cannot be lifted per module. Every
 // other module in this crate is still held to it.
@@ -48,3 +48,8 @@ pub use segment::Segment;
 pub use strips::{Strip, StripKind, StripStats, Striper, Strips};
 pub use stroke::{DashSpec, MAX_DASH_VERTICES, StrokeSpec};
 pub use threads::{ChunkTask, SerialPool, ThreadPool};
+
+// The README examples run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

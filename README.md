@@ -126,15 +126,11 @@ project that owns the format.
 ## Install
 
 ```sh
-cargo add otf-2d-engine-scene otf-2d-engine-geom otf-2d-engine-color
+cargo add otf-2d-engine-scene otf-2d-engine-geom otf-2d-engine-color otf-2d-engine-cpu
 ```
 
-Requires Rust 1.98.1+. The renderer is not on crates.io yet:
-
-```toml
-[dependencies]
-otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" }
-```
+Add `otf-2d-engine-draw` to describe drawings as data instead. Requires
+Rust 1.98.1+.
 
 
 ## What it draws
@@ -163,9 +159,10 @@ otf-2d-engine-cpu = { git = "https://github.com/Open-Tech-Foundation/2D-Engine" 
 | [`otf-2d-engine-geom`](https://crates.io/crates/otf-2d-engine-geom) | Points, rects, affine transforms, paths that keep their curves | 0.1 |
 | [`otf-2d-engine-color`](https://crates.io/crates/otf-2d-engine-color) | Colour spaces, transfer functions, CMYK, blending | 0.1 |
 | [`otf-2d-engine-scene`](https://crates.io/crates/otf-2d-engine-scene) | **Start here.** Scene, builder, stage 2 resolve, vector read interface, byte format | 0.1 |
-| `otf-2d-engine-raster` | Stages 3–6: flatten, bin, strips, fine raster; the `RasterBackend` trait | At 1.0 |
-| `otf-2d-engine-cpu` | The CPU backend and `Pixmap` | At 1.0 |
-| `otf-2d-engine-cache`, `-text` | Tile and glyph caches; optional shaping | At 1.0 |
+| [`otf-2d-engine-raster`](https://crates.io/crates/otf-2d-engine-raster) | Stages 3–6: flatten, bin, strips, fine raster; the `RasterBackend` trait | 0.1 |
+| [`otf-2d-engine-cache`](https://crates.io/crates/otf-2d-engine-cache) | Glyph cache within a byte budget; tile and node caches later | 0.1 |
+| [`otf-2d-engine-cpu`](https://crates.io/crates/otf-2d-engine-cpu) | The CPU backend and `Pixmap` | 0.1 |
+| [`otf-2d-engine-draw`](https://crates.io/crates/otf-2d-engine-draw) | Drawing steps as plain data, built into one scene; CSS colours and SVG path strings | 0.1 |
 | `otf-2d-engine` | The facade: one dependency for scene, raster, CPU backend and caches | At 1.0 |
 
 ## Design
