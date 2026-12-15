@@ -78,8 +78,14 @@ env = { OTF_BLESS_BENCH = "1" }
 [tasks.readmes]
 run = "./scripts/check-package-readmes.sh"
 
+# No published crate may need a sibling on crates.io before the release tool
+# reaches it: a versioned dev-dependency on another workspace crate must be
+# path-only. `package` cannot catch this; see the script.
+[tasks.publish-order]
+run = "./scripts/check-publish-order.sh"
+
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
 # `msrv` installs a toolchain and runs as its own CI job. `cross`, `package`,
 # `test:exhaustive` and `bench` are local.
 [tasks.ci]
-deps = ["fmt", "clippy", "invariants", "readmes", "test", "test:doc", "doc"]
+deps = ["fmt", "clippy", "invariants", "readmes", "publish-order", "test", "test:doc", "doc"]

@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`publish-order` check** (`scripts/check-publish-order.sh`, in `tsr ci`
+  and the lint job): fails when a published crate has a versioned
+  dev-dependency on a workspace crate that is not also a normal dependency.
+  The `package` dry run cannot catch this, because over several crates at
+  once cargo stands in local packages for siblings not yet on crates.io.
 - **TP.2 (prepared, not published)** — `otf-2d-engine-raster`, `-cache`,
   `-cpu` and `-draw` are ready for crates.io at 0.x (D-78, amended): a README
   for each, whose example runs as a doctest, a description, keywords,
@@ -294,6 +299,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`otf-2d-engine-draw` publishes without `-cpu` on crates.io.** Its
+  dev-dependency on `-cpu` inherited the workspace version, so it stayed in
+  the published manifest and crates.io had to hold `-cpu` first; the release
+  tool orders by normal dependencies and reached draw right after scene, so
+  the first 0.2.0 run stopped there, before raster, cache, cpu and draw. The
+  dev-dependency is now path-only, which cargo drops on publish.
 - **A raised `Limits::depth` no longer lets `build` fail halfway.** With
   `depth` above 256, deeply nested faded, clipped or tagged groups passed
   validation, then the scene refused the 257th layer or tag after earlier

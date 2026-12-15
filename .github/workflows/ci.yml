@@ -26,7 +26,7 @@ jobs:
       - run: tsr test:doc
 
   lint:
-    name: fmt, clippy, invariants and readmes
+    name: fmt, clippy, invariants, readmes and publish order
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -39,6 +39,7 @@ jobs:
       - run: tsr clippy
       - run: tsr invariants
       - run: tsr readmes
+      - run: tsr publish-order
 
   docs:
     name: docs

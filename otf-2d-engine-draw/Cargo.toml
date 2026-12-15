@@ -19,7 +19,9 @@ otf-2d-engine-color.workspace = true
 otf-2d-engine-scene.workspace = true
 
 [dev-dependencies]
-otf-2d-engine-cpu.workspace = true
+# Path only, no version: cargo then drops it from the published manifest, so
+# draw publishes as soon as scene is out, before cpu is (as -testing is).
+otf-2d-engine-cpu = { path = "../otf-2d-engine-cpu" }
 otf-2d-engine-testing.workspace = true
 proptest.workspace = true
 static_assertions.workspace = true
