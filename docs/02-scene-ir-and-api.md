@@ -17,6 +17,7 @@ otf-2d-engine/
 ├── otf-2d-engine-cache/       Damage tracking, tile cache, glyph cache (Doc 03)
 ├── otf-2d-engine-draw/        OPTIONAL front-end: drawing steps as data → Scene (Doc 01 §1.1)
 ├── otf-2d-engine-canvas/      OPTIONAL front-end, later: Canvas 2D calls → Scene
+├── otf-2d-engine-svg/         OPTIONAL front-end: Scene → SVG 1.1 string (Doc 01 §1.1, D-96)
 ├── otf-2d-engine-gpu/         POST-V1: wgpu backend
 └── otf-2d-engine/      Facade: re-exports the common path
 ```
@@ -25,10 +26,10 @@ otf-2d-engine/
 
 - `otf-2d-engine-scene` depends on `otf-2d-engine-geom` + `otf-2d-engine-color`. Nothing else.
 - `otf-2d-engine-raster` never depends on `otf-2d-engine-cache`. Caching wraps rasterization; it is not woven through it. This enforces Doc 01 P5.
-- Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves.
+- Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`, `otf-2d-engine-svg`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves. `otf-2d-engine-svg` reads the scene through the public read interface (§7) only, never the arena's records.
 - Shaping, bidi and font fallback come from the sibling project `otf-fonts`, not from a crate here (D-59).
 - No crate in the v1 set depends on `wgpu`, `winit`, or any windowing crate.
-- No crate here writes PDF or SVG (D-61). Vector writers (`otf-pdf`, `otf-svg`) depend on `otf-2d-engine-scene` for the read interface and on `otf-2d-engine-cpu` for region rasterization (§7).
+- No crate here writes PDF (D-61). The one vector writer here is the front-end `otf-2d-engine-svg` (D-96). Outside vector writers (`otf-pdf`) depend on `otf-2d-engine-scene` for the read interface and on `otf-2d-engine-cpu` for region rasterization (§7).
 
 ### External dependencies (v1)
 
@@ -696,8 +697,9 @@ pub trait RasterBackend {
 // calls `rasterize`. In `otf-2d-engine-cpu`:
 pub type CpuRenderer = Renderer<CpuBackend>;
 
-/// Attaches after stage 2. Implemented by outside projects (`otf-pdf`,
-/// `otf-svg`), never here (D-61). Curves stay curves.
+/// Attaches after stage 2. Implemented by outside projects (`otf-pdf`) and
+/// the front-end leaf `otf-2d-engine-svg`, never the core (D-61, D-96).
+/// Curves stay curves.
 pub trait VectorBackend {
     type Sink;
     type Error: From<UnitRequired>;

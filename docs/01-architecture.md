@@ -20,7 +20,7 @@ It converts a declarative scene description into pixels. It does not decide *wha
 - Rendering into a caller-provided buffer or surface
 - **Vector output interface** — a public, stable way for outside projects to read a scene with curves kept as curves, layers, clips, paints, source text, tags and print colours; plus rasterizing part of a scene for what a format cannot express — see §6
 - **Unit-aware scenes** — logical, pixel, point, or millimetre — see Doc 02 §2
-- **Optional front-end crates** that turn a drawing description into a scene — see §1.1
+- **Optional front-end crates** that turn a drawing description into a scene, and one that writes a scene out as SVG — see §1.1
 
 ### Explicitly out of scope
 
@@ -36,7 +36,7 @@ It converts a declarative scene description into pixels. It does not decide *wha
 | Font enumeration and matching | `otf-fonts` |
 | Reading document formats (PDF, SVG) into scenes | The format's own project — §1.1 |
 | Decoding and encoding image files | Consumer (`otf-pixels` in this ecosystem) |
-| Writing vector formats (PDF, SVG) | `otf-pdf` and `otf-svg` — §6, D-61 |
+| Writing PDF | `otf-pdf` — §6, D-61. SVG output is the front-end `otf-2d-engine-svg` (§1.1, D-96) |
 
 2D-Engine never owns a window, never opens a file, never blocks, and never spawns a thread the caller didn't authorise.
 
@@ -44,17 +44,23 @@ It converts a declarative scene description into pixels. It does not decide *wha
 
 2D-Engine is the ecosystem's generic home for drawing. Higher-level drawing APIs
 are **optional crates in this repository** that turn a drawing description into
-a `Scene` through the public `SceneBuilder` API. The core never depends on them.
+a `Scene` through the public `SceneBuilder` API, or a `Scene` into a vector
+document through the public read interface (Doc 02 §7). The core never depends
+on them.
 
-| Crate | Turns … into a scene | Plan |
+| Crate | Turns … | Plan |
 |---|---|---|
-| `otf-2d-engine-draw` | A list of drawing steps as plain data: rect (with radius), ellipse, line, path, text box (wrapping, max lines, ellipsis), image, with fill, stroke, gradient, opacity, rotation and blend per step | TF.1 |
-| `otf-2d-engine-canvas` | Canvas 2D calls, stateful as the web API defines them | TF.2 |
+| `otf-2d-engine-draw` | A list of drawing steps as plain data into a scene: rect (with radius), ellipse, line, path, text box (wrapping, max lines, ellipsis), image, with fill, stroke, gradient, opacity, rotation and blend per step | TF.1 |
+| `otf-2d-engine-canvas` | Canvas 2D calls, stateful as the web API defines them, into a scene | TF.2 |
+| `otf-2d-engine-svg` | A scene into an SVG 1.1 string: paths, strokes, gradients, clips, layers, transforms, images as `data:` URIs, glyph runs as outlines. The vector counterpart of `otf-pdf-write` (D-96) | TF.3 |
 
 Rules:
 
 - A front-end depends on `otf-2d-engine-scene` and, when it draws text, on
   `otf-fonts`. Nothing in the core depends on a front-end.
+- A writing front-end reads the scene through the public read interface only,
+  as an outside writer would, and refuses what its format cannot express
+  rather than dropping it.
 - Front-ends keep §1's boundary: no files, no image decoding or encoding, no
   threads. Images arrive as `ImageRef`s from the caller's registry.
 - **I-3 binds the core, not the Canvas adapter.** Canvas 2D is stateful by
@@ -66,7 +72,8 @@ Rules:
 - **Document formats are not front-ends here.** A renderer for a file format
   needs that format's parser, so it lives in the format's project and builds
   scenes through the public API: PDF in `otf-pdf-render` (PDF repository), SVG
-  in `otf-svg`. 2D-Engine never depends on them. What they need from the engine is
+  in `otf-svg`. 2D-Engine never depends on them. Writing SVG needs no parser,
+  so it is a front-end here (D-96). What they need from the engine is
   planned in milestone MD.
 
 ### 1.2 Sibling projects
@@ -76,7 +83,7 @@ Rules:
 | `otf-fonts` | Fonts, shaping, layout. `otf-fonts-core` is a core dependency; the rest serve front-ends only (D-59) |
 | `otf-pixels` | Image codecs and processing. A consumer: draws `otf-2d-engine-draw` scenes over images |
 | `otf-pdf` | Reads and writes PDF. Renders PDF into scenes (`otf-pdf-render`) and writes scenes out as PDF through the vector interface (D-61) |
-| `otf-svg` | Planned. Renders SVG into scenes and writes scenes out as SVG through the vector interface (D-61) |
+| `otf-svg` | Planned. Renders SVG into scenes. Writing SVG is `otf-2d-engine-svg`, here (D-96) |
 | `otf-compress` | Compression. Not a 2D-Engine dependency |
 
 No arrow points from 2D-Engine to any of them except `otf-fonts-core`.
@@ -268,7 +275,7 @@ Vector outputs attach **before** stage 3. Flattening converts Béziers to line s
 
 **Consequence for stage 2:** resolve must not bake device-resolution-dependent values into its output. Curves stay curves. Tolerances are computed in stage 3, not before it.
 
-**2D-Engine writes no vector format (D-61).** The vector seam is a **public, stable read interface** (Doc 02 §7): outside projects walk the resolved scene and get paths as curves, strokes as styles rather than outlines, transforms, clips, layers, paints, glyph runs with their source text, content tags, and colours as the producer gave them. PDF output lives in `otf-pdf` — one PDF writer in the ecosystem, which already handles objects, compression (`otf-compress`) and font subsetting (`otf-fonts`). SVG output lives in `otf-svg`. Neither is a dependency of this repository.
+**The core writes no vector format (D-61, amended by D-96).** The vector seam is a **public, stable read interface** (Doc 02 §7): outside projects walk the resolved scene and get paths as curves, strokes as styles rather than outlines, transforms, clips, layers, paints, glyph runs with their source text, content tags, and colours as the producer gave them. PDF output lives in `otf-pdf` — one PDF writer in the ecosystem, which already handles objects, compression (`otf-compress`) and font subsetting (`otf-fonts`), and is not a dependency of this repository. SVG output is the front-end leaf `otf-2d-engine-svg` (§1.1): SVG needs no compression or subsetting — glyphs go out as outlines — so it fits Doc 01 §1 here, and it uses the same read interface as any outside writer.
 
 Two trait tiers, sketched in Doc 02 §7:
 

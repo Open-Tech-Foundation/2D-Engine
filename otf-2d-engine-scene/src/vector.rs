@@ -1,8 +1,9 @@
 //! The vector read interface (TV.2, D-61; Doc 02 §7).
 //!
-//! The public, stable way for an outside project — `otf-pdf`, `otf-svg` — to
-//! read a scene after stage 2. It hands out **views** that decode the arena
-//! on demand, never the arena's buffers, so the encoding stays internal
+//! The public, stable way for a vector writer — `otf-pdf`, or this
+//! repository's `otf-2d-engine-svg` front-end (D-96) — to read a scene after
+//! stage 2. It hands out **views** that decode the arena on demand, never
+//! the arena's buffers, so the encoding stays internal
 //! (Doc 02 §8) and can change without breaking a writer.
 //!
 //! Everything arrives as given: curves stay `QuadTo`/`CurveTo`, strokes stay
@@ -61,7 +62,8 @@ impl VectorParams {
 
 /// A vector format writer. Attaches after stage 2 and reads the scene
 /// through [`ResolvedScene::items`]. Implemented by outside projects
-/// (`otf-pdf`, `otf-svg`), never in 2D-Engine (D-61).
+/// (`otf-pdf`) and by the front-end leaf `otf-2d-engine-svg`, never by the
+/// core (D-61, D-96).
 ///
 /// Construction is deliberately not abstracted: a PDF writer needs a
 /// document and its metadata, which no common constructor could describe.
@@ -504,12 +506,13 @@ pub enum DrawItem<'a> {
         /// How it overprints, if it does (D-76).
         overprint: Option<OverprintMode>,
     },
-    /// An image from the caller's registry, drawn into the unit square under
-    /// `transform`.
+    /// An image from the caller's registry: its rectangle `[0, w] × [0, h]`
+    /// in image space (texel `(i, j)` covers `[i, i+1) × [j, j+1)`), placed
+    /// by `transform` (Doc 02 §5).
     Image {
         /// The image.
         image: ImageRef,
-        /// Absolute transform of the unit square.
+        /// Absolute transform from image space.
         transform: Affine,
         /// How pixels are reconstructed.
         sampling: Sampling,
