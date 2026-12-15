@@ -1,4 +1,4 @@
-//! The CSS colour and SVG path parsers (Doc 05 DQ-1, DQ-2).
+//! The CSS colour, CSS font and SVG path parsers (Doc 05 DQ-1, DQ-2).
 //!
 //! Each syntax a JS caller may write must give exactly the value the
 //! longhand gives, errors must point at the byte that is wrong, and no
@@ -9,6 +9,7 @@ use otf_2d_engine_draw::{
     Cmyk, Color, Drawing, Ink, Limits, PathBuilder, PathData, Point, Problem, Resources, Step,
     Style, SyntaxError, build, parse_color, parse_path,
 };
+use otf_2d_engine_draw::{CssFont, Family, FontSpec, FontStyle, Generic, parse_font};
 use otf_2d_engine_geom::{PathVerb, Rect};
 use otf_2d_engine_scene::Scene;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
@@ -639,4 +640,231 @@ fn parse_golden_corpus() {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
     suite.register(GoldenCase::new("draw_svg_paths_and_css_colours", icons));
     suite.run_or_panic();
+}
+
+// ------------------------------------------------------------ CSS font
+
+fn font(
+    families: Vec<Family>,
+    size: f32,
+    weight: f32,
+    style: FontStyle,
+    stretch: f32,
+    line_height: Option<f32>,
+) -> CssFont {
+    CssFont {
+        font: FontSpec {
+            families,
+            size,
+            weight,
+            style,
+            stretch,
+        },
+        line_height,
+    }
+}
+
+fn named(name: &str) -> Family {
+    Family::Named(name.into())
+}
+
+#[test]
+fn the_font_shorthand_reads_as_css_does() {
+    let cases = [
+        (
+            "16px Inter",
+            font(
+                vec![named("Inter")],
+                16.0,
+                400.0,
+                FontStyle::Normal,
+                100.0,
+                None,
+            ),
+        ),
+        (
+            "italic bold 12pt/1.5 \"Noto Sans\", sans-serif",
+            font(
+                vec![named("Noto Sans"), Family::Generic(Generic::SansSerif)],
+                16.0,
+                700.0,
+                FontStyle::Italic,
+                100.0,
+                Some(1.5),
+            ),
+        ),
+        (
+            "oblique 10deg 300 condensed 20px Open   Sans",
+            font(
+                vec![named("Open Sans")],
+                20.0,
+                300.0,
+                FontStyle::Oblique { angle: Some(10.0) },
+                75.0,
+                None,
+            ),
+        ),
+        (
+            "oblique 20px serif",
+            font(
+                vec![Family::Generic(Generic::Serif)],
+                20.0,
+                400.0,
+                FontStyle::Oblique { angle: None },
+                100.0,
+                None,
+            ),
+        ),
+        (
+            "normal normal 600 expanded medium/24px monospace",
+            font(
+                vec![Family::Generic(Generic::Monospace)],
+                16.0,
+                600.0,
+                FontStyle::Normal,
+                125.0,
+                Some(1.5),
+            ),
+        ),
+        (
+            "bolder x-large/120% 'A\\'B', system-ui,emoji",
+            font(
+                vec![
+                    named("A'B"),
+                    Family::Generic(Generic::SystemUi),
+                    Family::Generic(Generic::Emoji),
+                ],
+                24.0,
+                700.0,
+                FontStyle::Normal,
+                100.0,
+                Some(1.2),
+            ),
+        ),
+        (
+            "lighter 1in/normal Serif",
+            font(
+                vec![Family::Generic(Generic::Serif)],
+                96.0,
+                100.0,
+                FontStyle::Normal,
+                100.0,
+                None,
+            ),
+        ),
+        (
+            "  BOLD 12PX  a b ,  c  ",
+            font(
+                vec![named("a b"), named("c")],
+                12.0,
+                700.0,
+                FontStyle::Normal,
+                100.0,
+                None,
+            ),
+        ),
+        (
+            "16px தமிழ் Sans",
+            font(
+                vec![named("தமிழ் Sans")],
+                16.0,
+                400.0,
+                FontStyle::Normal,
+                100.0,
+                None,
+            ),
+        ),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(parse_font(text), Ok(expected.clone()), "{text}");
+        assert_eq!(text.parse::<CssFont>(), Ok(expected), "{text}");
+    }
+}
+
+#[test]
+fn a_bad_font_shorthand_names_the_byte_at_fault() {
+    let cases = [
+        ("", 0, "expected a font size"),
+        ("16px", 4, "expected a font family"),
+        ("16px Inter,", 11, "expected a font family"),
+        (
+            "16px Inter Sans; x",
+            11,
+            "an unquoted font family must be identifiers",
+        ),
+        (
+            "1.5em Inter",
+            3,
+            "a relative length needs a context this crate does not have",
+        ),
+        (
+            "50% Inter",
+            2,
+            "a relative length needs a context this crate does not have",
+        ),
+        (
+            "larger Inter",
+            0,
+            "expected a font style, weight, stretch or size",
+        ),
+        (
+            "16 Inter",
+            3,
+            "expected a font style, weight, stretch or size",
+        ),
+        ("16furlongs Inter", 2, "unknown unit"),
+        (
+            "bold bold 16px a",
+            5,
+            "expected a font style, weight, stretch or size",
+        ),
+        ("small-caps 12px a", 0, "`small-caps` is not supported"),
+        ("1200 16px a", 0, "a font weight must be between 1 and 1000"),
+        (
+            "oblique 95deg 16px a",
+            8,
+            "an oblique angle must be between -90deg and 90deg",
+        ),
+        ("-2px a", 0, "a font size must be greater than 0"),
+        ("0px a", 0, "a font size must be greater than 0"),
+        ("16px/ a", 6, "expected a number"),
+        ("16px/-1 a", 5, "a line height must not be negative"),
+        ("16px \"Inter", 11, "unclosed quoted font family"),
+        ("16px \"\"", 5, "a font family name must not be empty"),
+        ("16px inherit", 5, "a CSS-wide keyword is not a font family"),
+        ("16px 3d", 5, "an unquoted font family must be identifiers"),
+        (
+            "16px a \"b\"",
+            7,
+            "an unquoted font family must be identifiers",
+        ),
+        ("caption", 0, "system fonts are not supported"),
+        ("inherit", 0, "a CSS-wide keyword needs a context"),
+        (
+            "normal normal normal normal normal 16px a",
+            28,
+            "expected a font size",
+        ),
+    ];
+    for (text, offset, reason) in cases {
+        assert_eq!(
+            parse_font(text),
+            Err(SyntaxError { offset, reason }),
+            "{text}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn no_string_makes_the_font_parser_panic(text in any::<String>()) {
+        let _ = parse_font(&text);
+    }
+
+    #[test]
+    fn no_near_font_string_makes_it_panic(
+        text in "(italic |oblique -?[0-9]{1,3}deg |bold |[0-9]{1,4} |condensed )*[0-9.]{1,4}(px|pt|em|%|)(/[0-9.]{0,3}(px|%|))? ?(\"[a-z ]*\"?|[a-z-]*)(, ?[a-z-]*)*"
+    ) {
+        let _ = parse_font(&text);
+    }
 }

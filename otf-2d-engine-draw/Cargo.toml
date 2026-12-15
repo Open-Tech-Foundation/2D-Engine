@@ -17,6 +17,9 @@ include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/LICENSE"]
 otf-2d-engine-geom.workspace = true
 otf-2d-engine-color.workspace = true
 otf-2d-engine-scene.workspace = true
+otf-fonts-core.workspace = true
+otf-fonts-shape.workspace = true
+otf-fonts-layout.workspace = true
 
 [dev-dependencies]
 # Path only, no version: cargo then drops it from the published manifest, so

@@ -144,7 +144,7 @@ Rust 1.98.1+.
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
 | Layers with group opacity (`src-over`) | ✅ |
-| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, SVG path strings, CSS colours | ✅ DA.1, DA.2; text with M4 |
+| Drawing steps as plain data (`otf-2d-engine-draw`): shapes, groups, gradients, images, text boxes, SVG path strings, CSS colours and fonts | ✅ DA.1, DA.2, DA.4 |
 | SVG 1.1 output (`otf-2d-engine-svg`): paths, strokes, gradients, clips, layers, images, text as outlines | ✅ TF.3 |
 | Checked against resvg's SVG test suite (761 files, both pipelines) | ✅ M3 gate |
 | f32 pipeline for wide gamut and heavy compositing | ✅ |
@@ -163,7 +163,7 @@ Rust 1.98.1+.
 | [`otf-2d-engine-raster`](https://crates.io/crates/otf-2d-engine-raster) | Stages 3–6: flatten, bin, strips, fine raster; the `RasterBackend` trait | 0.1 |
 | [`otf-2d-engine-cache`](https://crates.io/crates/otf-2d-engine-cache) | Glyph cache within a byte budget; tile and node caches later | 0.1 |
 | [`otf-2d-engine-cpu`](https://crates.io/crates/otf-2d-engine-cpu) | The CPU backend and `Pixmap` | 0.1 |
-| [`otf-2d-engine-draw`](https://crates.io/crates/otf-2d-engine-draw) | Drawing steps as plain data, built into one scene; CSS colours and SVG path strings | 0.1 |
+| [`otf-2d-engine-draw`](https://crates.io/crates/otf-2d-engine-draw) | Drawing steps as plain data, built into one scene; text boxes; CSS colours, fonts and SVG path strings | 0.1 |
 | [`otf-2d-engine-svg`](https://crates.io/crates/otf-2d-engine-svg) | Writes a scene as an SVG 1.1 document; glyphs as outlines, images as `data:` URIs | 0.3 |
 | `otf-2d-engine` | The facade: one dependency for scene, raster, CPU backend and caches | At 1.0 |
 

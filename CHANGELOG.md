@@ -27,6 +27,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publish at 0.x.
 - Two invariant gates: no core crate depends on a front-end (Doc 02 §1),
   and the SVG writer reads no arena record (D-96).
+- Text boxes in `otf-2d-engine-draw` (DA.4): `Step::Text(TextBox)` wraps
+  to a width, cuts at `max_lines` with an optional ellipsis, aligns across
+  and down its box, sets right-to-left and complex scripts such as Tamil,
+  and falls back to other faces for characters its fonts lack. A box is
+  one `otf-fonts-layout` 0.6 `layout_spans` call with one span, so Typeset
+  and draw lay text out the same way. Fonts arrive as an `otf-fonts-core`
+  `Collection` in `Resources::fonts`, like images. Glyph runs carry their
+  source text with per-glyph clusters for vector writers; a stroke on text
+  strokes its outlines. `measure_text` reports a box's size, lines, cuts
+  and uncovered text; `parse_font` reads the CSS `font` shorthand. An
+  invalid box (no width inside its padding, NaN, an unknown font, too much
+  text for `Limits::text`) is a build error naming its field, never a
+  panic. Goldens cover wrapping, max lines with an ellipsis, alignment,
+  RTL, Tamil, fallback inside one box and text styles; a fuzz target
+  builds random boxes.
 - The test kit has two more fonts from the Fonts corpus: Noto Sans Hebrew
   (right to left) and Noto Sans Tamil.
 

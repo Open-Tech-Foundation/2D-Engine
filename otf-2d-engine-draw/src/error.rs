@@ -57,6 +57,18 @@ pub enum Problem {
     /// Groups nested deeper than [`Limits`](crate::Limits) allows, or than
     /// [`Limits::MAX_DEPTH`](crate::Limits::MAX_DEPTH), the scene's own bound.
     TooDeep { limit: usize },
+    /// Outside the range the field allows, such as a font weight outside
+    /// `1..=1000`.
+    OutOfRange { min: f32, max: f32 },
+    /// A text box's padding leaves no room for text: its width or height is
+    /// less than twice the padding.
+    NoRoom,
+    /// No font in the resources matches any family a text box lists, or
+    /// the resources have no fonts.
+    NoFont,
+    /// A font the text box matched cannot be used, or its text cannot be
+    /// laid out; the message says why.
+    Text(String),
     /// The scene refused the step. A drawing that passed validation meets
     /// this only when the scene is out of room.
     Encode(EncodeError),
@@ -83,6 +95,10 @@ impl fmt::Display for Problem {
             Problem::TooDeep { limit } => {
                 write!(f, "groups nest deeper than the limit of {limit}")
             }
+            Problem::OutOfRange { min, max } => write!(f, "must be between {min} and {max}"),
+            Problem::NoRoom => f.write_str("leaves no room for text inside the padding"),
+            Problem::NoFont => f.write_str("no font in the resources matches"),
+            Problem::Text(reason) => f.write_str(reason),
             Problem::Encode(error) => write!(f, "the scene refused it: {error}"),
         }
     }

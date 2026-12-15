@@ -1140,6 +1140,7 @@ fn limits_hold() {
         depth: 2,
         path_commands: 4,
         stops: 2,
+        text: 8,
     };
     let refused = |drawing: Drawing| {
         let mut scene = Scene::new();
@@ -1216,6 +1217,7 @@ fn the_default_limits_are_doc_05s() {
             depth: 32,
             path_commands: 100_000,
             stops: 256,
+            text: 10_000,
         }
     );
 }

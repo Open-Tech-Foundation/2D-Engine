@@ -120,19 +120,27 @@ pub enum Fit { Fill, Contain, Cover, None }            // as CSS object-fit
 pub struct TextBox {
     pub text: String,
     pub x: f32, pub y: f32,
-    pub width: Option<f32>,            // None: one line, no wrapping
+    pub width: Option<f32>,            // None: one line per paragraph, no wrapping
     pub height: Option<f32>,           // with valign
-    pub font: FontSpec,                // families (fallback list), size, weight, style
-    pub fill: Fill,
-    pub align: Align,                  // Start | Center | End | Justify
+    pub font: FontSpec,                // families (fallback list), size, weight, style, stretch
+    pub align: Align,                  // otf-fonts-layout's: Start | End | Left | Right | Center | Justify
     pub valign: VAlign,                // Top | Middle | Bottom
-    pub line_height: Option<f32>,
+    pub line_height: Option<f32>,      // a multiple of the size; None = normal
     pub max_lines: Option<u32>,
     pub ellipsis: bool,
     pub direction: Direction,          // Auto | Ltr | Rtl
     pub background: Option<Fill>,      // label backgrounds (annotations)
     pub padding: f32,
-    pub style: Style,                  // stroke (outlined text), opacity, blend, transform
+    pub style: Style,                  // fill, stroke (outlined text), opacity, blend, transform
+    pub tag: Option<Tag>,
+}
+
+pub struct FontSpec {
+    pub families: Vec<Family>,         // otf-fonts-core: Named(String) | Generic(Generic)
+    pub size: f32,
+    pub weight: f32,                   // 1..=1000
+    pub style: FontStyle,              // Normal | Italic | Oblique { angle }
+    pub stretch: f32,                  // percent of normal, 50..=200
 }
 ```
 
@@ -144,7 +152,7 @@ millimetres for print, as scenes already allow (Doc 02 §2).
 | Helper | Why here |
 |---|---|
 | `Color::parse_css` | `"#0f172a"`, `rgb()`, `hsl()`, `oklch()`, named colours. Canvas `fillStyle` needs the same |
-| `FontSpec::parse_css` | `"bold 16px Inter, sans-serif"`. Canvas `ctx.font` needs the same |
+| `parse_font` | `"bold 16px/1.5 Inter, sans-serif"` → `CssFont { font: FontSpec, line_height }`. Canvas `ctx.font` needs the same |
 | `PathData::parse_svg` | `"M0 0 L10 10 Z"`. Canvas `Path2D` takes the same syntax |
 | `measure_text` | Width, height and lines of a `TextBox` before drawing. Canvas `measureText` builds on it |
 
@@ -155,9 +163,9 @@ millimetres for print, as scenes already allow (Doc 02 §2).
 ```rust
 use otf_2d_engine_draw::{build, Drawing, Limits, Resources};
 
-let report = build(&drawing, &mut scene, &Resources { fonts: &fonts, images: &images },
-                   &Limits::default())?;
-// report: missing glyphs, fonts used by fallback, measured text boxes
+let resources = Resources::fonts(&collection).with_images(&image_sizes);
+build(&drawing, &mut scene, &resources, &Limits::default())?;
+// measure_text(&text_box, &resources, &limits) sizes a box before drawing it
 ```
 
 How steps map onto `SceneBuilder`:
@@ -168,7 +176,7 @@ How steps map onto `SceneBuilder`:
 | `Line` | `stroke` |
 | `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
 | `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
-| `Text` | `otf-fonts` paragraph layout → one `draw_glyphs` per run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact |
+| `Text` | One `otf-fonts-layout` `layout_spans` call with one span → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines |
 | `tag` on a step | `push_tag` / `pop_tag` around the step, outside its layer |
 | `Ink::Cmyk`, `Ink::Spot`, `overprint` | `PaintColor::Process(Cmyk)`, `PaintColor::Spot` with the name interned, `fill_with` / `stroke_with` and `DrawOptions::overprint` |
 | `Group` | `push_layer` with its transform and clip |
@@ -234,7 +242,7 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Done |
 | **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
 | **DA.3** | Blend modes beyond source-over | T6.3 | Later |
-| **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | After M4 |
+| **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
 | **DA.5** | Shadows | T6.4 (blur) | Later |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
@@ -300,6 +308,50 @@ revisited before the crate is published.
   the same colour exactly. The model holds parsed `Ink`; a binding parses the
   strings it receives and reports their errors against its own field.
 
+### Settled while building DA.4 (2026-12-16)
+
+- **One layout path.** A text box is one `otf-fonts-layout` 0.6
+  `layout_spans` call with one span over the whole text, in one style; the
+  span's style is also the base. Typeset sets text through the same call.
+- **Fonts** arrive as an `otf-fonts-core` `Collection` in
+  `Resources::fonts`, like images. A box's families, weight, stretch and
+  style make a CSS Fonts 4 `Query`; `Collection::stack` gives the faces, the
+  named ones first, then one for each character they lack. A glyph run
+  names its face by its place in the collection: `FontRef::new(i)` is
+  `FaceId(i)`, so the renderer takes the collection's fonts in that order.
+- **No font** for any family the box lists, or no collection, is a build
+  error at `font.families`. Characters no face covers are not an error:
+  they draw as the font's missing-glyph box, and `measure_text` reports
+  their byte ranges.
+- **Synthesis** follows Typeset, so the organisation's fake styles look the
+  same: a weight of 600 or more on a face of 500 or less without a `wght`
+  axis is emboldened by 0.02 em; italic or oblique on an upright face
+  without `slnt` or `ital` is slanted by a shear of 0.2. A variable face
+  takes its weight from its axis instead.
+- **The box.** `width` and `height` are its outer size, padding included
+  (CSS `border-box`); without them it fits its text. A width that leaves
+  no room inside the padding is an error. `valign` places the text in a
+  fixed height; text that overflows still shows. The style's transform
+  moves the whole box, background included.
+- **`fill`** is the style's fill, not a field of its own: one `Style`
+  shape for every step. A box with neither fill nor stroke draws only its
+  background.
+- **Ellipsis** applies to the last line `max_lines` keeps. A one-line label
+  that ends in `…` is a width with `max_lines: Some(1)`. The ellipsis's
+  face is matched along with the text's, so it falls back like any
+  character.
+- **Checking lays out.** `check` lays each box out, so a font that cannot
+  be used or text that cannot be laid out is refused before anything is
+  encoded; `build` encodes the layouts it checked with.
+- **No build report.** `build` still returns `()`. `measure_text` gives
+  what a report would — the box's size, its lines, whether text was cut,
+  the ranges no font covers — for the boxes a caller asks about.
+- **`parse_font`** reads the CSS `font` shorthand, generics and quoted
+  names included; lengths are CSS pixels, which are scene units. Relative
+  sizes, `small-caps`, system fonts and CSS-wide keywords are errors.
+- **Limits:** `Limits::text`, 10,000 characters per box, counts
+  characters, not bytes.
+
 ## 7. Tests
 
 - Every step type and option has golden cases (TF.1).
@@ -318,7 +370,7 @@ revisited before the crate is published.
 | # | Question | Recommendation |
 |---|---|---|
 | DQ-1 | Accept SVG path strings in `Path`? | **Settled 2026-12-08:** yes, `PathData::Svg`; Canvas `Path2D` needs the same parser |
-| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | **Settled 2026-12-08:** Rust, here; Canvas reuses them. Colours done, `device-cmyk()`, `oklab()` and `oklch()` included; the font shorthand comes with text (DA.4) |
+| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | **Settled 2026-12-08:** Rust, here; Canvas reuses them. Colours done, `device-cmyk()`, `oklab()` and `oklch()` included; the font shorthand is `parse_font` (DA.4) |
 | DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
 | DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
 | DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |
@@ -413,6 +465,34 @@ changes raster output and needs a `tsr bench` first.
 
 ### Not yet expressible (known phases, not friction)
 
-Text (DA.4), blend modes beyond source-over (DA.3), shadows (DA.5) and scene
-units are absent by plan. The gallery stands in for text with rounded bars
-and uses source-over everywhere.
+Blend modes beyond source-over (DA.3), shadows (DA.5) and scene units are
+absent by plan. The gallery predates text and still stands in for it with
+rounded bars.
+
+### Text, from first use (2026-12-16)
+
+Written after the text goldens, `measure_text` and the text fuzz target
+(`tests/text.rs`).
+
+8. **The renderer's font list must follow the collection.** A glyph run
+   names its face by its index in the `Collection`, and the CPU renderer
+   takes a `FontRegistry` indexed the same way. Every test builds that list
+   by hand (`collection.font(FaceId(i))` for each `i`). A
+   `FontRegistry for Collection` in the renderer, or a helper here, would
+   remove the step and the chance of passing fonts in another order.
+9. **`TextBox` has sixteen fields.** `TextBox::new` sets the defaults, and
+   every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
+   That reads well; a box with a width is common enough that
+   `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.
+10. **`Align` comes from `otf-fonts-layout`.** It has `Left` and `Right` as
+    well as Doc 05's four, which a JSON binding mapping CSS `text-align`
+    wants anyway. Re-exported, so callers need not depend on the layout
+    crate.
+
+### Renderer issue found and fixed
+
+The text fuzz target placed a box at `x = 1e30`: finite, so it passed
+validation, and the CPU renderer then overflowed `i64` placing its glyphs —
+a panic, against I-8. The renderer now treats a glyph more than 2^53
+pixels from the origin as off the surface, with a regression test in
+`otf-2d-engine-cpu/tests/text.rs`.

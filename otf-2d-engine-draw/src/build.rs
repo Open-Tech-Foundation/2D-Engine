@@ -12,14 +12,16 @@ use otf_2d_engine_scene::{
 };
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
+    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag, TextBox,
 };
 use crate::resources::Resources;
 use crate::svg::{PathError, parse_path, parse_path_limited};
+use crate::text::{Laid, encode_text, lay_out};
 
 /// How much a drawing may ask for (Doc 05 D4).
 ///
@@ -36,6 +38,8 @@ pub struct Limits {
     pub path_commands: usize,
     /// Stops in one gradient.
     pub stops: usize,
+    /// Characters in one text box.
+    pub text: usize,
 }
 
 impl Limits {
@@ -61,6 +65,7 @@ impl Default for Limits {
             depth: 32,
             path_commands: 100_000,
             stops: 256,
+            text: 10_000,
         }
     }
 }
@@ -77,9 +82,9 @@ pub fn build(
     resources: &Resources<'_>,
     limits: &Limits,
 ) -> Result<(), BuildError> {
-    check(drawing, resources, limits)?;
+    let laid = check_and_lay_out(drawing, resources, limits)?;
     let mut sb = SceneBuilder::new(scene);
-    encode(drawing, resources, &mut sb)?;
+    encode(drawing, resources, &laid, &mut sb)?;
     sb.finish()
         .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))
 }
@@ -91,6 +96,18 @@ pub fn check(
     resources: &Resources<'_>,
     limits: &Limits,
 ) -> Result<(), BuildError> {
+    check_and_lay_out(drawing, resources, limits).map(|_| ())
+}
+
+/// Text boxes laid out while checked, by the address of their box in the
+/// drawing, which neither pass moves.
+type LaidOut = HashMap<*const TextBox, Laid>;
+
+fn check_and_lay_out(
+    drawing: &Drawing,
+    resources: &Resources<'_>,
+    limits: &Limits,
+) -> Result<LaidOut, BuildError> {
     let root = Trail::ROOT;
     positive(drawing.width, &root.field("width"))?;
     positive(drawing.height, &root.field("height"))?;
@@ -98,19 +115,31 @@ pub fn check(
         check_fill(fill, &root.field("background"), limits)?;
     }
     let mut count = 0;
-    let walk = Walk { resources, limits };
-    check_steps(&drawing.steps, &root.field("steps"), 0, &mut count, &walk)
+    let mut walk = Walk {
+        resources,
+        limits,
+        laid: HashMap::new(),
+    };
+    check_steps(
+        &drawing.steps,
+        &root.field("steps"),
+        0,
+        &mut count,
+        &mut walk,
+    )?;
+    Ok(walk.laid)
 }
 
-/// What every check further down needs.
+/// What every check further down needs, and what it lays out.
 struct Walk<'w, 'r> {
     resources: &'w Resources<'r>,
     limits: &'w Limits,
+    laid: LaidOut,
 }
 
 // ------------------------------------------------------------ checking
 
-fn finite(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+pub(crate) fn finite(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
     if value.is_finite() {
         Ok(())
     } else {
@@ -118,7 +147,7 @@ fn finite(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
     }
 }
 
-fn non_negative(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+pub(crate) fn non_negative(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
     finite(value, at)?;
     if value < 0.0 {
         Err(at.error(Problem::Negative))
@@ -127,7 +156,7 @@ fn non_negative(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
     }
 }
 
-fn positive(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
+pub(crate) fn positive(value: f32, at: &Trail<'_>) -> Result<(), BuildError> {
     finite(value, at)?;
     if value > 0.0 {
         Ok(())
@@ -218,7 +247,7 @@ fn check_steps(
     at: &Trail<'_>,
     depth: usize,
     count: &mut usize,
-    walk: &Walk<'_, '_>,
+    walk: &mut Walk<'_, '_>,
 ) -> Result<(), BuildError> {
     let limits = walk.limits;
     for (index, step) in steps.iter().enumerate() {
@@ -239,7 +268,7 @@ fn check_step(
     at: &Trail<'_>,
     depth: usize,
     count: &mut usize,
-    walk: &Walk<'_, '_>,
+    walk: &mut Walk<'_, '_>,
 ) -> Result<(), BuildError> {
     let limits = walk.limits;
     match step {
@@ -285,6 +314,18 @@ fn check_step(
         Step::Path { data, style } => {
             check_path_data(data, &at.field("data"), limits)?;
             check_style(style, &at.field("style"), limits)
+        }
+        Step::Text(text) => {
+            let laid = lay_out(text, at, walk.resources, limits)?;
+            if let Some(fill) = &text.background {
+                check_fill(fill, &at.field("background"), limits)?;
+            }
+            check_style(&text.style, &at.field("style"), limits)?;
+            if let Some(tag) = &text.tag {
+                check_tag(tag, &at.field("tag"))?;
+            }
+            walk.laid.insert(text, laid);
+            Ok(())
         }
         Step::Image {
             image,
@@ -506,6 +547,7 @@ fn check_stroke(stroke: &Stroke, at: &Trail<'_>, limits: &Limits) -> Result<(), 
 fn encode(
     drawing: &Drawing,
     resources: &Resources<'_>,
+    laid: &LaidOut,
     sb: &mut SceneBuilder<'_>,
 ) -> Result<(), BuildError> {
     let root = Trail::ROOT;
@@ -525,7 +567,7 @@ fn encode(
     }
     let at = root.field("steps");
     for (index, step) in drawing.steps.iter().enumerate() {
-        encode_step(step, Affine::IDENTITY, resources, sb)
+        encode_step(step, Affine::IDENTITY, resources, laid, sb)
             .map_err(|e| at.index(index).error(Problem::Encode(e)))?;
     }
     Ok(())
@@ -535,6 +577,7 @@ fn encode_step(
     step: &Step,
     outer: Affine,
     resources: &Resources<'_>,
+    laid: &LaidOut,
     sb: &mut SceneBuilder<'_>,
 ) -> Result<(), EncodeError> {
     match step {
@@ -570,6 +613,12 @@ fn encode_step(
             shape(sb, &builder.build(), style, outer)
         }
         Step::Path { data, style } => shape(sb, &path_of(data), style, outer),
+        // Checked, so laid out; a box missing here would be a bug, and
+        // draws nothing rather than panic.
+        Step::Text(text) => match laid.get(&core::ptr::from_ref(text)) {
+            Some(laid) => encode_text(sb, text, laid, outer),
+            None => Ok(()),
+        },
         Step::Image {
             image,
             x,
@@ -633,7 +682,7 @@ fn encode_step(
                 sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
             }
             for step in steps {
-                encode_step(step, inner, resources, sb)?;
+                encode_step(step, inner, resources, laid, sb)?;
             }
             if layered {
                 sb.pop_layer()?;
@@ -646,7 +695,7 @@ fn encode_step(
     }
 }
 
-fn push_tag(sb: &mut SceneBuilder<'_>, tag: &Tag) -> Result<(), EncodeError> {
+pub(crate) fn push_tag(sb: &mut SceneBuilder<'_>, tag: &Tag) -> Result<(), EncodeError> {
     sb.push_tag(&ContentTag {
         role: tag.role.as_deref(),
         id: tag.id.as_deref(),
@@ -727,7 +776,7 @@ fn shape(
     Ok(())
 }
 
-fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
+pub(crate) fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
     Ok(match fill {
         Fill::Color(color) => Paint::Solid(paint_color(sb, color)?),
         Fill::Linear {
