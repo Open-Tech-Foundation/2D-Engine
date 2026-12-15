@@ -194,6 +194,12 @@ pub struct GlyphCache {
     /// Reused by eviction and compaction.
     order: Vec<(u64, GlyphKey)>,
     moving: Vec<u8>,
+    /// Where each glyph in `order` sat before a compaction, and each page's
+    /// shelves and top: kept so a compaction that cannot place a glyph this
+    /// frame uses can be undone.
+    saved_slots: Vec<Slot>,
+    saved_shelves: Vec<Shelf>,
+    saved_pages: Vec<(u32, usize)>,
     hits: u64,
     misses: u64,
     bypassed: u64,
@@ -258,6 +264,9 @@ impl GlyphCache {
             live_bytes: 0,
             order: Vec::new(),
             moving: Vec::new(),
+            saved_slots: Vec::new(),
+            saved_shelves: Vec::new(),
+            saved_pages: Vec::new(),
             hits: 0,
             misses: 0,
             bypassed: 0,
@@ -433,6 +442,9 @@ impl GlyphCache {
             + self.entries.capacity() * (size_of::<GlyphKey>() + size_of::<Entry>())
             + self.order.capacity() * size_of::<(u64, GlyphKey)>()
             + self.moving.capacity()
+            + self.saved_slots.capacity() * size_of::<Slot>()
+            + self.saved_shelves.capacity() * size_of::<Shelf>()
+            + self.saved_pages.capacity() * size_of::<(u32, usize)>()
     }
 
     /// Room for a `width × height` bitmap, opening a shelf or a page if
@@ -543,25 +555,40 @@ impl GlyphCache {
         self.order = order;
     }
 
-    /// Repacks every live bitmap into fresh shelves, tallest first, so the
-    /// space eviction freed inside shelves becomes usable again.
+    /// Repacks every live bitmap into fresh shelves, so the space eviction
+    /// freed inside shelves becomes usable again.
+    ///
+    /// Glyphs this frame uses go first, then the rest, each group tallest
+    /// first and then by key: a total order, so the packing never depends
+    /// on the hash map's. A glyph from an earlier frame that no longer fits
+    /// is dropped. One this frame uses is never dropped — the renderer
+    /// holds its key until the frame ends — so if one does not fit, the
+    /// compaction is undone and the atlas left as it was.
     fn compact(&mut self) {
         self.compactions += 1;
         let (side, bpp) = (self.side as usize, self.bpp as usize);
+        let frame = self.frame;
+        const THIS_FRAME: u64 = 1 << 32;
         // Copy every live bitmap out, packed, in a stable order.
         self.order.clear();
         self.order.extend(
             self.entries
                 .iter()
                 .filter(|(_, e)| e.slot.is_some())
-                .map(|(k, e)| (u64::from(e.placement.height), *k)),
+                .map(|(k, e)| {
+                    let now = if e.last_used == frame { THIS_FRAME } else { 0 };
+                    (now | u64::from(e.placement.height), *k)
+                }),
         );
-        self.order
-            .sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.glyph.cmp(&b.1.glyph)));
+        self.order.sort_unstable_by(|a, b| {
+            b.0.cmp(&a.0).then_with(|| key_order(&a.1).cmp(&key_order(&b.1)))
+        });
         self.moving.clear();
+        self.saved_slots.clear();
         for (_, key) in &self.order {
             let entry = &self.entries[key];
             let Some(slot) = entry.slot else { continue };
+            self.saved_slots.push(slot);
             let page = &self.pages[slot.page as usize];
             let len = entry.placement.width as usize * bpp;
             for row in 0..entry.placement.height as usize {
@@ -569,7 +596,11 @@ impl GlyphCache {
                 self.moving.extend_from_slice(&page.data[at..at + len]);
             }
         }
+        self.saved_shelves.clear();
+        self.saved_pages.clear();
         for page in &mut self.pages {
+            self.saved_pages.push((page.top, page.shelves.len()));
+            self.saved_shelves.extend_from_slice(&page.shelves);
             page.shelves.clear();
             page.top = 0;
         }
@@ -577,7 +608,8 @@ impl GlyphCache {
         let order = core::mem::take(&mut self.order);
         let moving = core::mem::take(&mut self.moving);
         let mut offset = 0;
-        for (_, key) in &order {
+        let mut undo = false;
+        for (rank, key) in &order {
             let placement = self.entries[key].placement;
             let len = self.entry_bytes(&placement);
             match self.allocate(placement.width, placement.height) {
@@ -587,8 +619,12 @@ impl GlyphCache {
                         entry.slot = Some(slot);
                     }
                 }
-                // Repacking never needs more room than the packing it
-                // replaces, but should it, the glyph is dropped.
+                // Glyphs this frame uses come first, so none has been
+                // dropped yet: putting everything back is exact.
+                None if rank & THIS_FRAME != 0 => {
+                    undo = true;
+                    break;
+                }
                 None => {
                     self.entries.remove(key);
                     self.live_bytes -= len;
@@ -597,7 +633,38 @@ impl GlyphCache {
             }
             offset += len;
         }
+        if undo {
+            let mut shelves = self.saved_shelves.iter();
+            for (page, &(top, count)) in self.pages.iter_mut().zip(&self.saved_pages) {
+                page.top = top;
+                page.shelves.clear();
+                page.shelves.extend(shelves.by_ref().take(count));
+            }
+            let saved = core::mem::take(&mut self.saved_slots);
+            let mut offset = 0;
+            for ((_, key), &slot) in order.iter().zip(&saved) {
+                let placement = self.entries[key].placement;
+                self.write(slot, placement.width, placement.height, &moving[offset..]);
+                if let Some(entry) = self.entries.get_mut(key) {
+                    entry.slot = Some(slot);
+                }
+                offset += self.entry_bytes(&placement);
+            }
+            self.saved_slots = saved;
+        }
         self.order = order;
         self.moving = moving;
     }
+}
+
+/// Every field of a key, for a total order.
+fn key_order(key: &GlyphKey) -> (u32, u32, [i32; 4], u8, i32, u32) {
+    (
+        key.face,
+        key.glyph,
+        key.matrix,
+        key.subpixel,
+        key.embolden,
+        key.foreground,
+    )
 }

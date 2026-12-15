@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two rectangles wound the same way (a page border, as Typeset draws one)
   was filled solid wherever a 256-pixel tile fell inside it. Non-zero
   fills are unchanged, and so is speed.
+- A glyph could vanish from a cached render (I-6). When the glyph atlas
+  compacted, it could drop a glyph this frame had already placed, and the
+  renderer then skipped it; whether it happened depended on hash-map order,
+  so `eviction_and_compaction_never_change_a_byte` failed about one run in
+  fifteen. Compaction now packs in a total order, this frame's glyphs
+  first, and undoes itself rather than drop one of them.
 
 ## [0.2.0] - 2026-12-15
 
