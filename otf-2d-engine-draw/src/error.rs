@@ -54,7 +54,8 @@ pub enum Problem {
     StopsOutOfOrder,
     /// More of something than [`Limits`](crate::Limits) allows.
     TooMany { limit: usize },
-    /// Groups nested deeper than [`Limits`](crate::Limits) allows.
+    /// Groups nested deeper than [`Limits`](crate::Limits) allows, or than
+    /// [`Limits::MAX_DEPTH`](crate::Limits::MAX_DEPTH), the scene's own bound.
     TooDeep { limit: usize },
     /// The scene refused the step. A drawing that passed validation meets
     /// this only when the scene is out of room.

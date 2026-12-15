@@ -178,6 +178,10 @@ How steps map onto `SceneBuilder`:
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
 (10,000 characters), path commands per path (100,000), stops per gradient (256).
+Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
+each group opens at most one layer and one tag, and the step inside may open
+one more of each, so a drawing within the cap always fits the scene's
+`MAX_LAYER_DEPTH` and `MAX_TAG_DEPTH` (256).
 
 ---
 
@@ -376,7 +380,7 @@ records friction, it does not change the contract above.
 These are conveniences, not contract gaps. None of them blocked a drawing
 that the model can express.
 
-### Bug found and fixed
+### Bugs found and fixed
 
 A tag whose role or ID was an empty string (`Tag { id: Some(""), .. }`)
 passed validation but `SceneBuilder` counts it as unnamed, so `build`
@@ -385,6 +389,14 @@ build that still changed the scene, against the promise in §4. Found by the
 mostly-valid fuzz profile, fixed in `check_tag` to require a non-empty role
 or ID exactly as `ContentTag::is_named` does, with regression cases in
 `tests/draw.rs` and `tests/hostile.rs`.
+
+The same promise broke for deep nesting, found reviewing that fix: with
+`Limits::depth` raised above 256, nested faded groups passed validation and
+then `SceneBuilder` refused the 257th layer (or tag) after the steps before
+it were encoded. `check` now caps the depth at `Limits::MAX_DEPTH`, one below
+the scene's bound to leave room for a step's own layer and tag;
+`tests/hostile.rs` builds the worst case at exactly that depth and refuses it
+one deeper, with the scene left empty.
 
 ### Renderer issue found (reported, not fixed)
 

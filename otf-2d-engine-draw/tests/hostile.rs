@@ -8,11 +8,12 @@
 
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, ClipShape, Color, Drawing, Extend, Fill, Limits, PathData, Point, Problem, Radius,
-    Resources, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
+    Affine, BlendMode, ClipShape, Color, Drawing, Extend, Fill, Fit, ImageRef, Limits, PathData,
+    Point, Problem, Radius, Resources, Sampling, Step, Stop, Stroke, Style, Tag, Vec2, build,
+    check,
 };
 use otf_2d_engine_geom::{PathBuilder, Rect};
-use otf_2d_engine_scene::Scene;
+use otf_2d_engine_scene::{MAX_LAYER_DEPTH, MAX_TAG_DEPTH, Scene};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 
 #[global_allocator]
@@ -151,6 +152,112 @@ fn limits_accept_exactly_the_limit_and_refuse_one_more() {
     let error = refused(&gradient(3), &limits);
     assert_eq!(error.field, "steps[0].style.fill.stops");
     assert_eq!(error.problem, Problem::TooMany { limit: 2 });
+}
+
+/// `levels` groups, each faded, clipped and tagged — a layer and a tag
+/// apiece — around a faded, clipped, tagged image: the most layers and tags
+/// a step can add at its depth.
+fn deepest(levels: usize) -> Drawing {
+    let mut step = Step::Image {
+        image: ImageRef::new(0),
+        x: 0.0,
+        y: 0.0,
+        width: 8.0,
+        height: 8.0,
+        fit: Fit::Fill,
+        radius: Radius::All(2.0),
+        opacity: 0.5,
+        sampling: Sampling::Nearest,
+        tag: Some(Tag::role("Figure")),
+    };
+    for _ in 0..levels {
+        step = Step::Group {
+            steps: vec![step],
+            transform: Affine::IDENTITY,
+            opacity: 0.5,
+            blend: BlendMode::SrcOver,
+            clip: Some(ClipShape::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 32.0,
+                height: 32.0,
+                radius: Radius::None,
+            }),
+            tag: Some(Tag::role("Div")),
+        };
+    }
+    drawing(vec![rect(0.0, 0.0, 4.0, 4.0), step])
+}
+
+#[test]
+fn a_raised_depth_limit_still_fits_the_scene() {
+    // The scene nests at most MAX_LAYER_DEPTH layers and MAX_TAG_DEPTH tags.
+    // However high a caller sets `depth`, check refuses what the scene would,
+    // before the first step is encoded.
+    let limits = Limits {
+        depth: 10_000,
+        ..Limits::default()
+    };
+    let images = [(4, 4)];
+    let resources = Resources::images(&images);
+    assert_eq!(
+        Limits::MAX_DEPTH,
+        MAX_LAYER_DEPTH.min(MAX_TAG_DEPTH) as usize - 1
+    );
+
+    let mut scene = Scene::new();
+    build(&deepest(Limits::MAX_DEPTH), &mut scene, &resources, &limits)
+        .expect("the deepest nesting the scene holds");
+
+    let mut scene = Scene::new();
+    let error = build(
+        &deepest(Limits::MAX_DEPTH + 1),
+        &mut scene,
+        &resources,
+        &limits,
+    )
+    .expect_err("one group deeper");
+    assert_eq!(
+        error.problem,
+        Problem::TooDeep {
+            limit: Limits::MAX_DEPTH
+        }
+    );
+    assert!(
+        error.field.starts_with("steps[1].steps[0]"),
+        "{}",
+        error.field
+    );
+    assert!(scene.is_empty(), "a refused drawing added to the scene");
+    assert_eq!(
+        check(&deepest(Limits::MAX_DEPTH + 1), &resources, &limits),
+        Err(error),
+        "check refuses what build refuses"
+    );
+
+    // Unlayered, untagged groups add nothing to the scene, but the cap is a
+    // plain count of groups: simple to state, and it holds for every kind.
+    let mut plain = rect(0.0, 0.0, 4.0, 4.0);
+    for _ in 0..=Limits::MAX_DEPTH {
+        plain = group(vec![plain]);
+    }
+    let error = refused(&drawing(vec![plain]), &limits);
+    assert_eq!(
+        error.problem,
+        Problem::TooDeep {
+            limit: Limits::MAX_DEPTH
+        }
+    );
+
+    // A limit below the cap is still the caller's.
+    let error = refused(
+        &deepest(3),
+        &Limits {
+            depth: 2,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(error.problem, Problem::TooDeep { limit: 2 });
 }
 
 // ------------------------------------------------------------ reuse

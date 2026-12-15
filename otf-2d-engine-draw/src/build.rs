@@ -7,8 +7,8 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join, Paint, PaintColor,
-    Scene, SceneBuilder, StopsRef, StrokeStyle,
+    ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join, MAX_LAYER_DEPTH,
+    MAX_TAG_DEPTH, Paint, PaintColor, Scene, SceneBuilder, StopsRef, StrokeStyle,
 };
 
 use std::borrow::Cow;
@@ -29,12 +29,29 @@ use crate::svg::{PathError, parse_path, parse_path_limited};
 pub struct Limits {
     /// Steps in the whole drawing, those inside groups included.
     pub steps: usize,
-    /// How deep groups may nest.
+    /// How deep groups may nest. Never more than [`Limits::MAX_DEPTH`],
+    /// whatever is set here.
     pub depth: usize,
     /// Commands in one path, a line's points included.
     pub path_commands: usize,
     /// Stops in one gradient.
     pub stops: usize,
+}
+
+impl Limits {
+    /// The deepest groups may nest, whatever [`Limits::depth`] says: one less
+    /// than the scene's [`MAX_LAYER_DEPTH`] and [`MAX_TAG_DEPTH`]. Each group
+    /// opens at most one layer and one tag, and a step inside the innermost
+    /// may open one more of each, so a drawing within it always fits the
+    /// scene and is never refused halfway through encoding.
+    pub const MAX_DEPTH: usize = {
+        let scene = if MAX_LAYER_DEPTH < MAX_TAG_DEPTH {
+            MAX_LAYER_DEPTH
+        } else {
+            MAX_TAG_DEPTH
+        };
+        scene as usize - 1
+    };
 }
 
 impl Default for Limits {
@@ -300,10 +317,9 @@ fn check_step(
             clip,
             tag,
         } => {
-            if depth >= limits.depth {
-                return Err(at.error(Problem::TooDeep {
-                    limit: limits.depth,
-                }));
+            let limit = limits.depth.min(Limits::MAX_DEPTH);
+            if depth >= limit {
+                return Err(at.error(Problem::TooDeep { limit }));
             }
             transform(*group_transform, &at.field("transform"))?;
             fraction(*opacity, &at.field("opacity"))?;

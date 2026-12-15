@@ -292,6 +292,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A raised `Limits::depth` no longer lets `build` fail halfway.** With
+  `depth` above 256, deeply nested faded, clipped or tagged groups passed
+  validation, then the scene refused the 257th layer or tag after earlier
+  steps had been encoded, leaving a partly built scene. `check` now caps
+  nesting at the new `Limits::MAX_DEPTH` (255: the scene's `MAX_LAYER_DEPTH`
+  and `MAX_TAG_DEPTH`, less one for a step's own layer and tag) and reports
+  `TooDeep` with that limit. Tests build the worst case — every group faded,
+  clipped and tagged around a faded, clipped, tagged image — at exactly 255
+  and refuse it at 256 with the scene untouched.
 - **An empty content tag was refused after part of the drawing was encoded.**
   A tag whose role or ID was `Some("")` passed drawing validation but
   `SceneBuilder` treats it as unnamed, so `build` could return an error with
