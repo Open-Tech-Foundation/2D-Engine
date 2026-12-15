@@ -534,6 +534,17 @@ pub struct GlyphOptions {
     pub variations: VariationsRef,
 }
 
+impl GlyphOptions {
+    /// The emboldening for a bold the font lacks, in em: what a front-end
+    /// asks for when it synthesises bold (D-94). The renderer draws any
+    /// amount; this is the one the engine's front-ends use.
+    pub const SYNTHETIC_BOLD: f32 = 0.02;
+
+    /// The shear tangent for an italic the font lacks, about 11.3°: what a
+    /// front-end asks for when it synthesises italic or oblique (D-94).
+    pub const SYNTHETIC_SKEW: f32 = 0.2;
+}
+
 impl Default for GlyphOptions {
     fn default() -> Self {
         Self {

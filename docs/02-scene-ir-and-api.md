@@ -549,6 +549,8 @@ pub struct GlyphOptions {
     pub hinting:        Hinting,        // v1: Hinting::None only
     pub synthetic_bold: f32,
     pub synthetic_skew: f32,            // Fake italic
+    // What a front-end asks for (D-94): GlyphOptions::SYNTHETIC_BOLD = 0.02 em,
+    // GlyphOptions::SYNTHETIC_SKEW = 0.2
     pub variations:     VariationsRef,  // Variable font axes (below)
 }
 ```

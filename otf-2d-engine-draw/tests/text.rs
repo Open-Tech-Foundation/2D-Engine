@@ -1022,14 +1022,39 @@ proptest! {
 
 #[test]
 fn a_variable_face_takes_its_weight_from_its_axis_and_a_static_one_is_emboldened() {
-    let bold = |family: &str, text: &str| {
+    let bold = |family: &str, text: &str| styled(family, text, 700.0, FontStyle::Normal);
+    let (options, variations) = bold("Noto Sans", "Hamburg");
+    assert_eq!(options.synthetic_bold, 0.0);
+    assert_eq!(variations, vec![700.0, 100.0]);
+    let (options, variations) = bold("Noto Sans Hebrew", "שלום");
+    assert_eq!(options.synthetic_bold, GlyphOptions::SYNTHETIC_BOLD);
+    assert!(variations.is_empty());
+}
+
+/// Synthesis asks for D-94's amounts, from the scene's constants: an
+/// upright face asked for italic is slanted by `SYNTHETIC_SKEW`, a bold
+/// asked of a regular face is widened by `SYNTHETIC_BOLD`, and a face that
+/// has the style asked for gets neither.
+#[test]
+fn synthesis_uses_the_amounts_d94_fixes() {
+    let (options, _) = styled("Noto Sans Hebrew", "שלום", 700.0, FontStyle::Italic);
+    assert_eq!(options.synthetic_bold, GlyphOptions::SYNTHETIC_BOLD);
+    assert_eq!(options.synthetic_skew, GlyphOptions::SYNTHETIC_SKEW);
+    let (options, _) = styled("Noto Sans Hebrew", "שלום", 400.0, FontStyle::Normal);
+    assert_eq!((options.synthetic_bold, options.synthetic_skew), (0.0, 0.0));
+}
+
+/// The options and variation values of the first glyph run of one box.
+fn styled(family: &str, text: &str, weight: f32, style: FontStyle) -> (GlyphOptions, Vec<f32>) {
+    {
         let mut drawing = Drawing::new(200.0, 40.0);
         drawing.steps.push(Step::Text(TextBox::new(
             text,
             0.0,
             0.0,
             FontSpec {
-                weight: 700.0,
+                weight,
+                style,
                 ..FontSpec::new(family, 16.0)
             },
             ink(),
@@ -1044,11 +1069,5 @@ fn a_variable_face_takes_its_weight_from_its_axis_and_a_static_one_is_emboldened
                 _ => None,
             })
             .expect("a run")
-    };
-    let (options, variations) = bold("Noto Sans", "Hamburg");
-    assert_eq!(options.synthetic_bold, 0.0);
-    assert_eq!(variations, vec![700.0, 100.0]);
-    let (options, variations) = bold("Noto Sans Hebrew", "שלום");
-    assert_eq!(options.synthetic_bold, 0.02);
-    assert!(variations.is_empty());
+    }
 }

@@ -554,3 +554,13 @@ fn an_image_paint_names_its_interned_transform() {
         Affine::IDENTITY
     );
 }
+
+/// D-94 fixes the amounts a front-end asks for when it synthesises a style
+/// a face lacks; the constants are the only place they are written.
+#[test]
+fn synthetic_style_amounts_are_d94s() {
+    assert_eq!(GlyphOptions::SYNTHETIC_BOLD, 0.02);
+    assert_eq!(GlyphOptions::SYNTHETIC_SKEW, 0.2);
+    assert_eq!(GlyphOptions::default().synthetic_bold, 0.0);
+    assert_eq!(GlyphOptions::default().synthetic_skew, 0.0);
+}

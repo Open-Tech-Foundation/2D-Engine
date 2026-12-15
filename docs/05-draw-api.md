@@ -334,11 +334,12 @@ revisited before the crate is published.
   error at `font.families`. Characters no face covers are not an error:
   they draw as the font's missing-glyph box, and `measure_text` reports
   their byte ranges.
-- **Synthesis** follows Typeset, so the organisation's fake styles look the
-  same: a weight of 600 or more on a face of 500 or less without a `wght`
-  axis is emboldened by 0.02 em; italic or oblique on an upright face
-  without `slnt` or `ital` is slanted by a shear of 0.2. A variable face
-  takes its weight from its axis instead.
+- **Synthesis.** A weight of 600 or more on a face of 500 or less without
+  a `wght` axis is emboldened; italic or oblique on an upright face without
+  `slnt` or `ital` is slanted. The amounts are D-94's, used through
+  `GlyphOptions::SYNTHETIC_BOLD` (0.02 em) and `GlyphOptions::SYNTHETIC_SKEW`
+  (0.2); draw defines none of its own. A variable face takes its weight
+  from its axis instead.
 - **The box.** `width` and `height` are its outer size, padding included
   (CSS `border-box`); without them it fits its text. A width that leaves
   no room inside the padding is an error. `valign` places the text in a

@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publish at 0.x.
 - Two invariant gates: no core crate depends on a front-end (Doc 02 §1),
   and the SVG writer reads no arena record (D-96).
+- `GlyphOptions::SYNTHETIC_BOLD` (0.02 em) and
+  `GlyphOptions::SYNTHETIC_SKEW` (0.2) in the scene: the amounts a front-end
+  asks for when it synthesises a bold or italic a face lacks, now fixed in
+  D-94. The drawing API's text uses them instead of copies of its own.
 - Text boxes in `otf-2d-engine-draw` (DA.4): `Step::Text(TextBox)` wraps
   to a width, cuts at `max_lines` with an optional ellipsis, aligns across
   and down its box, sets right-to-left and complex scripts such as Tamil,

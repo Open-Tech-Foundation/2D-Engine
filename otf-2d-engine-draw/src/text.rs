@@ -25,14 +25,6 @@ use crate::resources::Resources;
 /// What an ellipsis is drawn with.
 const ELLIPSIS: &str = "\u{2026}";
 
-/// Emboldening for a bold asked of a face that is not bold, in em: what
-/// Typeset draws, so the organisation's fake bold looks the same.
-const SYNTHETIC_BOLD: f32 = 0.02;
-
-/// Slant for an italic asked of an upright face, as a shear tangent
-/// (about 11°), as Typeset draws it.
-const SYNTHETIC_SKEW: f32 = 0.2;
-
 /// A face of a box's font stack, as it is drawn.
 pub(crate) struct Face {
     /// The face's place in the collection, as the scene names it.
@@ -409,12 +401,12 @@ fn draw_runs(
         };
         let glyph_options = GlyphOptions {
             synthetic_bold: if face.synthetic_bold {
-                SYNTHETIC_BOLD
+                GlyphOptions::SYNTHETIC_BOLD
             } else {
                 0.0
             },
             synthetic_skew: if face.synthetic_italic {
-                SYNTHETIC_SKEW
+                GlyphOptions::SYNTHETIC_SKEW
             } else {
                 0.0
             },
@@ -454,7 +446,7 @@ fn outlines(text: &TextBox, laid: &Laid) -> Path {
             continue;
         };
         let skew = if face.synthetic_italic {
-            SYNTHETIC_SKEW
+            GlyphOptions::SYNTHETIC_SKEW
         } else {
             0.0
         };
