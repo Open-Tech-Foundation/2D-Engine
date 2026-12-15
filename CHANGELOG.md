@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `otf-2d-engine-svg`, a new front-end crate: `render_svg` writes a scene
+  as an SVG 1.1 string, the vector counterpart of `otf-pdf-write` (TF.3,
+  D-96). It writes paths with their fill rule; strokes with dashes, caps,
+  joins and miter limits; solid colours, with CMYK and spot inks as their
+  sRGB values; linear and radial gradients; clips; layers with opacity;
+  transforms; images as `data:` URIs with their PNG or JPEG bytes passed
+  through; glyph runs as outline paths from `otf-fonts-core`; and content
+  tags as groups with an ID, a language and a `<title>`. What SVG 1.1
+  cannot express — blend modes, overprint, image paints, different start
+  and end caps, a focal point outside its circle, colour glyphs, tag
+  roles — is an error, never dropped. The same scene gives the same bytes,
+  every value is escaped, and the document has no script, event attribute
+  or external reference. Every golden corpus (geometry, layers, images,
+  text, draw) is written to SVG and rendered back within the parity
+  tolerance, and a proptest fuzz target writes random scenes. Ready to
+  publish at 0.x.
+- Two invariant gates: no core crate depends on a front-end (Doc 02 §1),
+  and the SVG writer reads no arena record (D-96).
+
 ### Changed
 
 - The workspace uses `otf-fonts-core` 0.6 (was 0.5), so the engine and
@@ -22,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two rectangles wound the same way (a page border, as Typeset draws one)
   was filled solid wherever a 256-pixel tile fell inside it. Non-zero
   fills are unchanged, and so is speed.
+- The vector read interface documented `DrawItem::Image` as drawn into the
+  unit square; it is drawn into its own rectangle `[0, w] × [0, h]` in
+  image space, as Doc 02 and the renderer have it. Only the comment
+  changed.
 - A glyph could vanish from a cached render (I-6). When the glyph atlas
   compacted, it could drop a glyph this frame had already placed, and the
   renderer then skipped it; whether it happened depended on hash-map order,

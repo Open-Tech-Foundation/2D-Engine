@@ -8,6 +8,7 @@ members = [
     "otf-2d-engine-cpu",
     "otf-2d-engine-cache",
     "otf-2d-engine-draw",
+    "otf-2d-engine-svg",
     "otf-2d-engine",
     "otf-2d-engine-testing",
     "otf-2d-engine-bench",
@@ -40,6 +41,8 @@ png = "0.18"
 otf-fonts-core = { version = "0.6", default-features = false }
 criterion = { version = "0.7", default-features = false }
 proptest = "1"
+# Checks that the SVG writer's output is well-formed XML.
+roxmltree = "0.21"
 tiny-skia = "0.11"
 # The M3 gate's SVG corpus (D-88): usvg parses each file, resvg renders the
 # reference. No text, fonts or raster images.

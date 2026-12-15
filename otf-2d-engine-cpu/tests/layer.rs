@@ -9,6 +9,8 @@
 //! draw inside it paints beyond rounding.
 
 mod support;
+mod svg_round_trip;
+mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
@@ -521,21 +523,26 @@ fn bypassing_caches_changes_no_byte() {
 
 // ------------------------------------------------------------ golden cases
 
+/// A case's name and builder, kept so the SVG round trip can read it.
+type Case = (&'static str, fn(&mut SceneBuilder<'_>));
+
 macro_rules! golden_cases {
-    ($suite:expr; $( $name:ident = $build:expr; )*) => {
+    ($suite:expr, $cases:expr; $( $name:ident = $build:expr; )*) => {
         $(
             fn $name(_bypass_caches: bool) -> Result<Image, String> {
                 render_case(SIZE, SIZE, $build)
             }
             $suite.register(GoldenCase::new(stringify!($name), $name));
+            let build: fn(&mut SceneBuilder<'_>) = $build;
+            $cases.push((stringify!($name), build));
         )*
     };
 }
 
-#[test]
-fn layer_golden_corpus() {
+fn corpus() -> (GoldenSuite, Vec<Case>) {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
-    golden_cases! { suite;
+    let mut cases: Vec<Case> = Vec::new();
+    golden_cases! { suite, cases;
         layer_group_opacity = |sb: &mut SceneBuilder<'_>| {
             fill(sb, &ink(), &rect(0.0, 40.0, 96.0, 56.0));
             layer(sb, 0.55, None);
@@ -586,6 +593,24 @@ fn layer_golden_corpus() {
             pop(sb);
         };
     }
+    (suite, cases)
+}
+
+#[test]
+fn layer_golden_corpus() {
+    let (suite, _) = corpus();
     assert_eq!(suite.len(), 6);
     suite.run_or_panic();
+}
+
+/// Every layer golden, written to SVG and rendered back, matches its own
+/// render within the parity tolerance (`svg_round_trip`).
+#[test]
+fn the_layer_goldens_survive_svg() {
+    let (_, cases) = corpus();
+    for (name, build) in cases {
+        let scene = svg_round_trip::pixel_scene(build);
+        svg_round_trip::round_trip(&scene, SIZE, SIZE, &Default::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
 }

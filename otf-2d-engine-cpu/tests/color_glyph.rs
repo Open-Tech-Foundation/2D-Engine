@@ -5,6 +5,8 @@
 //! red, green, half-transparent blue and yellow.
 
 mod support;
+mod svg_round_trip;
+mod usvg_scene;
 
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::otf_fonts_core::Font;
@@ -613,4 +615,19 @@ fn a_steady_state_colour_glyph_frame_allocates_nothing() {
         0,
         "painting colour glyphs again allocated"
     );
+}
+
+/// The SVG writer writes glyphs as outlines only, so the colour-glyph
+/// sheet is refused, naming a colour glyph, rather than written in the
+/// text colour.
+#[test]
+fn the_svg_writer_refuses_colour_glyphs() {
+    let fonts = registry();
+    let scene = svg_round_trip::pixel_scene(|sb| sheet(sb, 1.0));
+    let lent = svg_round_trip::Lent {
+        fonts: Some(&fonts),
+        ..Default::default()
+    };
+    let error = svg_round_trip::write(&scene, 610, 110, &lent).expect_err("refused");
+    assert!(error.contains("colour glyph"), "{error}");
 }

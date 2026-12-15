@@ -15,6 +15,11 @@ use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
 use proptest::prelude::*;
 
+#[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
+mod svg_round_trip;
+#[path = "../../otf-2d-engine-cpu/tests/usvg_scene/mod.rs"]
+mod usvg_scene;
+
 fn rgb(text: &str) -> Color {
     match parse_color(text) {
         Ok(Ink::Rgb(color)) => color,
@@ -563,6 +568,22 @@ proptest! {
 // ------------------------------------------------------------ golden
 
 fn icons(_bypass_caches: bool) -> Result<Image, String> {
+    let mut scene = Scene::new();
+    build(
+        &icons_drawing(),
+        &mut scene,
+        &Resources::NONE,
+        &Limits::default(),
+    )
+    .map_err(|e| e.to_string())?;
+    let mut pixmap = Pixmap::new(96, 96, PixelFormat::Rgba8Premul);
+    CpuRenderer::new()
+        .render(&scene, &mut pixmap.as_target(), &RenderParams::new(96, 96))
+        .map_err(|e| e.to_string())?;
+    Image::from_rgba8(96, 96, pixmap.into_data()).map_err(|e| e.to_string())
+}
+
+fn icons_drawing() -> Drawing {
     // A heart from arcs and curves, a rounded tick from relative lines, and
     // a ring from two arcs with even-looking non-zero winding.
     let mut drawing = Drawing::new(96.0, 96.0);
@@ -594,13 +615,23 @@ fn icons(_bypass_caches: bool) -> Result<Image, String> {
         data: PathData::Path(rect),
         style: Style::fill(parse_color("rgb(250 204 21 / 70%)").unwrap()),
     });
-    let mut scene = Scene::new();
-    build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).map_err(|e| e.to_string())?;
-    let mut pixmap = Pixmap::new(96, 96, PixelFormat::Rgba8Premul);
-    CpuRenderer::new()
-        .render(&scene, &mut pixmap.as_target(), &RenderParams::new(96, 96))
-        .map_err(|e| e.to_string())?;
-    Image::from_rgba8(96, 96, pixmap.into_data()).map_err(|e| e.to_string())
+    drawing
+}
+
+/// The parsed paths and CSS colours, written to SVG and rendered back,
+/// match their own render within the parity tolerance (cpu's
+/// `svg_round_trip`).
+#[test]
+fn the_parse_golden_survives_svg() {
+    let mut scene = Scene::with_unit(otf_2d_engine_scene::SceneUnit::Pixel);
+    build(
+        &icons_drawing(),
+        &mut scene,
+        &Resources::NONE,
+        &Limits::default(),
+    )
+    .expect("build");
+    svg_round_trip::round_trip(&scene, 96, 96, &Default::default()).expect("round trip");
 }
 
 #[test]

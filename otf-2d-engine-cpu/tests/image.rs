@@ -8,6 +8,8 @@
 //! allocates nothing, and no transform makes the sampler panic.
 
 mod support;
+mod svg_round_trip;
+mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
@@ -198,20 +200,30 @@ fn turned(scale: f64, radians: f64) -> Affine {
         .then(translate(28.0, 28.0))
 }
 
+/// A case's name and builder, kept so the SVG round trip can read it.
+type Case = (&'static str, fn(&mut SceneBuilder<'_>));
+
 macro_rules! golden_cases {
-    ($suite:expr; $( $name:ident = $build:expr; )*) => {
+    ($suite:expr, $cases:expr; $( $name:ident = $build:expr; )*) => {
         $(
             fn $name(_bypass_caches: bool) -> Result<Image, String> {
                 golden($build)
             }
             $suite.register(GoldenCase::new(stringify!($name), $name));
+            let build: fn(&mut SceneBuilder<'_>) = $build;
+            $cases.push((stringify!($name), build));
         )*
     };
 }
 
 fn suite() -> GoldenSuite {
+    corpus().0
+}
+
+fn corpus() -> (GoldenSuite, Vec<Case>) {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
-    golden_cases! { suite;
+    let mut cases: Vec<Case> = Vec::new();
+    golden_cases! { suite, cases;
         image_identity = |sb: &mut SceneBuilder<'_>| {
             both_samplers(sb, Affine::IDENTITY);
         };
@@ -300,7 +312,70 @@ fn suite() -> GoldenSuite {
             }
         };
     }
-    suite
+    (suite, cases)
+}
+
+/// The test picture as a PNG file, straight alpha: what a caller hands the
+/// SVG writer for the same image.
+fn texture_png(translucent: bool) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((TEX * TEX * 4) as usize);
+    for y in 0..TEX {
+        for x in 0..TEX {
+            let cross = x == TEX / 2 || y == TEX / 2;
+            let (r, g, b) = if cross {
+                (20, 24, 30)
+            } else {
+                (
+                    (x * 16 + 8) as u8,
+                    (y * 16 + 8) as u8,
+                    (255 - (x + y) * 8) as u8,
+                )
+            };
+            let a = if translucent {
+                [255, 192, 128, 64, 0][((x + y) % 5) as usize]
+            } else {
+                255
+            };
+            rgba.extend([r, g, b, a]);
+        }
+    }
+    svg_round_trip::png(TEX, TEX, &rgba)
+}
+
+/// Every image golden, written to SVG with the pictures as PNG files and
+/// rendered back, matches its own render within the parity tolerance
+/// (`svg_round_trip`). An image paint has no SVG 1.1 form the writer uses,
+/// so those two cases are refused, by name.
+#[test]
+fn the_image_goldens_survive_svg() {
+    let textures = Textures::new();
+    let views = textures.views();
+    let (opaque, translucent) = (texture_png(false), texture_png(true));
+    let lent = svg_round_trip::Lent {
+        fonts: None,
+        images: Some(&views),
+        files: vec![
+            otf_2d_engine_svg::EncodedImage::new(&opaque, TEX, TEX),
+            otf_2d_engine_svg::EncodedImage::new(&translucent, TEX, TEX),
+            otf_2d_engine_svg::EncodedImage::new(&opaque, TEX, TEX),
+        ],
+        ..Default::default()
+    };
+    let refused = ["image_paint_fills_a_star", "image_paint_strokes_a_path"];
+    let (_, cases) = corpus();
+    for (name, build) in cases {
+        let scene = svg_round_trip::pixel_scene(build);
+        let result = svg_round_trip::round_trip(&scene, GOLDEN_W, GOLDEN_H, &lent);
+        if refused.contains(&name) {
+            let error = result.expect_err(name);
+            assert!(
+                error.contains("a path painted with an image"),
+                "{name}: {error}"
+            );
+        } else {
+            result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
 }
 
 #[test]

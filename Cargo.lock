@@ -505,9 +505,12 @@ dependencies = [
  "otf-2d-engine-geom",
  "otf-2d-engine-raster",
  "otf-2d-engine-scene",
+ "otf-2d-engine-svg",
  "otf-2d-engine-testing",
+ "png 0.18.1",
  "proptest",
  "resvg",
+ "roxmltree",
  "static_assertions",
  "tiny-skia 0.11.4",
 ]
@@ -519,9 +522,14 @@ dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-cpu",
  "otf-2d-engine-geom",
+ "otf-2d-engine-raster",
  "otf-2d-engine-scene",
+ "otf-2d-engine-svg",
  "otf-2d-engine-testing",
+ "png 0.18.1",
  "proptest",
+ "resvg",
+ "roxmltree",
  "static_assertions",
 ]
 
@@ -555,6 +563,19 @@ dependencies = [
  "otf-2d-engine-testing",
  "proptest",
  "static_assertions",
+]
+
+[[package]]
+name = "otf-2d-engine-svg"
+version = "0.2.0"
+dependencies = [
+ "otf-2d-engine-color",
+ "otf-2d-engine-geom",
+ "otf-2d-engine-scene",
+ "otf-2d-engine-testing",
+ "otf-fonts-core",
+ "proptest",
+ "roxmltree",
 ]
 
 [[package]]
