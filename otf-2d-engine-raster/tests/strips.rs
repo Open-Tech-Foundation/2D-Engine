@@ -281,6 +281,40 @@ fn the_two_fill_rules_disagree_where_they_should() {
     assert_eq!(even_odd.image[only_first], 255);
 }
 
+/// A ring of two rectangles wound the same way, wide enough that whole
+/// tiles inside it are touched by no edge. Those tiles are constant spans
+/// carrying winding 2: inside under non-zero, outside under even-odd. They
+/// used to be filled under both rules (reported from Typeset: a page border
+/// filled solid between x = 256 and 768).
+#[test]
+fn even_odd_leaves_untouched_tiles_inside_a_ring_empty() {
+    let mut segments = rect(2.0, 2.0, 94.0, 30.0);
+    segments.extend(rect(4.0, 4.0, 92.0, 28.0));
+    let surface = SurfaceSize::new(96, 32);
+    let geometry = TileGeometry::new(8, 4);
+
+    let even_odd = rasterize(&segments, FillRule::EvenOdd, surface, geometry);
+    let non_zero = rasterize(&segments, FillRule::NonZero, surface, geometry);
+    for y in 4..28 {
+        for x in 4..92 {
+            let at = (y * 96 + x) as usize;
+            assert_eq!(even_odd.image[at], 0, "even-odd fills ({x}, {y})");
+            assert_eq!(non_zero.image[at], 255, "non-zero misses ({x}, {y})");
+        }
+    }
+    for (x, y) in [(2, 2), (3, 16), (93, 16), (50, 29)] {
+        let at = (y * 96 + x) as usize;
+        assert_eq!(even_odd.image[at], 255, "even-odd misses the ring at ({x}, {y})");
+    }
+    // Three winding levels: 1 and 3 inside, 2 outside.
+    let mut segments = rect(2.0, 2.0, 94.0, 30.0);
+    segments.extend(rect(4.0, 4.0, 92.0, 28.0));
+    segments.extend(rect(6.0, 6.0, 90.0, 26.0));
+    let three = rasterize(&segments, FillRule::EvenOdd, surface, geometry);
+    assert_eq!(three.image[(16 * 96 + 48) as usize], 255, "winding 3 is inside");
+    assert_eq!(three.image[(5 * 96 + 48) as usize], 0, "winding 2 is outside");
+}
+
 #[test]
 fn a_reversed_subpath_cuts_a_hole_under_the_non_zero_rule() {
     let mut segments = rect(4.0, 4.0, 28.0, 28.0);

@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test passes unchanged, including the text golden corpus and the colour
   glyph tests.
 
+### Fixed
+
+- An even-odd fill no longer paints solid across whole tiles that lie
+  where the winding number is even. Spans between edges took their
+  coverage by the non-zero rule whatever the draw's rule was, so a ring of
+  two rectangles wound the same way (a page border, as Typeset draws one)
+  was filled solid wherever a 256-pixel tile fell inside it. Non-zero
+  fills are unchanged, and so is speed.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
