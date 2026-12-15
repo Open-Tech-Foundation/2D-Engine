@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publish at 0.x.
 - Two invariant gates: no core crate depends on a front-end (Doc 02 §1),
   and the SVG writer reads no arena record (D-96).
+- The test kit has two more fonts from the Fonts corpus: Noto Sans Hebrew
+  (right to left) and Noto Sans Tamil.
 
 ### Changed
 

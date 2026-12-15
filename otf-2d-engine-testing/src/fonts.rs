@@ -8,6 +8,8 @@
 //!   variable) and two `CPAL` palettes; and `NotoSansVF-ColrDamaged.ttf`,
 //!   its twin with a paint cycle (`r`) and a too-deep graph (`u`), from
 //!   `crates/otf-fonts-core/tests/fixtures`.
+//! - `NotoSansHebrew-Regular.ttf`: TrueType, static, Hebrew (right to left).
+//! - `NotoSansTamil-Regular.ttf`: TrueType, static, Tamil shaping.
 
 use std::sync::Arc;
 
@@ -27,6 +29,11 @@ pub const CFF2_VARIABLE: &str = "Cantarell-VF.otf";
 pub const COLR: &str = "NotoSansVF-Colr.ttf";
 /// [`COLR`] with damaged paint graphs: r is a cycle, u nests too deep.
 pub const COLR_DAMAGED: &str = "NotoSansVF-ColrDamaged.ttf";
+
+/// A static TrueType font for Hebrew, set right to left.
+pub const HEBREW: &str = "NotoSansHebrew-Regular.ttf";
+/// A static TrueType font for Tamil, whose shaping reorders and stacks.
+pub const TAMIL: &str = "NotoSansTamil-Regular.ttf";
 
 /// The bytes of a test font by file name.
 pub fn bytes(name: &str) -> Arc<[u8]> {
