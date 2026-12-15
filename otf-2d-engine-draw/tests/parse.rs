@@ -120,6 +120,140 @@ fn device_cmyk_is_a_print_colour() {
     assert_eq!("cyan".parse::<Ink>(), Ok(Ink::Rgb(rgb("#0ff"))));
 }
 
+fn near(a: Color, b: Color, tolerance: f32) -> bool {
+    let (a, b) = (a.to_premul(), b.to_premul());
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() < tolerance)
+}
+
+#[test]
+fn oklab_and_oklch_land_on_the_srgb_colour_they_name() {
+    // References from sRGB through Ottosson's *forward* matrices, to six
+    // places: the parser runs the inverse, so this checks one against the
+    // other. Six places of Oklab are about 1e-5 of linear light.
+    for (oklab, oklch, srgb) in [
+        (
+            "oklab(0.627955 0.224863 0.125846)",
+            "oklch(0.627955 0.257683 29.233885)",
+            "red",
+        ),
+        (
+            "oklab(0.866440 -0.233888 0.179498)",
+            "oklch(0.866440 0.294827 142.495339)",
+            "lime",
+        ),
+        (
+            "oklab(0.452014 -0.032457 -0.311528)",
+            "oklch(0.452014 0.313214 264.052021)",
+            "blue",
+        ),
+        (
+            "oklab(0.440272 0.088177 -0.133864)",
+            "oklch(0.440272 0.160296 303.372990)",
+            "rebeccapurple",
+        ),
+    ] {
+        assert!(near(rgb(oklab), rgb(srgb), 1e-4), "{oklab} is {srgb}");
+        assert!(near(rgb(oklch), rgb(srgb), 1e-4), "{oklch} is {srgb}");
+        assert_eq!(rgb(oklab).space, rgb(srgb).space);
+    }
+    assert!(close(rgb("oklab(1 0 0)"), Color::WHITE));
+    assert!(close(rgb("oklch(100% 0 0)"), Color::WHITE));
+    assert_eq!(rgb("oklab(0 0 0)"), Color::BLACK);
+    assert_eq!(rgb("oklch(0 0 0)"), Color::BLACK);
+}
+
+#[test]
+fn tailwind_v4_palette_entries_match_their_hex_fallbacks() {
+    // Tailwind v4 defines its palette in `oklch()` and publishes the nearest
+    // 8-bit sRGB beside each entry.
+    for (text, hex) in [
+        ("oklch(63.7% 0.237 25.331)", [0xfb, 0x2c, 0x36, 0xff]), // red-500
+        ("oklch(62.3% 0.214 259.815)", [0x2b, 0x7f, 0xff, 0xff]), // blue-500
+        ("oklch(72.3% 0.219 149.579)", [0x00, 0xc9, 0x50, 0xff]), // green-500
+        ("oklch(20.8% 0.042 265.755)", [0x0f, 0x17, 0x2b, 0xff]), // slate-900
+    ] {
+        assert_eq!(rgb(text).to_srgb8(), hex, "{text}");
+    }
+}
+
+#[test]
+fn a_colour_outside_srgb_keeps_its_extended_components() {
+    // Tailwind's green-500 and blue-500 lie just outside sRGB. The parser
+    // keeps them in extended sRGB (D-87); only an 8-bit target clamps.
+    let green = rgb("oklch(72.3% 0.219 149.579)").to_straight();
+    assert!(green[0] < -0.03, "red below zero: {green:?}");
+    let blue = rgb("oklch(62.3% 0.214 259.815)").to_straight();
+    assert!(blue[2] > 1.05, "blue above one: {blue:?}");
+}
+
+#[test]
+fn an_out_of_gamut_oklch_fill_draws_clamped_into_8_bits() {
+    // End to end: the extended colour passes validation and encodes; an
+    // 8-bit target receives Tailwind's own fallback bytes, clamped, and a
+    // float target keeps the negative red.
+    let mut drawing = Drawing::new(8.0, 8.0);
+    drawing.steps.push(Step::Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 8.0,
+        height: 8.0,
+        radius: otf_2d_engine_draw::Radius::None,
+        style: Style::fill(rgb("oklch(72.3% 0.219 149.579)")),
+    });
+    let mut scene = Scene::new();
+    build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).unwrap();
+    let mut pixmap = Pixmap::new(8, 8, PixelFormat::Rgba8Premul);
+    CpuRenderer::new()
+        .render(&scene, &mut pixmap.as_target(), &RenderParams::new(8, 8))
+        .unwrap();
+    // Blue is 80.48 of 255 exactly, close to the rounding edge, where the
+    // renderer's 8-bit encoder may land one code from `to_srgb8`.
+    let got = pixmap.pixel(4, 4).unwrap();
+    for (got, want) in got.iter().zip([0x00u8, 0xc9, 0x50, 0xff]) {
+        assert!(got.abs_diff(want) <= 1, "{got:?}");
+    }
+    let mut float = Pixmap::new(8, 8, PixelFormat::Rgba32FPremul);
+    CpuRenderer::new()
+        .render(&scene, &mut float.as_target(), &RenderParams::new(8, 8))
+        .unwrap();
+    let pixel = float.pixel_f32(4, 4).unwrap();
+    assert!(pixel[0] < -0.03, "{pixel:?}");
+}
+
+#[test]
+fn oklab_and_oklch_read_every_css_spelling() {
+    let base = rgb("oklch(0.6 0.15 30)");
+    for text in [
+        "oklch(60% 0.15 30)",
+        "oklch(0.6 37.5% 30)",
+        "oklch(0.6 0.15 30deg)",
+        "oklch(0.6 0.15 0.0833333333333turn)",
+        "oklch(0.6 0.15 390)",
+        "oklch(0.6 0.15 -330)",
+        "OKLCH(0.6 0.15 30 / 1)",
+        "  oklch( 0.6  0.15  30 / 100% )  ",
+    ] {
+        assert!(near(rgb(text), base, 1e-6), "{text}");
+    }
+    // Lightness clamps to 0..=1, chroma at zero; a and b do not clamp.
+    assert_eq!(rgb("oklch(150% 0 0)"), rgb("oklch(1 0 0)"));
+    assert_eq!(rgb("oklab(-0.5 0 0)"), Color::BLACK);
+    assert_eq!(rgb("oklch(0.5 -0.1 40)"), rgb("oklch(0.5 0 0)"));
+    assert!(near(
+        rgb("oklab(0.6 100% -50%)"),
+        rgb("oklab(0.6 0.4 -0.2)"),
+        1e-6
+    ));
+    // `none` is zero, and a gray has no hue to matter.
+    assert_eq!(rgb("oklch(0.5 none 200)"), rgb("oklch(0.5 0 0)"));
+    assert_eq!(rgb("oklch(0.6 0.15 none)"), rgb("oklch(0.6 0.15 0)"));
+    assert_eq!(rgb("oklab(0.5 none none)"), rgb("oklab(0.5 0 0)"));
+    // Alpha, as in `rgb()`: a byte-valued alpha is that byte's.
+    assert_eq!(rgb("oklch(0.6 0.15 30 / 50%)").a, 0.5);
+    assert_eq!(rgb("oklab(0.6 0.1 0.1 / 0.2)").a, rgb("#0000ff33").a);
+    assert_eq!(rgb("oklab(0.6 0.1 0.1 / 7)").a, 1.0, "alpha clamps");
+}
+
 #[test]
 fn a_bad_colour_says_where() {
     for (text, offset, reason) in [
@@ -140,6 +274,26 @@ fn a_bad_colour_says_where() {
         ("hsl(10% 50% 50%)", 4, "a hue is a number or an angle"),
         ("device-cmyk(1 2 3)", 12, "expected 4 components"),
         ("lab(50 0 0)", 0, "unknown colour function"),
+        ("oklab(0.5, 0, 0)", 6, "takes no commas"),
+        ("oklch(0.5, 0.1, 30)", 6, "takes no commas"),
+        ("oklch(0.5 0.1)", 6, "expected 3 components"),
+        ("oklch(0.5 0.1 30% )", 14, "a hue is a number or an angle"),
+        (
+            "oklab(0.5deg 0 0)",
+            6,
+            "an angle where a number or percentage belongs",
+        ),
+        (
+            "oklch(0.5 1turn 0)",
+            10,
+            "an angle where a number or percentage belongs",
+        ),
+        ("oklab(0.5 1e30 0)", 6, "a colour too far outside any gamut"),
+        (
+            "oklch(0.5 1e300 0)",
+            6,
+            "a colour too far outside any gamut",
+        ),
         ("blurple", 0, "unknown colour name"),
         ("currentcolor", 0, "unknown colour name"),
     ] {
@@ -379,7 +533,7 @@ proptest! {
     }
 
     #[test]
-    fn no_colour_like_string_panics(text in "(#|rgb\\(|hsl\\(|device-cmyk\\()[0-9a-f.,/% +-eEdgrntu]{0,20}\\)?") {
+    fn no_colour_like_string_panics(text in "(#|rgb\\(|hsl\\(|oklab\\(|oklch\\(|device-cmyk\\()[0-9a-f.,/% +-eEdgrntu]{0,20}\\)?") {
         let _ = parse_color(&text);
     }
 

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`oklab()` and `oklch()` in `parse_color`.** CSS Color 4's Oklab
+  notations, which Tailwind v4 writes its palette in: lightness as a number
+  or percentage (clamped to `0..=1`), `a`, `b` and chroma as numbers or
+  percentages of 0.4, hue in degrees or any angle unit, `none`, and `/ alpha`;
+  the comma syntax is refused, as CSS refuses it. The colour converts through
+  Ottosson's matrices to linear sRGB, and one outside sRGB keeps its extended
+  components (D-87), clamped only when an 8-bit target is written. Tests
+  check the conversion against references computed through the forward
+  matrices, four Tailwind v4 entries against their published hex fallbacks,
+  every spelling, the errors, and an out-of-gamut fill rendered into 8-bit
+  and float targets.
 - **Drawing API first-use notes.** Doc 05 §9 records what building the
   gallery and the test suites revealed: the group/list/point/gradient
   boilerplate that convenience constructors would remove, the image step's

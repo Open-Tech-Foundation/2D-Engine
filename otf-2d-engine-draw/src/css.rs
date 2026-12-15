@@ -1,9 +1,10 @@
 //! CSS colour syntax (Doc 05 DQ-2): what a JS caller writes for a fill.
 //!
 //! `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()`, `hsl()`/`hsla()`
-//! in both the comma and the space syntax, the named colours and
-//! `transparent`, and CSS Color 5 `device-cmyk()` for print. Canvas 2D's
-//! `fillStyle` takes the same strings.
+//! in both the comma and the space syntax, CSS Color 4 `oklab()` and
+//! `oklch()` (Tailwind v4's palette), the named colours and `transparent`,
+//! and CSS Color 5 `device-cmyk()` for print. Canvas 2D's `fillStyle` takes
+//! the same strings.
 
 use core::fmt;
 use core::str::FromStr;
@@ -32,8 +33,10 @@ impl std::error::Error for SyntaxError {}
 /// Parses a CSS colour. `device-cmyk()` gives [`Ink::Cmyk`]; everything else
 /// gives [`Ink::Rgb`] in sRGB.
 ///
-/// Out-of-range components are clamped, as CSS clamps them.
-/// `currentcolor` and the system colours need a context this crate does not
+/// Out-of-range components are clamped, as CSS clamps them. An `oklab()` or
+/// `oklch()` colour outside the sRGB gamut is not: it keeps its linear sRGB
+/// components outside `0..=1` (extended sRGB, D-87), and a pixel is clamped
+/// only when it is written to an 8-bit target. `currentcolor` and the system colours need a context this crate does not
 /// have, and are errors.
 pub fn parse_color(text: &str) -> Result<Ink, SyntaxError> {
     let start = text.len() - text.trim_start().len();
@@ -60,6 +63,8 @@ pub fn parse_color(text: &str) -> Result<Ink, SyntaxError> {
         return match name.as_str() {
             "rgb" | "rgba" => rgb(&args).map(Ink::Rgb),
             "hsl" | "hsla" => hsl(&args).map(Ink::Rgb),
+            "oklab" => oklab(&args).map(Ink::Rgb),
+            "oklch" => oklch(&args).map(Ink::Rgb),
             "device-cmyk" => cmyk(&args).map(Ink::Cmyk),
             _ => Err(SyntaxError {
                 offset: start,
@@ -152,6 +157,9 @@ enum Unit {
 struct Args {
     components: Vec<Arg>,
     alpha: Option<Arg>,
+    /// Written in the legacy comma syntax, which CSS Color 4 gives only
+    /// `rgb()` and `hsl()`.
+    legacy: bool,
     /// Just inside the `(`, for errors about the count.
     offset: usize,
 }
@@ -205,6 +213,7 @@ impl Args {
             return Ok(Args {
                 components: values,
                 alpha: alpha.flatten(),
+                legacy: true,
                 offset,
             });
         }
@@ -214,6 +223,7 @@ impl Args {
                 Ok(Args {
                     components: values,
                     alpha,
+                    legacy: false,
                     offset,
                 })
             }
@@ -221,6 +231,7 @@ impl Args {
             None => Ok(Args {
                 components: values,
                 alpha: None,
+                legacy: false,
                 offset,
             }),
         }
@@ -373,13 +384,18 @@ fn srgb_color(r: f64, g: f64, b: f64, alpha: f32) -> Color {
             srgb_to_linear(c as f32)
         }
     };
+    Color::from_rgba_f32(linear(r), linear(g), linear(b), snap_alpha(alpha))
+}
+
+/// An alpha that is a whole byte becomes that byte's value exactly, so
+/// `/ 0.2` and a hex `33` agree.
+fn snap_alpha(alpha: f32) -> f32 {
     let alpha_byte = alpha * 255.0;
-    let alpha = if (alpha_byte - alpha_byte.round()).abs() < 1e-4 {
+    if (alpha_byte - alpha_byte.round()).abs() < 1e-4 {
         alpha8_to_f32(alpha_byte.round() as u8)
     } else {
         alpha
-    };
-    Color::from_rgba_f32(linear(r), linear(g), linear(b), alpha)
+    }
 }
 
 fn rgb(args: &Args) -> Result<Color, SyntaxError> {
@@ -424,6 +440,98 @@ fn hsl(args: &Args) -> Result<Color, SyntaxError> {
         channel(4.0),
         args.alpha()?,
     ))
+}
+
+/// `oklab()` and `oklch()` have only the space syntax.
+fn modern(args: &Args) -> Result<(), SyntaxError> {
+    if args.legacy {
+        Err(SyntaxError {
+            offset: args.offset,
+            reason: "takes no commas",
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// A number or a percentage where 100% is `full`; `none` is zero.
+fn scaled(arg: Arg, full: f64) -> Result<f64, SyntaxError> {
+    match arg.unit {
+        Unit::Number => Ok(arg.value),
+        Unit::Percent => Ok(arg.value / 100.0 * full),
+        Unit::None => Ok(0.0),
+        Unit::Degrees => Err(SyntaxError {
+            offset: arg.offset,
+            reason: "an angle where a number or percentage belongs",
+        }),
+    }
+}
+
+/// Oklab lightness: a number in `0..=1` or a percentage, clamped.
+fn lightness(arg: Arg) -> Result<f64, SyntaxError> {
+    Ok(scaled(arg, 1.0)?.clamp(0.0, 1.0))
+}
+
+/// Oklab to linear-light sRGB, by Björn Ottosson's matrices (CSS Color 4
+/// §8.2). Out-of-gamut results stay outside `0..=1`; a result too large for
+/// an `f32` is an error at `offset`.
+fn oklab_color(l: f64, a: f64, b: f64, alpha: f32, offset: usize) -> Result<Color, SyntaxError> {
+    let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+    let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+    let s_ = l - 0.089_484_177_5 * a - 1.291_485_548_0 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    let r = 4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3;
+    let g = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
+    let b = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701_0 * s3;
+    let (r, g, b) = (r as f32, g as f32, b as f32);
+    if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+        return Err(SyntaxError {
+            offset,
+            reason: "a colour too far outside any gamut",
+        });
+    }
+    Ok(Color::from_rgba_f32(r, g, b, snap_alpha(alpha)))
+}
+
+/// `oklab(L a b [/ alpha])`: `L` in `0..=1` or a percentage; `a` and `b`
+/// numbers, or percentages where 100% is 0.4.
+fn oklab(args: &Args) -> Result<Color, SyntaxError> {
+    modern(args)?;
+    let [l, a, b] = args.expect()?;
+    oklab_color(
+        lightness(l)?,
+        scaled(a, 0.4)?,
+        scaled(b, 0.4)?,
+        args.alpha()?,
+        args.offset,
+    )
+}
+
+/// `oklch(L C H [/ alpha])`: `L` as in `oklab()`; `C` a number, or a
+/// percentage where 100% is 0.4, clamped at zero; `H` a number of degrees or
+/// an angle.
+fn oklch(args: &Args) -> Result<Color, SyntaxError> {
+    modern(args)?;
+    let [l, c, h] = args.expect()?;
+    let chroma = scaled(c, 0.4)?.max(0.0);
+    let hue = match h.unit {
+        Unit::Number | Unit::Degrees => h.value,
+        Unit::None => 0.0,
+        Unit::Percent => {
+            return Err(SyntaxError {
+                offset: h.offset,
+                reason: "a hue is a number or an angle",
+            });
+        }
+    };
+    let (sin, cos) = hue.rem_euclid(360.0).to_radians().sin_cos();
+    oklab_color(
+        lightness(l)?,
+        chroma * cos,
+        chroma * sin,
+        args.alpha()?,
+        args.offset,
+    )
 }
 
 fn cmyk(args: &Args) -> Result<Cmyk, SyntaxError> {

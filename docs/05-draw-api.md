@@ -143,7 +143,7 @@ millimetres for print, as scenes already allow (Doc 02 §2).
 
 | Helper | Why here |
 |---|---|
-| `Color::parse_css` | `"#0f172a"`, `rgb()`, `hsl()`, named colours. Canvas `fillStyle` needs the same |
+| `Color::parse_css` | `"#0f172a"`, `rgb()`, `hsl()`, `oklch()`, named colours. Canvas `fillStyle` needs the same |
 | `FontSpec::parse_css` | `"bold 16px Inter, sans-serif"`. Canvas `ctx.font` needs the same |
 | `PathData::parse_svg` | `"M0 0 L10 10 Z"`. Canvas `Path2D` takes the same syntax |
 | `measure_text` | Width, height and lines of a `TextBox` before drawing. Canvas `measureText` builds on it |
@@ -284,10 +284,14 @@ revisited before the crate is published.
   (`steps[0].data: expected a number at byte 7`), and the command limit counts
   the commands written. `parse_path` is public for Canvas `Path2D`.
 - **CSS colours** parse with `parse_color` (or `str::parse::<Ink>`): hex,
-  `rgb()`/`rgba()` and `hsl()`/`hsla()` in both syntaxes, angle units, `none`,
-  the 148 named colours, `transparent`, and `device-cmyk()` to `Ink::Cmyk`.
-  Out-of-range values clamp, as CSS clamps; `currentcolor` and newer spaces
-  (`lab()`, `oklch()`, `color()`) are errors for now. A component that is a
+  `rgb()`/`rgba()` and `hsl()`/`hsla()` in both syntaxes, `oklab()` and
+  `oklch()` (space syntax only, as CSS Color 4 defines them; Tailwind v4's
+  palette), angle units, `none`, the 148 named colours, `transparent`, and
+  `device-cmyk()` to `Ink::Cmyk`. Out-of-range values clamp, as CSS clamps,
+  except that an Oklab colour outside sRGB keeps its extended linear sRGB
+  components (D-87) and clamps only when an 8-bit target is written;
+  `currentcolor` and the other newer spaces (`lab()`, `lch()`, `color()`) are
+  errors for now. A component that is a
   whole byte goes through the 8-bit path, so `rgb(100% 0% 0%)` and `#f00` are
   the same colour exactly. The model holds parsed `Ink`; a binding parses the
   strings it receives and reports their errors against its own field.
@@ -310,7 +314,7 @@ revisited before the crate is published.
 | # | Question | Recommendation |
 |---|---|---|
 | DQ-1 | Accept SVG path strings in `Path`? | **Settled 2026-12-08:** yes, `PathData::Svg`; Canvas `Path2D` needs the same parser |
-| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | **Settled 2026-12-08:** Rust, here; Canvas reuses them. Colours done, `device-cmyk()` included; the font shorthand comes with text (DA.4) |
+| DQ-2 | Parse CSS colours and font shorthand in Rust, or in each JS binding? | **Settled 2026-12-08:** Rust, here; Canvas reuses them. Colours done, `device-cmyk()`, `oklab()` and `oklch()` included; the font shorthand comes with text (DA.4) |
 | DQ-3 | An optional `serde` feature for JSON drawings? | Not in v1 (D7); ES-Runtime maps JS objects itself |
 | DQ-4 | Shadows in the first release? | No; DA.5 after blur (T6.4) |
 | DQ-5 | Default colour space | sRGB, as CSS and Canvas assume |
