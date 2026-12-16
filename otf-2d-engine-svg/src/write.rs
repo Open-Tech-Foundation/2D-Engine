@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, Size};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontRef, Join, Paint, PaintColor,
-    PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneUnit, StrokeView,
-    VectorBackend, VectorParams,
+    Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join, Paint,
+    PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneUnit,
+    StrokeView, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -432,6 +432,16 @@ impl Document<'_, '_> {
             .fonts
             .and_then(|fonts| fonts.font(font))
             .ok_or(SvgError::MissingFont(font))?;
+        // The face the scene was built with, or no document (D-97).
+        let found = FontIdentity::new(source.fingerprint(), source.index());
+        let expected = self.resolved.scene().font_identity(font);
+        if expected != Some(found) {
+            return Err(SvgError::FontMismatch {
+                font,
+                expected,
+                found,
+            });
+        }
         let outlines = Outlines::new(&source, variations, font)?;
         self.faces.push((font, bits, outlines));
         Ok(self.faces.len() - 1)

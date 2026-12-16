@@ -7,9 +7,9 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, Dash, EncodeError, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef,
-    Join, MAX_LAYER_DEPTH, MAX_PATH_POINTS, NO_REF, NodeId, Paint, Sampling, Scene, SceneBuilder,
-    StrokeStyle,
+    Cap, ColorStop, Dash, EncodeError, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, MAX_LAYER_DEPTH, MAX_PATH_POINTS, NO_REF, NodeId, Paint,
+    Sampling, Scene, SceneBuilder, StrokeStyle,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 
@@ -95,6 +95,8 @@ fn a_glyph_run_carries_its_variations() {
     let mut scene = Scene::new();
     let mut sb = SceneBuilder::new(&mut scene);
     let variations = sb.intern_variations(&[400.0, 100.0]).expect("variations");
+    sb.add_font(FontRef::new(0), FontIdentity::new(7, 0))
+        .expect("a font");
     sb.draw_glyphs(
         FontRef::new(0),
         16.0,
@@ -354,6 +356,8 @@ fn an_empty_or_malformed_glyph_run_is_rejected() {
     let mut sb = SceneBuilder::new(&mut scene);
     let options = GlyphOptions::default();
     let glyph = [Glyph::new(1, 0.0, 0.0)];
+    sb.add_font(FontRef::new(0), FontIdentity::new(7, 0))
+        .expect("a font");
 
     assert_eq!(
         sb.draw_glyphs(
@@ -563,4 +567,139 @@ fn synthetic_style_amounts_are_d94s() {
     assert_eq!(GlyphOptions::SYNTHETIC_SKEW, 0.2);
     assert_eq!(GlyphOptions::default().synthetic_bold, 0.0);
     assert_eq!(GlyphOptions::default().synthetic_skew, 0.0);
+}
+
+/// A font is added once per handle with the face it stands for (D-97): a
+/// run naming a font not added is refused and leaves the scene as it was,
+/// the same face again is accepted, another face for the handle is a
+/// conflict, and the records stay sorted by handle whatever order fonts
+/// are added in.
+#[test]
+fn fonts_are_added_once_per_handle_before_runs_name_them() {
+    let mut scene = Scene::new();
+    let mut sb = SceneBuilder::new(&mut scene);
+    let glyph = [Glyph::new(1, 0.0, 0.0)];
+    let draw = |sb: &mut SceneBuilder<'_>, font: u32| {
+        sb.draw_glyphs(
+            FontRef::new(font),
+            16.0,
+            Affine::IDENTITY,
+            &black(),
+            &glyph,
+            GlyphOptions::default(),
+            None,
+        )
+    };
+    assert_eq!(
+        draw(&mut sb, 4),
+        Err(EncodeError::UnknownFont(FontRef::new(4)))
+    );
+    assert!(sb.scene().is_empty());
+
+    let sans = FontIdentity::new(0xaaaa, 0);
+    let serif = FontIdentity::new(0xbbbb, 3);
+    sb.add_font(FontRef::new(4), sans).unwrap();
+    sb.add_font(FontRef::new(1), serif).unwrap();
+    sb.add_font(FontRef::new(4), sans).unwrap();
+    assert_eq!(
+        sb.add_font(FontRef::new(4), serif),
+        Err(EncodeError::FontConflict {
+            font: FontRef::new(4),
+            recorded: sans,
+        })
+    );
+    assert_eq!(
+        sb.add_font(FontRef::new(otf_2d_engine_scene::NO_REF), sans),
+        Err(EncodeError::UnknownFont(FontRef::new(
+            otf_2d_engine_scene::NO_REF
+        )))
+    );
+    draw(&mut sb, 4).unwrap();
+    draw(&mut sb, 1).unwrap();
+    sb.finish().unwrap();
+
+    assert_eq!(
+        scene.fonts().iter().map(|f| f.font).collect::<Vec<_>>(),
+        [1, 4]
+    );
+    assert_eq!(scene.font_identity(FontRef::new(4)), Some(sans));
+    assert_eq!(scene.font_identity(FontRef::new(1)), Some(serif));
+    assert_eq!(scene.font_identity(FontRef::new(2)), None);
+
+    // The identities survive the byte format and count in the content.
+    let decoded = Scene::from_bytes(&scene.to_bytes()).unwrap();
+    assert_eq!(decoded.font_identity(FontRef::new(4)), Some(sans));
+    assert_eq!(decoded.content_hash(), scene.content_hash());
+    let mut other = Scene::new();
+    let mut sb = SceneBuilder::new(&mut other);
+    sb.add_font(FontRef::new(4), serif).unwrap();
+    sb.add_font(FontRef::new(1), serif).unwrap();
+    draw(&mut sb, 4).unwrap();
+    draw(&mut sb, 1).unwrap();
+    sb.finish().unwrap();
+    assert_ne!(other.content_hash(), scene.content_hash());
+
+    // Reset forgets them with the rest of the frame.
+    scene.reset();
+    assert!(scene.fonts().is_empty());
+}
+
+/// Decoding refuses font records out of order, a duplicate, a record for
+/// no handle, and a glyph run naming a font with no record (D-97).
+#[test]
+fn decoding_refuses_font_records_that_cannot_be_searched_or_are_missing() {
+    let mut scene = Scene::new();
+    let mut sb = SceneBuilder::new(&mut scene);
+    sb.add_font(FontRef::new(1), FontIdentity::new(0x11, 0))
+        .unwrap();
+    sb.add_font(FontRef::new(2), FontIdentity::new(0x22, 0))
+        .unwrap();
+    sb.draw_glyphs(
+        FontRef::new(2),
+        16.0,
+        Affine::IDENTITY,
+        &black(),
+        &[Glyph::new(1, 0.0, 0.0)],
+        GlyphOptions::default(),
+        None,
+    )
+    .unwrap();
+    sb.finish().unwrap();
+    let bytes = scene.to_bytes();
+    // The font buffer is the last one: two 16-byte records at the end.
+    let at = bytes.len() - 32;
+    let set_font = |bytes: &mut Vec<u8>, record: usize, font: u32| {
+        let at = at + record * 16;
+        bytes[at..at + 4].copy_from_slice(&font.to_ne_bytes());
+    };
+    let invalid = |index| {
+        Err(otf_2d_engine_scene::SceneDecodeError::InvalidValue {
+            buffer: "fonts",
+            index,
+        })
+    };
+    assert!(Scene::from_bytes(&bytes).is_ok());
+
+    let mut swapped = bytes.clone();
+    set_font(&mut swapped, 0, 2);
+    set_font(&mut swapped, 1, 1);
+    assert_eq!(Scene::from_bytes(&swapped), invalid(1));
+
+    let mut duplicate = bytes.clone();
+    set_font(&mut duplicate, 0, 2);
+    assert_eq!(Scene::from_bytes(&duplicate), invalid(1));
+
+    let mut no_handle = bytes.clone();
+    set_font(&mut no_handle, 1, otf_2d_engine_scene::NO_REF);
+    assert_eq!(Scene::from_bytes(&no_handle), invalid(1));
+
+    let mut unrecorded = bytes.clone();
+    set_font(&mut unrecorded, 1, 3);
+    assert_eq!(
+        Scene::from_bytes(&unrecorded),
+        Err(otf_2d_engine_scene::SceneDecodeError::DanglingReference {
+            buffer: "glyph_runs",
+            index: 0,
+        })
+    );
 }

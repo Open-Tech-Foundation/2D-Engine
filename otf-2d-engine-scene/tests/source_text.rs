@@ -26,6 +26,10 @@ fn draw(
     glyphs: &[Glyph],
     text: Option<SourceText<'_>>,
 ) -> Result<(), EncodeError> {
+    sb.add_font(
+        FontRef::new(0),
+        otf_2d_engine_scene::FontIdentity::new(0x5eed_f00d_cafe_babe, 3),
+    )?;
     sb.draw_glyphs(
         FontRef::new(0),
         16.0,
@@ -173,8 +177,8 @@ fn decoding_rejects_text_that_is_not_utf8_or_clusters_that_do_not_fit() {
         })
     ));
 
-    // The cluster buffer is the last one: its second offset is the final
-    // four bytes before padding. Point it inside `é`.
+    // The last match is the cluster buffer (the font record after it does
+    // not match): its second offset. Point it inside `é`.
     let mut bad_cluster = bytes.clone();
     let cluster = bad_cluster
         .windows(8)

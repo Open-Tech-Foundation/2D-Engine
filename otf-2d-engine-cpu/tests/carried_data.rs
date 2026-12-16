@@ -77,6 +77,16 @@ fn surroundings(sb: &mut SceneBuilder<'_>) {
 }
 
 fn run(sb: &mut SceneBuilder<'_>, text: Option<SourceText<'_>>) {
+    let font = otf_2d_engine_cpu::otf_fonts_core::Font::from_bytes(
+        otf_2d_engine_testing::fonts::bytes(otf_2d_engine_testing::fonts::TRUETYPE_VARIABLE),
+        0,
+    )
+    .expect("test font");
+    sb.add_font(
+        FontRef::new(0),
+        otf_2d_engine_scene::FontIdentity::new(font.fingerprint(), font.index()),
+    )
+    .unwrap();
     let glyphs = [
         Glyph::new(3, 0.0, 0.0),
         Glyph::new(7, 9.0, 0.0),

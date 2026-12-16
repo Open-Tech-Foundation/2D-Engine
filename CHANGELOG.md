@@ -51,6 +51,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** a scene records which face each font handle stands for
+  (D-97), and renderers refuse any other. `SceneBuilder::add_font(font,
+  FontIdentity::new(font.fingerprint(), font.index()))` must be called
+  once per handle before a glyph run names it: a run naming a font not
+  added is `EncodeError::UnknownFont`, and another face for a recorded
+  handle is `EncodeError::FontConflict`. The CPU renderer and the SVG
+  writer compare every font they are lent, from a list or a `Collection`,
+  with the record, and refuse a mismatch with `RenderError::FontMismatch`
+  or `SvgError::FontMismatch` before drawing: fonts in another order, or
+  another collection with as many faces, no longer draw the wrong glyphs.
+  The fingerprint is `otf-fonts-core`'s, computed once per font file, and
+  catches mistakes; it is not a security measure. The scene byte format
+  is version 5, with a font buffer; version 4 bytes are refused. The
+  drawing API records the faces its text uses, and refuses a drawing whose
+  scene already records another face under one of its handles.
 - **Breaking:** `FontRegistry::font` (raster, cpu) and the SVG writer's
   `FontSource::font` return `Option<Cow<'_, Font>>` instead of
   `Option<&Font>`. A list of fonts still lends them; an `otf-fonts-core`

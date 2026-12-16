@@ -68,6 +68,9 @@ pub struct Scene {
     stops:      Vec<ColorStop>,
     /// Glyph runs.
     glyph_runs: Vec<GlyphRunDesc>,
+    /// The face behind each FontRef a run names: fingerprint of the font
+    /// file and face index, sorted by handle (§6, D-97).
+    fonts:      Vec<FontDesc>,
     /// Glyphs, densely packed. Indexed by GlyphRunDesc.
     glyphs:     Vec<Glyph>,
     /// Layer push/pop records.
@@ -349,7 +352,14 @@ impl<'a> SceneBuilder<'a> {
 
     // ---- Text ----
 
+    /// Records the face `font` stands for (D-97), once per handle, before a
+    /// run names it: `FontIdentity::new(font.fingerprint(), font.index())`.
+    /// The same face again is a no-op; another face is `FontConflict`.
+    pub fn add_font(&mut self, font: FontRef, identity: FontIdentity)
+        -> Result<(), EncodeError>;
+
     /// Glyph runs only. 2D-Engine does not accept strings — see §6.
+    /// A font no `add_font` identified is `UnknownFont`.
     pub fn draw_glyphs(
         &mut self,
         font:      FontRef,
@@ -516,11 +526,17 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 | `TextStyle` | `otf-fonts` | Shaping policy: family, features, language |
 | `TextLayout` | **consumer** | Line breaking interleaves with box layout |
 
+A scene records which face each `FontRef` stands for (D-97): the font file's `otf_fonts_core::Font::fingerprint` and the face's index in the file, added once per handle with `SceneBuilder::add_font`. The CPU renderer and the SVG writer compare every font they are lent with that record, whether it comes from a list or a `Collection`, and refuse a mismatch with `FontMismatch`. So fonts lent in another order, or another collection, fail instead of drawing the wrong glyphs. The fingerprint is computed once per font file and kept with its bytes, so the check costs a comparison per run. It catches mistakes; it is not a security or integrity measure, since the fingerprint (64-bit FNV-1a) is not cryptographic.
+
 `Font` is the arguable one, since both core and the shaper need it. The split: core owns a minimal handle plus outline access, backed by `otf-fonts-core`; `otf-fonts` adds shaping tables and metrics on the same font. Both reference the same underlying font data — core does not duplicate parsing.
 
 ```rust
 // core: the scene names a font by handle; the caller lends the fonts per render (D-91)
 pub struct FontRef { /* handle into a caller-registered font */ }
+
+// core: which face a handle stands for, recorded with the scene (D-97)
+pub struct FontIdentity { pub fingerprint: u64, pub index: u32 }
+impl Scene { pub fn font_identity(&self, font: FontRef) -> Option<FontIdentity>; }
 
 pub trait FontRegistry {                     // otf-2d-engine-raster
     // Borrowed from a list of fonts; a clone (shared bytes) from a

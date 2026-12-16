@@ -323,13 +323,22 @@ revisited before the crate is published.
   renderer's `FontRegistry` and the SVG writer's `FontSource` by that same
   rule, so the collection lent to `Resources::fonts` is the one passed to
   `RenderParams::fonts` or `SvgOptions::with_fonts`. No list of fonts is
-  built in between, so none can be in another order. The registry traits
-  return `Cow<Font>`: a list lends its fonts, a collection hands out clones
-  that share the bytes. A collection without a face the scene names fails
-  the render with `MissingFont`. Smallest choice: no new type and no
-  handle, only the implementations. A *different* collection with the same
-  number of faces is not detected: the scene records a face's index, not
-  which font it is, and recording that would change the scene format.
+  built in between. The registry traits return `Cow<Font>`: a list lends
+  its fonts, a collection hands out clones that share the bytes. A
+  collection without a face the scene names fails the render with
+  `MissingFont`.
+- **The scene records each face, and renderers check it (D-97).** `build`
+  adds the face behind each handle its text uses, as the font file's
+  fingerprint and the face's index (`SceneBuilder::add_font`). The CPU
+  renderer and the SVG writer compare every font they are lent with that
+  record, from a collection or a list alike, and refuse a mismatch with
+  `FontMismatch` before drawing. So fonts lent in another order, a list
+  built by hand or another collection with as many faces fail instead of
+  drawing the wrong glyphs. A scene that already records another face
+  under one of the drawing's handles refuses the whole drawing, before
+  anything is encoded. The fingerprint is computed once per font file, so
+  the check is a comparison per run; it catches mistakes and is not a
+  security measure.
 - **No font** for any family the box lists, or no collection, is a build
   error at `font.families`. Characters no face covers are not an error:
   they draw as the font's missing-glyph box, and `measure_text` reports

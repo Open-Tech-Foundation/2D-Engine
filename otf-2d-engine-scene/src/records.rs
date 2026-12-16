@@ -332,6 +332,20 @@ pub struct GlyphRunDesc {
     pub reserved: u32,
 }
 
+/// The face behind one [`crate::FontRef`]: what the producer recorded when
+/// it added the font, for a renderer to check the font it is lent against
+/// (D-97). 16 bytes. Kept sorted by `font`, one record per handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct FontDesc {
+    /// The `FontRef` into the caller's registry.
+    pub font: u32,
+    /// The face's index within its file.
+    pub index: u32,
+    /// `otf_fonts_core::Font::fingerprint` of the face's file.
+    pub fingerprint: u64,
+}
+
 /// One positioned glyph. 12 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]

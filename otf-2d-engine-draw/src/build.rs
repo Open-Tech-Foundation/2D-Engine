@@ -73,9 +73,12 @@ impl Default for Limits {
 /// Checks `drawing` and appends it to `scene`.
 ///
 /// Every field is checked first; on a validation error nothing is added to
-/// the scene. The only error that can follow a successful check is
-/// [`Problem::Encode`], when the scene runs out of room, and then the scene
-/// holds the steps before the one named.
+/// the scene. A scene that already records another face under a font
+/// handle the drawing's text uses is refused the same way, with
+/// [`Problem::Encode`] holding `EncodeError::FontConflict` (D-97). The only
+/// error that can follow a successful check is [`Problem::Encode`], when
+/// the scene runs out of room, and then the scene holds the steps before
+/// the one named.
 pub fn build(
     drawing: &Drawing,
     scene: &mut Scene,
@@ -83,6 +86,9 @@ pub fn build(
     limits: &Limits,
 ) -> Result<(), BuildError> {
     let laid = check_and_lay_out(drawing, resources, limits)?;
+    if let Some(error) = crate::text::font_conflict(laid.values(), scene) {
+        return Err(Trail::ROOT.error(Problem::Encode(error)));
+    }
     let mut sb = SceneBuilder::new(scene);
     encode(drawing, resources, &laid, &mut sb)?;
     sb.finish()

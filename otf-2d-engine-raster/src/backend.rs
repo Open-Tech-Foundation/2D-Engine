@@ -10,7 +10,9 @@ use core::fmt;
 
 use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
 use otf_2d_engine_geom::{Affine, Rect};
-use otf_2d_engine_scene::{FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene};
+use otf_2d_engine_scene::{
+    FontIdentity, FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene,
+};
 
 use crate::{
     DEFAULT_TOLERANCE, FontRegistry, GlyphError, ImageError, ImageSource, PixelFormat, Simd,
@@ -138,6 +140,14 @@ pub enum RenderError {
     MissingFont(FontRef),
     /// A glyph run's font cannot be drawn from at its variation values.
     InvalidFont { font: FontRef, error: GlyphError },
+    /// The font lent for a handle is not the face the scene recorded for it
+    /// (D-97): fonts lent in another order, or another collection. `expected`
+    /// is `None` when the scene records no face for the handle.
+    FontMismatch {
+        font: FontRef,
+        expected: Option<FontIdentity>,
+        found: FontIdentity,
+    },
 }
 
 impl fmt::Display for RenderError {
@@ -164,6 +174,14 @@ impl fmt::Display for RenderError {
             }
             Self::MissingFont(font) => write!(f, "no font for font {}", font.index()),
             Self::InvalidFont { font, error } => write!(f, "font {}: {error}", font.index()),
+            Self::FontMismatch { font, expected, .. } => match expected {
+                Some(_) => write!(
+                    f,
+                    "font {} is not the face the scene was built with",
+                    font.index()
+                ),
+                None => write!(f, "the scene records no face for font {}", font.index()),
+            },
         }
     }
 }

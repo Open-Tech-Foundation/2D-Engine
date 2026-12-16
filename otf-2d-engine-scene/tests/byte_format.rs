@@ -2,7 +2,7 @@
 //!
 //! The round-trip tests prove that `from_bytes` reads what `to_bytes` writes;
 //! they would still pass if both changed together. This compares the bytes
-//! of a scene that fills all 22 buffers against a recorded fixture, so a
+//! of a scene that fills all 23 buffers against a recorded fixture, so a
 //! change to how records are encoded cannot pass unnoticed: it has to bump
 //! `VERSION` and re-record on purpose (`OTF_BLESS_FORMAT=1`).
 //!
@@ -14,14 +14,14 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions,
-    ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene,
-    SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint, PaintColor,
+    Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
 const HEADER_COUNTS_AT: usize = 24;
-const BUFFER_COUNT: usize = 22;
+const BUFFER_COUNT: usize = 23;
 
 fn wave() -> Path {
     let mut b = PathBuilder::new();
@@ -109,6 +109,8 @@ fn every_buffer() -> Scene {
         )
         .unwrap();
         let variations = sb.intern_variations(&[400.0, 87.5]).unwrap();
+        sb.add_font(FontRef::new(3), FontIdentity::new(0x0123_4567_89ab_cdef, 2))
+            .unwrap();
         sb.draw_glyphs_with(
             FontRef::new(3),
             11.5,

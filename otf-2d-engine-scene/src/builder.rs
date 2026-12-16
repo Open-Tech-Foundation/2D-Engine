@@ -31,8 +31,8 @@ use crate::handles::{
 };
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, ContentTag, Dash, DrawOptions, FillRule, Glyph, GlyphOptions, Join, Paint,
-    PaintColor, Sampling, SourceText, StrokeStyle,
+    ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph, GlyphOptions, Join,
+    Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -119,6 +119,17 @@ pub enum EncodeError {
     /// A CMYK component or alpha, or a spot tint, outside `0..=1`; a spot
     /// name that is empty; or a [`SpotRef`] this scene did not intern (D-64).
     InvalidColor,
+    /// A glyph run names a font no [`SceneBuilder::add_font`] identified
+    /// (D-97), or the handle is [`NO_REF`].
+    UnknownFont(FontRef),
+    /// [`SceneBuilder::add_font`] gave a font a face other than the one the
+    /// scene already records for it (D-97).
+    FontConflict {
+        /// The handle.
+        font: FontRef,
+        /// The face the scene already records for it.
+        recorded: FontIdentity,
+    },
 }
 
 impl fmt::Display for EncodeError {
@@ -136,6 +147,12 @@ impl fmt::Display for EncodeError {
                 write!(f, "source text clusters do not match the run or the text")
             }
             Self::InvalidColor => write!(f, "print colour or spot is out of range"),
+            Self::UnknownFont(font) => {
+                write!(f, "font {font:?} was not added to the scene")
+            }
+            Self::FontConflict { font, .. } => {
+                write!(f, "font {font:?} was already added as another face")
+            }
         }
     }
 }
@@ -402,6 +419,34 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
+    /// Records which face `font` stands for (D-97): the fingerprint of its
+    /// file and its index in the file, as `otf_fonts_core::Font` gives them.
+    ///
+    /// Call it once for each font before drawing with it; a glyph run that
+    /// names a font not added is refused with [`EncodeError::UnknownFont`].
+    /// Adding the same face again does nothing, and another face for the
+    /// same handle is [`EncodeError::FontConflict`]. Renderers compare the
+    /// font they are lent with what is recorded here and refuse a mismatch.
+    ///
+    /// ```
+    /// use otf_2d_engine_scene::{FontIdentity, FontRef, Scene, SceneBuilder};
+    ///
+    /// let mut scene = Scene::new();
+    /// let mut builder = SceneBuilder::new(&mut scene);
+    /// // With a font from otf-fonts-core:
+    /// // FontIdentity::new(font.fingerprint(), font.index())
+    /// builder.add_font(FontRef::new(0), FontIdentity::new(0x1234, 0))?;
+    /// # Ok::<(), otf_2d_engine_scene::EncodeError>(())
+    /// ```
+    pub fn add_font(&mut self, font: FontRef, identity: FontIdentity) -> Result<(), EncodeError> {
+        if font.get().is_none() {
+            return Err(EncodeError::UnknownFont(font));
+        }
+        self.scene
+            .encode_font(font, identity)
+            .map_err(|recorded| EncodeError::FontConflict { font, recorded })
+    }
+
     /// Draws a shaped glyph run.
     ///
     /// 2D-Engine takes glyph indices and positions, never strings: shaping is
@@ -443,6 +488,9 @@ impl<'a> SceneBuilder<'a> {
         text: Option<SourceText<'_>>,
         draw: &DrawOptions,
     ) -> Result<(), EncodeError> {
+        if self.scene.font_identity(font).is_none() {
+            return Err(EncodeError::UnknownFont(font));
+        }
         check_transform(transform)?;
         self.check_paint(paint)?;
         check_glyph_run(size, glyphs, &options)?;

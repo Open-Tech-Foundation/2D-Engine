@@ -15,7 +15,7 @@ use otf_2d_engine_cpu::otf_fonts_core::{Font, Variations};
 use otf_2d_engine_cpu::{CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
+    ColorStop, Extend, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
@@ -38,6 +38,18 @@ fn registry() -> Vec<Font> {
                 .collect()
         })
         .clone()
+}
+
+/// Adds the registry's fonts under their handles, as a scene records them
+/// (D-97).
+fn add_fonts(sb: &mut SceneBuilder<'_>) {
+    for (i, font) in registry().iter().enumerate() {
+        sb.add_font(
+            FontRef::new(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
+    }
 }
 
 fn solid(r: u8, g: u8, b: u8) -> Paint {
@@ -539,6 +551,7 @@ fn render_case(
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        add_fonts(&mut sb);
         build(&mut sb, &fonts, f64::from(s));
         sb.finish().map_err(|e| format!("unbalanced scene: {e}"))?;
     }
@@ -664,7 +677,10 @@ fn the_text_goldens_survive_svg() {
     };
     for (name, build) in CASES {
         for s in 1..=3u32 {
-            let scene = svg_round_trip::pixel_scene(|sb| build(sb, &fonts, f64::from(s)));
+            let scene = svg_round_trip::pixel_scene(|sb| {
+                add_fonts(sb);
+                build(sb, &fonts, f64::from(s));
+            });
             let reference = svg_round_trip::outlined(&scene, &fonts);
             let lent = svg_round_trip::Lent {
                 reference: Some(&reference),

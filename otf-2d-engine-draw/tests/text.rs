@@ -12,8 +12,8 @@ use otf_2d_engine_draw::{
     Style, Tag, TextBox, VAlign, build, check, measure_text,
 };
 use otf_2d_engine_scene::{
-    DrawItem, FontRef, Glyph, GlyphOptions, Paint, ResolveParams, Resolver, Scene, SceneBuilder,
-    SourceText,
+    DrawItem, EncodeError, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, ResolveParams,
+    Resolver, Scene, SceneBuilder, SourceText,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
@@ -40,6 +40,11 @@ fn collection() -> &'static Collection {
         collection.set_generic(Generic::SansSerif, &["Noto Sans"]);
         collection
     })
+}
+
+/// Which face `font` is, as a scene records it (D-97).
+fn identity(font: &Font) -> FontIdentity {
+    FontIdentity::new(font.fingerprint(), font.index())
 }
 
 fn resources() -> Resources<'static> {
@@ -400,6 +405,7 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
     let mut hand = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut hand);
+        sb.add_font(FontRef::new(0), identity(&font)).expect("font");
         let variations = sb.intern_variations(&[400.0, 100.0]).expect("intern");
         for run in layout.lines.iter().flat_map(|line| &line.runs) {
             let glyphs: Vec<Glyph> = run
@@ -471,6 +477,100 @@ fn glyph_runs_carry_their_source_text() {
 /// The collection a drawing was built with is what renders and writes it:
 /// the CPU renderer (every golden above) and the SVG writer take it as it
 /// is, so no list of fonts is built in between.
+/// A drawing records the face behind each font handle its text uses
+/// (D-97), and only those: rendered or written with another collection, or
+/// the right fonts in another order, it fails instead of drawing the wrong
+/// glyphs.
+#[test]
+fn a_drawing_records_its_faces_and_refuses_other_fonts() {
+    let mut drawing = Drawing::new(360.0, 40.0);
+    drawing.steps.push(Step::Text(TextBox::new(
+        "Hamburg שלום",
+        4.0,
+        4.0,
+        FontSpec::generic(Generic::SansSerif, 18.0),
+        ink(),
+    )));
+    let mut scene = Scene::with_unit(otf_2d_engine_scene::SceneUnit::Pixel);
+    build(&drawing, &mut scene, &resources(), &Limits::default()).expect("builds");
+    let face = |i: usize| collection().font(FaceId(i)).expect("face");
+    assert_eq!(
+        scene.font_identity(FontRef::new(0)),
+        Some(identity(&face(0)))
+    );
+    assert_eq!(
+        scene.font_identity(FontRef::new(1)),
+        Some(identity(&face(1)))
+    );
+    assert_eq!(
+        scene.font_identity(FontRef::new(2)),
+        None,
+        "Tamil is unused"
+    );
+
+    let mut swapped = Collection::new();
+    for i in [1, 0, 2] {
+        swapped.add(face(i));
+    }
+    let mut pixmap = Pixmap::new(360, 40, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(360, 40);
+    params.fonts = Some(&swapped);
+    assert_eq!(
+        CpuRenderer::new().render(&scene, &mut pixmap.as_target(), &params),
+        Err(otf_2d_engine_cpu::RenderError::FontMismatch {
+            font: FontRef::new(0),
+            expected: Some(identity(&face(0))),
+            found: identity(&face(1)),
+        })
+    );
+    let list = vec![face(1), face(0)];
+    let svg = otf_2d_engine_svg::render_svg(
+        &scene,
+        otf_2d_engine_geom::Size::new(360.0, 40.0),
+        &otf_2d_engine_svg::SvgOptions::new().with_fonts(&list),
+    );
+    assert!(
+        matches!(svg, Err(otf_2d_engine_svg::SvgError::FontMismatch { .. })),
+        "{svg:?}"
+    );
+}
+
+/// Built into a scene that already records another face under one of its
+/// handles, a drawing is refused whole: the scene is left as it was.
+#[test]
+fn a_drawing_is_refused_by_a_scene_with_another_face_under_its_handle() {
+    let mut drawing = Drawing::new(200.0, 40.0);
+    drawing.steps.push(Step::Text(TextBox::new(
+        "Hamburg",
+        4.0,
+        4.0,
+        FontSpec::generic(Generic::SansSerif, 18.0),
+        ink(),
+    )));
+    let other = FontIdentity::new(0xdead_beef, 0);
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.add_font(FontRef::new(0), other).unwrap();
+        sb.finish().unwrap();
+    }
+    let before = scene.to_bytes();
+    let error =
+        build(&drawing, &mut scene, &resources(), &Limits::default()).expect_err("another face");
+    assert_eq!(
+        error.problem,
+        Problem::Encode(EncodeError::FontConflict {
+            font: FontRef::new(0),
+            recorded: other,
+        })
+    );
+    assert_eq!(scene.to_bytes(), before, "nothing was encoded");
+
+    // The same face already recorded is no conflict.
+    let mut scene = built(&drawing).expect("builds");
+    build(&drawing, &mut scene, &resources(), &Limits::default()).expect("the same face");
+}
+
 #[test]
 fn the_collection_draw_built_with_writes_the_svg() {
     let mut drawing = Drawing::new(360.0, 40.0);

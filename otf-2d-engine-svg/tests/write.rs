@@ -6,9 +6,9 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions,
-    ImageRef, Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle,
+    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder,
+    SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -606,7 +606,14 @@ fn font(name: &str) -> Font {
     Font::from_bytes(fonts::bytes(name), 0).unwrap()
 }
 
+/// Which face `font` is, as a scene records it (D-97).
+fn identity(font: &Font) -> FontIdentity {
+    FontIdentity::new(font.fingerprint(), font.index())
+}
+
 fn run(sb: &mut SceneBuilder<'_>, options: GlyphOptions) {
+    sb.add_font(FontRef::new(0), identity(&font(fonts::TRUETYPE_VARIABLE)))
+        .unwrap();
     let glyphs = [
         Glyph {
             id: 36,
@@ -663,6 +670,7 @@ fn glyphs_need_their_font_and_colour_glyphs_are_refused() {
     // The test font paints 'b' in colour (cpu's colour-glyph sheet).
     let color_glyph = colr[0].glyph_id('b').expect("glyph").0;
     let scene = scene_in(SceneUnit::Pixel, |sb| {
+        sb.add_font(FontRef::new(0), identity(&colr[0])).unwrap();
         sb.draw_glyphs(
             FontRef::new(0),
             24.0,
@@ -704,6 +712,9 @@ fn a_font_collection_is_a_source_by_face() {
     }
     let one = |face: u32| {
         scene(|sb| {
+            // Face 2 is not in the collection: a missing font.
+            let recorded = fonts.get(face as usize).unwrap_or(&fonts[0]);
+            sb.add_font(FontRef::new(face), identity(recorded)).unwrap();
             sb.draw_glyphs(
                 FontRef::new(face),
                 24.0,
@@ -732,11 +743,99 @@ fn a_font_collection_is_a_source_by_face() {
     );
 }
 
+/// Each font lent is checked against the face the scene recorded (D-97),
+/// from a list or a collection alike: a list in another order, or another
+/// collection with enough faces, writes no document.
+#[test]
+fn fonts_that_are_not_the_faces_the_scene_records_are_refused() {
+    use otf_2d_engine_svg::otf_fonts_core::Collection;
+    let fonts = vec![font(fonts::CFF), font(fonts::TRUETYPE_VARIABLE)];
+    let collection = |list: &[Font]| {
+        let mut collection = Collection::new();
+        for font in list {
+            collection.add(font.clone());
+        }
+        collection
+    };
+    let both = scene(|sb| {
+        for (face, font) in fonts.iter().enumerate() {
+            let face = FontRef::new(face as u32);
+            sb.add_font(face, identity(font)).unwrap();
+            sb.draw_glyphs(
+                face,
+                24.0,
+                Affine::IDENTITY,
+                &red(),
+                &[Glyph {
+                    id: 3,
+                    x: 2.0,
+                    y: 30.0,
+                }],
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        }
+    });
+    let right = write_with(&both, &SvgOptions::new().with_fonts(&fonts)).expect("writes");
+    let reloaded = vec![font(fonts::CFF), font(fonts::TRUETYPE_VARIABLE)];
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&reloaded)),
+        Ok(right.clone())
+    );
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&collection(&fonts))),
+        Ok(right)
+    );
+
+    let swapped = vec![fonts[1].clone(), fonts[0].clone()];
+    let other = vec![font(fonts::HEBREW), font(fonts::TAMIL)];
+    let mismatch = |found: &Font| {
+        Err(SvgError::FontMismatch {
+            font: FontRef::new(0),
+            expected: Some(identity(&fonts[0])),
+            found: identity(found),
+        })
+    };
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&swapped)),
+        mismatch(&fonts[1])
+    );
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&collection(&swapped))),
+        mismatch(&fonts[1])
+    );
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&other)),
+        mismatch(&other[0])
+    );
+    assert_eq!(
+        write_with(&both, &SvgOptions::new().with_fonts(&collection(&other))),
+        mismatch(&other[0])
+    );
+}
+
 #[test]
 fn errors_describe_themselves() {
     let cases = [
         (SvgError::UnitRequired, "physical unit"),
         (SvgError::MissingFont(FontRef::new(2)), "font 2"),
+        (
+            SvgError::FontMismatch {
+                font: FontRef::new(2),
+                expected: Some(FontIdentity::new(1, 0)),
+                found: FontIdentity::new(2, 0),
+            },
+            "font 2 is not the face",
+        ),
+        (
+            SvgError::FontMismatch {
+                font: FontRef::new(2),
+                expected: None,
+                found: FontIdentity::new(2, 0),
+            },
+            "records no face for font 2",
+        ),
         (SvgError::InvalidImage(ImageRef::new(1)), "image 1"),
         (
             SvgError::Unsupported {

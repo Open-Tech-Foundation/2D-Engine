@@ -23,7 +23,7 @@ static_assertions::assert_impl_all!(Scene: Send, Sync);
 /// Header length, mirrored from `serialize.rs`. Duplicated on purpose: the
 /// tests patch fixed offsets, so a header change should break them loudly
 /// rather than silently relocate what they are patching.
-const HEADER_LEN: usize = 24 + 22 * 8;
+const HEADER_LEN: usize = 24 + 23 * 8;
 
 // ---------------------------------------------------------------- fixtures
 
@@ -116,6 +116,12 @@ impl Fixture {
             variations,
             ..GlyphOptions::default()
         };
+        scene
+            .encode_font(
+                otf_2d_engine_scene::FontRef::new(3),
+                otf_2d_engine_scene::FontIdentity::new(0x0123_4567_89ab_cdef, 1),
+            )
+            .expect("one face");
         let run = scene.encode_glyph_run(
             otf_2d_engine_scene::FontRef::new(3),
             18.0,
@@ -276,7 +282,7 @@ fn the_arena_layout_is_frozen() {
     };
 
     let memory = scene.memory_usage();
-    assert_eq!(HEADER_LEN, 200, "22 buffers, 24-byte prologue");
+    assert_eq!(HEADER_LEN, 208, "23 buffers, 24-byte prologue");
     assert_eq!(count(0), scene.tags().len(), "0: tags");
     assert_eq!(count(1), scene.path_data().len(), "1: path_data");
     assert_eq!(count(2), scene.path_verbs().len(), "2: path_verbs");
@@ -298,6 +304,9 @@ fn the_arena_layout_is_frozen() {
     assert_eq!(count(14), scene.layers().len(), "14: layers");
     assert_eq!(count(15), scene.node_hashes().len(), "15: node_hashes");
     assert_eq!(count(16), scene.node_descs().len(), "16: node_descs");
+    assert_eq!(count(22), scene.fonts().len(), "22: fonts");
+    assert_eq!(scene.fonts().len(), 1);
+    assert_eq!(memory.fonts, 16, "one 16-byte font record");
 
     // Distinct lengths are what make the order assertions above meaningful:
     // if two adjacent buffers always had the same length, swapping them would

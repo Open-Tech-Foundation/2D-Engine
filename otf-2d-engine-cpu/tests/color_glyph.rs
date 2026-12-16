@@ -14,7 +14,8 @@ use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, Simd};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_raster::GlyphOutlines;
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
+    ColorStop, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene,
+    SceneBuilder,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::fonts;
@@ -42,6 +43,18 @@ fn registry() -> Vec<Font> {
         .clone()
 }
 
+/// Adds the registry's fonts under their handles, as a scene records them
+/// (D-97).
+fn add_fonts(sb: &mut SceneBuilder<'_>) {
+    for (i, font) in registry().iter().enumerate() {
+        sb.add_font(
+            FontRef::new(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
+    }
+}
+
 fn id(fonts: &[Font], font: FontRef, ch: char) -> u32 {
     fonts[font.get().unwrap()].glyph_id(ch).unwrap().0
 }
@@ -58,6 +71,7 @@ fn purple() -> Paint {
 fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
     let mut scene = Scene::new();
     let mut sb = SceneBuilder::new(&mut scene);
+    add_fonts(&mut sb);
     build(&mut sb);
     sb.finish().unwrap();
     scene
@@ -623,7 +637,10 @@ fn a_steady_state_colour_glyph_frame_allocates_nothing() {
 #[test]
 fn the_svg_writer_refuses_colour_glyphs() {
     let fonts = registry();
-    let scene = svg_round_trip::pixel_scene(|sb| sheet(sb, 1.0));
+    let scene = svg_round_trip::pixel_scene(|sb| {
+        add_fonts(sb);
+        sheet(sb, 1.0);
+    });
     let lent = svg_round_trip::Lent {
         fonts: Some(&fonts),
         ..Default::default()

@@ -10,8 +10,8 @@ use core::ops::Range;
 
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{
-    DrawOptions, EncodeError, FillRule, FontRef, Glyph, GlyphOptions, SceneBuilder, SourceText,
-    StrokeStyle, VariationsRef,
+    DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Scene,
+    SceneBuilder, SourceText, StrokeStyle, VariationsRef,
 };
 use otf_fonts_core::{Font, Pen, Query, Variations};
 use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
@@ -35,6 +35,37 @@ pub(crate) struct Face {
     coordinates: Vec<f32>,
     synthetic_bold: bool,
     synthetic_italic: bool,
+}
+
+impl Face {
+    /// Which face this is, as the scene records it (D-97). The fingerprint
+    /// is computed once per font file and shared by the collection's fonts.
+    fn identity(&self) -> FontIdentity {
+        FontIdentity::new(self.font.fingerprint(), self.font.index())
+    }
+}
+
+/// The first font, by handle, that `scene` already records as a face other
+/// than the one these boxes draw with: what `build` refuses before encoding
+/// anything, so a drawing added to a scene from another collection fails
+/// whole instead of halfway.
+pub(crate) fn font_conflict<'l>(
+    laid: impl IntoIterator<Item = &'l Laid>,
+    scene: &Scene,
+) -> Option<EncodeError> {
+    laid.into_iter()
+        .flat_map(|laid| &laid.faces)
+        .filter_map(|face| {
+            let recorded = scene.font_identity(face.font_ref)?;
+            (recorded != face.identity()).then_some(EncodeError::FontConflict {
+                font: face.font_ref,
+                recorded,
+            })
+        })
+        .min_by_key(|error| match error {
+            EncodeError::FontConflict { font, .. } => font.index(),
+            _ => u32::MAX,
+        })
 }
 
 /// A text box, laid out and placed.
@@ -418,6 +449,7 @@ fn draw_runs(
         } else {
             SourceText::with_clusters(&text.text, &clusters)
         };
+        sb.add_font(face.font_ref, face.identity())?;
         sb.draw_glyphs_with(
             face.font_ref,
             text.font.size,

@@ -13,7 +13,7 @@ use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::otf_fonts_core::{Font, Variations};
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, Vec2};
-use otf_2d_engine_scene::{FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder};
+use otf_2d_engine_scene::{FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder};
 use otf_2d_engine_testing::fonts;
 
 use crate::Registry;
@@ -87,6 +87,8 @@ pub fn page(font: &Font) -> Scene {
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        sb.add_font(face, FontIdentity::new(font.fingerprint(), font.index()))
+            .expect("a font");
         let heading = line(font, 0, 4, 40.0, 48.0, 64.0);
         sb.draw_glyphs(
             face,

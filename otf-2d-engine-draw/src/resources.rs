@@ -53,8 +53,9 @@ pub struct Resources<'a> {
     /// `FontRef::new(i)` is `FaceId(i)`. Render or write the scene with this
     /// same collection (`RenderParams::fonts = Some(&collection)` on the CPU
     /// renderer, `SvgOptions::with_fonts(&collection)` for SVG), which read
-    /// faces by that rule: no list of fonts stands in between, so none can
-    /// be in another order.
+    /// faces by that rule. The scene also records which face each handle
+    /// is (D-97), so the renderer and the writer refuse other fonts, or
+    /// these in another order, with `FontMismatch`.
     pub fonts: Option<&'a Collection>,
 }
 

@@ -10,7 +10,7 @@ use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder};
 use otf_2d_engine_raster::GlyphOutlines;
 use otf_2d_engine_scene::{
-    FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, VariationsRef,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, VariationsRef,
 };
 use otf_2d_engine_testing::fonts;
 
@@ -25,6 +25,18 @@ fn registry() -> Vec<Font> {
         .clone()
 }
 
+/// Adds the registry's fonts under their handles, as a scene records them
+/// (D-97).
+fn add_fonts(sb: &mut SceneBuilder<'_>) {
+    for (i, font) in registry().iter().enumerate() {
+        sb.add_font(
+            FontRef::new(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
+    }
+}
+
 fn black() -> Paint {
     Paint::Solid(Color::from_srgb8(0, 0, 0, 255).into())
 }
@@ -32,6 +44,7 @@ fn black() -> Paint {
 fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
     let mut scene = Scene::new();
     let mut sb = SceneBuilder::new(&mut scene);
+    add_fonts(&mut sb);
     build(&mut sb);
     sb.finish().unwrap();
     scene

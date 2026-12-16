@@ -15,8 +15,8 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Size};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef,
-    Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions,
+    ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
@@ -256,6 +256,12 @@ fn scene(ops: &[Op]) -> Scene {
     let mut scene = Scene::with_unit(SceneUnit::Pixel);
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        let font = &fonts()[0];
+        sb.add_font(
+            FontRef::new(0),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
         let (mut layers, mut tags) = (0, 0);
         for op in ops {
             match op {

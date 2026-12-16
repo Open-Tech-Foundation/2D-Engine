@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use otf_2d_engine_scene::{FontRef, ImageRef, UnitRequired};
+use otf_2d_engine_scene::{FontIdentity, FontRef, ImageRef, UnitRequired};
 
 /// Something in the scene that SVG 1.1 cannot express. The writer refuses
 /// it rather than writing something that renders differently.
@@ -82,6 +82,17 @@ pub enum SvgError {
     },
     /// The scene draws glyphs and no font was lent for this handle.
     MissingFont(FontRef),
+    /// The font lent for a handle is not the face the scene recorded for it
+    /// (D-97): fonts lent in another order, or another collection.
+    /// `expected` is `None` when the scene records no face for the handle.
+    FontMismatch {
+        /// The handle.
+        font: FontRef,
+        /// The face the scene records.
+        expected: Option<FontIdentity>,
+        /// The face lent.
+        found: FontIdentity,
+    },
     /// A font could not be read; the message says why.
     InvalidFont {
         /// The font.
@@ -120,6 +131,18 @@ impl fmt::Display for SvgError {
                 write!(f, "item {item}: SVG 1.1 cannot express {feature}")
             }
             Self::MissingFont(font) => write!(f, "no font {} was lent", font_index(*font)),
+            Self::FontMismatch { font, expected, .. } => match expected {
+                Some(_) => write!(
+                    f,
+                    "font {} is not the face the scene was built with",
+                    font_index(*font)
+                ),
+                None => write!(
+                    f,
+                    "the scene records no face for font {}",
+                    font_index(*font)
+                ),
+            },
             Self::InvalidFont { font, message } => {
                 write!(f, "font {}: {message}", font_index(*font))
             }

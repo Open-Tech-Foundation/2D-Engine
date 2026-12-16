@@ -23,7 +23,7 @@ use otf_2d_engine_raster::{
     Binner, Flattener, GlyphOutlines, ImageView, PixelFormat, RawPath, RenderError, RenderParams,
     RenderStats, Segment, Striper, Strips, StrokeSpec, SurfaceSize, TileGeometry, clip_segments,
 };
-use otf_2d_engine_scene::{Cap, FillRule, FontRef, GlyphRunDesc, Join, Scene};
+use otf_2d_engine_scene::{Cap, FillRule, FontIdentity, FontRef, GlyphRunDesc, Join, Scene};
 
 /// Glyphs whose bitmap would be wider or taller than this many pixels are
 /// rasterized straight into the run, clipped to it, and never cached: one
@@ -259,6 +259,18 @@ impl Text {
                 .and_then(|fonts| fonts.font(font_ref))
                 .ok_or(RenderError::MissingFont(font_ref))?;
             let font = &*font;
+            // The face the scene was built with, or nothing is drawn (D-97).
+            // The fingerprint is computed once per font file and kept with
+            // its bytes, so this costs a load per run.
+            let found = FontIdentity::new(font.fingerprint(), font.index());
+            let expected = scene.font_identity(font_ref);
+            if expected != Some(found) {
+                return Err(RenderError::FontMismatch {
+                    font: font_ref,
+                    expected,
+                    found,
+                });
+            }
             let coords = run_variations(scene, desc);
             let face = match self.faces.iter().position(|f| f.is(font, coords)) {
                 Some(face) => face,
