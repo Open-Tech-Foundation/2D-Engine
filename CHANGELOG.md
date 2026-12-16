@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     its 44 `blend` files pass on colour too, and the two left differ only
     by gradient interpolation (D-71). The tiny-skia reference test compares
     sRGB scenes on bytes: every pixel away from an edge matches exactly.
+  - Colour glyphs: a `COLR` glyph's layers composite in the scene's blend
+    space, as browsers composite them, and the colour glyph cache keys a
+    glyph by it (`GlyphKey::blend_space`). Linear-light scenes draw colour
+    glyphs as before. New goldens `color_glyph_translucent_linear` and
+    `color_glyph_translucent_srgb` show translucent layers in each space.
   - Fuzz coverage in the scene builder and tiles targets.
 
 ### Changed
@@ -85,6 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `text_wrapping`; `draw_background_gradient` and `draw_image_fits` are
   unchanged.
 
+- **Breaking:** `otf_2d_engine_cache::GlyphKey` has a new public field,
+  `blend_space` (D-100); code that builds a key names it, zero for a
+  coverage glyph.
 - **Breaking:** the scene byte format is version 6, with a new arena buffer
   for box shadows (D-99) and the blend space in header byte 21 (D-100).
   Scenes saved by version 5 are refused with `UnsupportedVersion`; rebuild

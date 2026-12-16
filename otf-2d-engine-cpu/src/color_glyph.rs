@@ -8,19 +8,22 @@
 //! gradients and 28 composite modes, and the scene has none of them yet.
 //!
 //! Colour follows the engine's conventions, so a colour glyph's layer looks
-//! as the same shape drawn as a path would:
+//! as the same shape drawn as a path would. It composites in the scene's
+//! blend space (D-100): linear light, or gamma-encoded sRGB as browsers
+//! composite a colour glyph's layers.
 //!
-//! - **Pixels** are premultiplied linear light, `f32`.
-//! - **Gradients** interpolate premultiplied sRGB-encoded stops and decode the
-//!   result to linear light, as the engine's gradients do (D-71).
-//! - **Fills** composite source-over in linear light, under the coverage of
-//!   the clips in force, rasterized by the same stages 3–5 as a path.
+//! - **Pixels** are premultiplied `f32`, in the blend space.
+//! - **Gradients** interpolate premultiplied sRGB-encoded stops, as the
+//!   engine's gradients do (D-71), decoded to linear light in a linear-light
+//!   scene.
+//! - **Fills** composite source-over in the blend space, under the coverage
+//!   of the clips in force, rasterized by the same stages 3–5 as a path.
 //! - **Layers** composite with the W3C Compositing and Blending formulas, in
-//!   linear light, restricted to the clip in force when the layer began.
+//!   the blend space, restricted to the clip in force when the layer began.
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_color::{linear_to_srgb8, srgb_to_linear};
+use otf_2d_engine_color::{BlendSpace, linear_to_srgb8, srgb_to_linear};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::otf_fonts_core::{
     Brush, ColorPainter, ColorStop, CompositeMode, Extend, FOREGROUND_COLOR, GlyphId,
@@ -73,6 +76,8 @@ pub(crate) struct Colors<'a> {
     pub palette: &'a [Rgba],
     /// What [`FOREGROUND_COLOR`] means: the run's colour, opaque.
     pub foreground: Rgba,
+    /// Where the glyph's layers composite: the scene's blend space.
+    pub space: BlendSpace,
 }
 
 impl Colors<'_> {
@@ -176,14 +181,19 @@ impl ColorCanvas {
     }
 
     /// The glyph, encoded into `out` as the engine's premultiplied 8-bit
-    /// RGBA: each colour byte the sRGB encoding of its linear premultiplied
-    /// value (D-85), alpha linear.
-    fn encode(&self, out: &mut Vec<u8>) {
+    /// RGBA in `space`: in linear light each colour byte the sRGB encoding
+    /// of its linear premultiplied value (D-85); in sRGB the encoded value
+    /// premultiplied (D-100). Alpha is linear in both.
+    fn encode(&self, out: &mut Vec<u8>, space: BlendSpace) {
         out.clear();
         out.reserve(self.pixels() * 4);
+        let encode: fn(f32) -> u8 = match space {
+            BlendSpace::LinearLight => linear_to_srgb8,
+            BlendSpace::Srgb => |v| (v * 255.0 + 0.5) as u8,
+        };
         for &[r, g, b, a] in &self.layers[0] {
             let a = clamp01(a);
-            let channel = |v: f32| linear_to_srgb8(clamp01(v).min(a));
+            let channel = |v: f32| encode(clamp01(v).min(a));
             out.extend_from_slice(&[channel(r), channel(g), channel(b), (a * 255.0 + 0.5) as u8]);
         }
     }
@@ -301,7 +311,7 @@ impl Paint<'_, '_> {
         let outlines = self.outlines;
         match outlines.instance().paint_color(GlyphId(glyph), self) {
             Ok(Some(_)) if self.canvas.depth == 0 => {
-                self.canvas.encode(out);
+                self.canvas.encode(out, self.colors.space);
                 true
             }
             _ => false,
@@ -373,9 +383,10 @@ fn extend_t(t: f32, extend: Extend) -> f32 {
     }
 }
 
-/// The colour at `t` on `stops` (premultiplied sRGB-encoded), decoded to
-/// premultiplied linear light; `None` where it is transparent.
-fn stop_color(stops: &[(f32, [f32; 4])], t: f32) -> Option<[f32; 4]> {
+/// The colour at `t` on `stops` (premultiplied sRGB-encoded), in `space`:
+/// as it is in sRGB, decoded to premultiplied linear light otherwise;
+/// `None` where it is transparent.
+fn stop_color(stops: &[(f32, [f32; 4])], t: f32, space: BlendSpace) -> Option<[f32; 4]> {
     let (first, last) = (stops.first()?, stops.last()?);
     let encoded = if t <= first.0 {
         first.1
@@ -392,6 +403,9 @@ fn stop_color(stops: &[(f32, [f32; 4])], t: f32) -> Option<[f32; 4]> {
     let a = encoded[3];
     if a.is_nan() || a <= 0.0 {
         return None;
+    }
+    if space == BlendSpace::Srgb {
+        return Some(encoded);
     }
     Some([
         srgb_to_linear(encoded[0] / a) * a,
@@ -513,6 +527,7 @@ impl ColorPainter for Paint<'_, '_> {
     }
 
     fn fill(&mut self, brush: Brush<'_>) {
+        let space = self.colors.space;
         match brush {
             Brush::Solid {
                 palette_index,
@@ -522,12 +537,15 @@ impl ColorPainter for Paint<'_, '_> {
                 if a.is_nan() || a <= 0.0 {
                     return;
                 }
-                let color = [
-                    srgb_to_linear(r) * a,
-                    srgb_to_linear(g) * a,
-                    srgb_to_linear(b) * a,
-                    a,
-                ];
+                let color = match self.colors.space {
+                    BlendSpace::LinearLight => [
+                        srgb_to_linear(r) * a,
+                        srgb_to_linear(g) * a,
+                        srgb_to_linear(b) * a,
+                        a,
+                    ],
+                    BlendSpace::Srgb => [r * a, g * a, b * a, a],
+                };
                 self.fill_with(|_| Some(color));
             }
             Brush::LinearGradient {
@@ -546,7 +564,7 @@ impl ColorPainter for Paint<'_, '_> {
                 let prepared = core::mem::take(&mut self.canvas.stops);
                 self.fill_with(|p| {
                     let t = ((p.x - p0.x) * dx + (p.y - p0.y) * dy) / length;
-                    stop_color(&prepared, extend_t(t as f32, extend))
+                    stop_color(&prepared, extend_t(t as f32, extend), space)
                 });
                 self.canvas.stops = prepared;
             }
@@ -564,7 +582,7 @@ impl ColorPainter for Paint<'_, '_> {
                 let prepared = core::mem::take(&mut self.canvas.stops);
                 self.fill_with(|p| {
                     let t = conical_t(p, c0, r0, c1, r1)?;
-                    stop_color(&prepared, extend_t(t as f32, extend))
+                    stop_color(&prepared, extend_t(t as f32, extend), space)
                 });
                 self.canvas.stops = prepared;
             }
@@ -590,7 +608,7 @@ impl ColorPainter for Paint<'_, '_> {
                         angle += 360.0;
                     }
                     let t = (angle - start_angle) / span;
-                    stop_color(&prepared, extend_t(t, extend))
+                    stop_color(&prepared, extend_t(t, extend), space)
                 });
                 self.canvas.stops = prepared;
             }

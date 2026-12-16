@@ -34,6 +34,7 @@ let key = GlyphKey {
     subpixel: 0,
     embolden: 0,
     foreground: 0,
+    blend_space: 0,
 };
 
 cache.begin_frame();

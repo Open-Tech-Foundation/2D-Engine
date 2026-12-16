@@ -12,6 +12,7 @@ fn key(glyph: u32) -> GlyphKey {
         subpixel: (glyph % 4) as u8,
         embolden: 0,
         foreground: 0,
+        blend_space: 0,
     }
 }
 

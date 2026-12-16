@@ -14,8 +14,8 @@ use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, Simd};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_raster::GlyphOutlines;
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene,
-    SceneBuilder,
+    BlendSpace, ColorStop, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint,
+    Scene, SceneBuilder,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::fonts;
@@ -66,6 +66,14 @@ fn solid(r: u8, g: u8, b: u8) -> Paint {
 /// The run colour, for the foreground entry.
 fn purple() -> Paint {
     solid(120, 40, 160)
+}
+
+/// [`scene`], declaring `space` first (D-100).
+fn scene_in(space: BlendSpace, build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
+    scene(|sb| {
+        sb.set_blend_space(space).unwrap();
+        build(sb);
+    })
 }
 
 fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
@@ -250,6 +258,70 @@ fn color_glyph_goldens_at_three_scales() {
     suite.run_or_panic();
 }
 
+/// D-100: a colour glyph's layers composite in the scene's blend space.
+/// `f` lays half-alpha yellow over the text colour and `a` runs a gradient
+/// to half-transparent blue; drawn large, alone and at half alpha, over the
+/// light background, in each space.
+fn translucent_layers(space: BlendSpace) -> Result<Image, String> {
+    let fonts = registry();
+    let (width, height) = (300, 100);
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(space).map_err(|e| e.to_string())?;
+        add_fonts(&mut sb);
+        let faded = Paint::Solid(Color::from_srgb8(120, 40, 160, 128).into());
+        for (i, (ch, paint)) in [('f', purple()), ('a', purple()), ('f', faded)]
+            .into_iter()
+            .enumerate()
+        {
+            one(
+                &mut sb,
+                COLR,
+                id(&fonts, COLR, ch),
+                10.0 + 96.0 * i as f32,
+                80.0,
+                72.0,
+                &paint,
+            );
+        }
+        sb.finish().map_err(|e| e.to_string())?;
+    }
+    let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(width, height);
+    params.base_color = support::background();
+    params.fonts = Some(&fonts);
+    let stats = CpuRenderer::new()
+        .render(&scene, &mut pixmap.as_target(), &params)
+        .map_err(|e| e.to_string())?;
+    if stats.glyphs_skipped != 0 {
+        return Err(format!("{} glyphs skipped", stats.glyphs_skipped));
+    }
+    support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())?;
+    support::tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
+    Image::from_rgba8(width, height, pixmap.into_data()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn translucent_colour_layers_goldens_in_both_blend_spaces() {
+    fn linear(_: bool) -> Result<Image, String> {
+        translucent_layers(BlendSpace::LinearLight)
+    }
+    fn srgb(_: bool) -> Result<Image, String> {
+        translucent_layers(BlendSpace::Srgb)
+    }
+    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    suite.register(GoldenCase::new("color_glyph_translucent_linear", linear));
+    suite.register(GoldenCase::new("color_glyph_translucent_srgb", srgb));
+    suite.run_or_panic();
+    // The two spaces differ where the layers are translucent.
+    let (a, b) = (linear(false).unwrap(), srgb(false).unwrap());
+    assert!(
+        difference(a.data(), b.data()) > 20,
+        "the blend space changed no colour glyph pixel"
+    );
+}
+
 // Against ordinary paths.
 
 /// Design units to the target for a glyph at `(x, y)`, 48 px: exact under
@@ -271,10 +343,18 @@ fn outline(ch: char, at: Affine) -> otf_2d_engine_geom::Path {
 
 #[test]
 fn solid_layers_match_the_same_shapes_filled_as_paths() {
+    for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
+        solid_layers_match_paths_in(space);
+    }
+}
+
+/// In either blend space a colour glyph's layers composite as the same
+/// shapes filled as paths do (D-100).
+fn solid_layers_match_paths_in(space: BlendSpace) {
     let at = placed(20.0, 60.0);
     // H: palette entry 0, red.
     let glyph = render(
-        &scene(|sb| {
+        &scene_in(space, |sb| {
             one(
                 sb,
                 COLR,
@@ -288,7 +368,7 @@ fn solid_layers_match_the_same_shapes_filled_as_paths() {
         (80, 80),
     );
     let paths = render(
-        &scene(|sb| {
+        &scene_in(space, |sb| {
             sb.fill(
                 FillRule::NonZero,
                 Affine::IDENTITY,
@@ -304,7 +384,7 @@ fn solid_layers_match_the_same_shapes_filled_as_paths() {
 
     // f: the foreground colour on `f`, then yellow at half alpha on `i`.
     let glyph = render(
-        &scene(|sb| {
+        &scene_in(space, |sb| {
             one(
                 sb,
                 COLR,
@@ -318,7 +398,7 @@ fn solid_layers_match_the_same_shapes_filled_as_paths() {
         (80, 80),
     );
     let paths = render(
-        &scene(|sb| {
+        &scene_in(space, |sb| {
             sb.fill(
                 FillRule::NonZero,
                 Affine::IDENTITY,
