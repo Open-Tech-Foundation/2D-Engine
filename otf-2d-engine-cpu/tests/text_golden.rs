@@ -7,13 +7,15 @@
 //! (T3.8), by the golden harness and `support::pipelines_agree`.
 
 mod support;
+mod svg_round_trip;
+mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::{Font, Variations};
 use otf_2d_engine_cpu::{CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
+    ColorStop, Extend, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
@@ -36,6 +38,18 @@ fn registry() -> Vec<Font> {
                 .collect()
         })
         .clone()
+}
+
+/// Adds the registry's fonts under their handles, as a scene records them
+/// (D-97).
+fn add_fonts(sb: &mut SceneBuilder<'_>) {
+    for (i, font) in registry().iter().enumerate() {
+        sb.add_font(
+            FontRef::new(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
+    }
 }
 
 fn solid(r: u8, g: u8, b: u8) -> Paint {
@@ -537,6 +551,7 @@ fn render_case(
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        add_fonts(&mut sb);
         build(&mut sb, &fonts, f64::from(s));
         sb.finish().map_err(|e| format!("unbalanced scene: {e}"))?;
     }
@@ -617,4 +632,64 @@ fn text_goldens_at_three_scales() {
         "T4.6 asks for at least 15 cases at three scales"
     );
     suite.run_or_panic();
+}
+
+/// Draws one text case at a scale, with the fonts it names.
+type Draw = fn(&mut SceneBuilder<'_>, &[Font], f64);
+
+/// The text cases, for the SVG round trip.
+const CASES: [(&str, Draw); 17] = [
+    ("size_ramp", size_ramp),
+    ("paragraph", paragraph),
+    ("outline_formats", outline_formats),
+    ("subpixel_phases", subpixel_phases),
+    ("truetype_variations", truetype_variations),
+    ("cff2_variations", cff2_variations),
+    ("rotated", rotated),
+    ("stretched_and_sheared", stretched_and_sheared),
+    ("synthetic_styles", synthetic_styles),
+    ("gradient_text", gradient_text),
+    ("clipped_text", clipped_text),
+    ("translucent_text", translucent_text),
+    ("light_on_dark", light_on_dark),
+    ("large_glyphs", large_glyphs),
+    ("off_the_edges", off_the_edges),
+    ("repeated_glyphs", repeated_glyphs),
+    ("fractional_baselines", fractional_baselines),
+];
+
+/// Every text golden at every scale, written to SVG as outlines and
+/// rendered back, matches the scene within the parity tolerance
+/// (`svg_round_trip`).
+///
+/// The reference is the scene with each glyph run drawn as its exact
+/// outlines ([`svg_round_trip::outlined`]), not the glyph path's render:
+/// that path snaps a glyph's position and shape to its cache grid (D-93),
+/// which moves small text by up to half a pixel and by 30 to 180 codes
+/// against the exact outlines. The SVG keeps the outlines exact, so the
+/// snapping, not the SVG, is what the golden render adds.
+#[test]
+fn the_text_goldens_survive_svg() {
+    let fonts = registry();
+    let lent = svg_round_trip::Lent {
+        fonts: Some(&fonts),
+        ..Default::default()
+    };
+    for (name, build) in CASES {
+        for s in 1..=3u32 {
+            let scene = svg_round_trip::pixel_scene(|sb| {
+                add_fonts(sb);
+                build(sb, &fonts, f64::from(s));
+            });
+            let reference = svg_round_trip::outlined(&scene, &fonts);
+            let lent = svg_round_trip::Lent {
+                reference: Some(&reference),
+                ..lent.clone()
+            };
+            match svg_round_trip::round_trip(&scene, 200 * s, 120 * s, &lent) {
+                Ok(worst) => eprintln!("{name} {s}x: within {worst}"),
+                Err(e) => panic!("{name} {s}x: {e}"),
+            }
+        }
+    }
 }

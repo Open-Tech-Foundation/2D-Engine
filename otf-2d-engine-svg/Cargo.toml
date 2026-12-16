@@ -1,0 +1,25 @@
+[package]
+name = "otf-2d-engine-svg"
+description = "Writes 2D-Engine scenes as SVG 1.1: paths, strokes, gradients, clips, layers, images and text as outlines. Deterministic and safe output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["svg", "vector-graphics", "2d", "rendering", "export"]
+categories = ["graphics", "rendering", "multimedia::images"]
+# Only what a dependent builds against: no tests, benches or goldens.
+include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/LICENSE"]
+
+[dependencies]
+otf-2d-engine-geom.workspace = true
+otf-2d-engine-color.workspace = true
+otf-2d-engine-scene.workspace = true
+otf-fonts-core.workspace = true
+
+[dev-dependencies]
+otf-2d-engine-testing.workspace = true
+proptest.workspace = true
+roxmltree.workspace = true

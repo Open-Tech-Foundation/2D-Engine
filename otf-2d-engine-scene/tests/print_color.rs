@@ -285,6 +285,11 @@ fn overprint_reads_back_per_draw() {
         .unwrap();
         sb.stroke(&StrokeStyle::new(2.0), Affine::IDENTITY, &paint, &square())
             .unwrap();
+        sb.add_font(
+            FontRef::new(0),
+            otf_2d_engine_scene::FontIdentity::new(1, 0),
+        )
+        .unwrap();
         sb.draw_glyphs_with(
             FontRef::new(0),
             12.0,

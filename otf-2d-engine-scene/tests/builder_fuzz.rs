@@ -14,10 +14,10 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
 use otf_2d_engine_scene::{
-    ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend, FillRule, FontRef,
-    Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId, OverprintMode, Paint, PaintColor,
-    ResolveParams, Resolver, Sampling, Scene, SceneBuilder, SourceText, SpotRef, StopsRef,
-    StrokeStyle, VariationsRef,
+    ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend, FillRule,
+    FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId, OverprintMode,
+    Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene, SceneBuilder, SourceText, SpotRef,
+    StopsRef, StrokeStyle, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -36,6 +36,12 @@ enum Op {
     },
     /// Interns one of a few spot names, so later spot paints can name it.
     Spot(u8),
+    /// Adds one of three font handles as one of two faces: sometimes new,
+    /// sometimes the same again, sometimes a conflict (D-97).
+    Font {
+        font: u8,
+        face: u8,
+    },
     Stroke {
         style: StrokeSpec,
         transform: [f64; 6],
@@ -179,6 +185,10 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
         Op::Spot(name) => sb
             .spot(["Gold", "PANTONE 185 C", "Varnish", ""][*name as usize % 4])
             .map(|_| ()),
+        Op::Font { font, face } => sb.add_font(
+            FontRef::new(u32::from(*font % 3)),
+            FontIdentity::new(u64::from(*face % 2), 0),
+        ),
         Op::Fill {
             even_odd,
             transform,
@@ -362,6 +372,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 overprint,
             }),
         any::<u8>().prop_map(Op::Spot),
+        (any::<u8>(), any::<u8>()).prop_map(|(font, face)| Op::Font { font, face }),
         (arb_stroke(), arb_affine(), arb_paint(), arb_path()).prop_map(
             |(style, transform, paint, path)| Op::Stroke {
                 style,
@@ -411,6 +422,12 @@ fn arb_affine() -> impl Strategy<Value = [f64; 6]> {
 }
 
 /// Everything a scene promises stage 2, checked structurally.
+/// The font glyph runs name, so they reach the encoder.
+fn add_font(sb: &mut SceneBuilder<'_>) {
+    sb.add_font(FontRef::new(0), FontIdentity::new(0, 0))
+        .expect("a font");
+}
+
 fn assert_sound(scene: &Scene) {
     // `from_bytes` runs the full handle validation, so a round trip is the
     // strongest structural check available without stage 2 existing yet.
@@ -465,6 +482,7 @@ proptest! {
         let mut scene = Scene::new();
         {
             let mut sb = SceneBuilder::new(&mut scene);
+            add_font(&mut sb);
             for op in &ops {
                 run(&mut sb, op);
             }
@@ -484,6 +502,7 @@ proptest! {
             scene.reset();
             {
                 let mut sb = SceneBuilder::new(&mut scene);
+                add_font(&mut sb);
                 for op in ops {
                     run(&mut sb, op);
                 }

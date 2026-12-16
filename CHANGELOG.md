@@ -7,6 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- `otf-2d-engine-svg`, a new front-end crate: `render_svg` writes a scene
+  as an SVG 1.1 string, the vector counterpart of `otf-pdf-write` (TF.3,
+  D-96). It writes paths with their fill rule; strokes with dashes, caps,
+  joins and miter limits; solid colours, with CMYK and spot inks as their
+  sRGB values; linear and radial gradients; clips; layers with opacity;
+  transforms; images as `data:` URIs with their PNG or JPEG bytes passed
+  through; glyph runs as outline paths from `otf-fonts-core`; and content
+  tags as groups with an ID, a language and a `<title>`. What SVG 1.1
+  cannot express — blend modes, overprint, image paints, different start
+  and end caps, a focal point outside its circle, colour glyphs, tag
+  roles — is an error, never dropped. The same scene gives the same bytes,
+  every value is escaped, and the document has no script, event attribute
+  or external reference. Every golden corpus (geometry, layers, images,
+  text, draw) is written to SVG and rendered back within the parity
+  tolerance, and a proptest fuzz target writes random scenes. Ready to
+  publish at 0.x.
+- Two invariant gates: no core crate depends on a front-end (Doc 02 §1),
+  and the SVG writer reads no arena record (D-96).
+- `GlyphOptions::SYNTHETIC_BOLD` (0.02 em) and
+  `GlyphOptions::SYNTHETIC_SKEW` (0.2) in the scene: the amounts a front-end
+  asks for when it synthesises a bold or italic a face lacks, now fixed in
+  D-94. The drawing API's text uses them instead of copies of its own.
+- Text boxes in `otf-2d-engine-draw` (DA.4): `Step::Text(TextBox)` wraps
+  to a width, cuts at `max_lines` with an optional ellipsis, aligns across
+  and down its box, sets right-to-left and complex scripts such as Tamil,
+  and falls back to other faces for characters its fonts lack. A box is
+  one `otf-fonts-layout` 0.7 `layout_spans` call with one span, so Typeset
+  and draw lay text out the same way. Fonts arrive as an `otf-fonts-core`
+  `Collection` in `Resources::fonts`, like images. Glyph runs carry their
+  source text with per-glyph clusters for vector writers; a stroke on text
+  strokes its outlines. `measure_text` reports a box's size, lines, cuts
+  and uncovered text; `parse_font` reads the CSS `font` shorthand. An
+  invalid box (no width inside its padding, NaN, an unknown font, too much
+  text for `Limits::text`) is a build error naming its field, never a
+  panic. Goldens cover wrapping, max lines with an ellipsis, alignment,
+  RTL, Tamil, fallback inside one box and text styles; a fuzz target
+  builds random boxes.
+- The test kit has two more fonts from the Fonts corpus: Noto Sans Hebrew
+  (right to left) and Noto Sans Tamil.
+
+### Changed
+
+- **Breaking:** a scene records which face each font handle stands for
+  (D-97), and renderers refuse any other. `SceneBuilder::add_font(font,
+  FontIdentity::new(font.fingerprint(), font.index()))` must be called
+  once per handle before a glyph run names it: a run naming a font not
+  added is `EncodeError::UnknownFont`, and another face for a recorded
+  handle is `EncodeError::FontConflict`. The CPU renderer and the SVG
+  writer compare every font they are lent, from a list or a `Collection`,
+  with the record, and refuse a mismatch with `RenderError::FontMismatch`
+  or `SvgError::FontMismatch` before drawing: fonts in another order, or
+  another collection with as many faces, no longer draw the wrong glyphs.
+  The fingerprint is `otf-fonts-core`'s, computed once per font file, and
+  catches mistakes; it is not a security measure. The scene byte format
+  is version 5, with a font buffer; version 4 bytes are refused. The
+  drawing API records the faces its text uses, and refuses a drawing whose
+  scene already records another face under one of its handles.
+- **Breaking:** `FontRegistry::font` (raster, cpu) and the SVG writer's
+  `FontSource::font` return `Option<Cow<'_, Font>>` instead of
+  `Option<&Font>`. A list of fonts still lends them; an `otf-fonts-core`
+  `Collection` is now a registry and a source itself, with `FontRef::new(i)`
+  as `FaceId(i)`, the rule the drawing API numbers faces by. A drawing's
+  text is rendered or written with the same collection it was built with,
+  so no list of fonts is built in between and none can be in another
+  order; a face the collection lacks is a `MissingFont` error.
+- The workspace uses `otf-fonts-core` 0.7 (was 0.5), with
+  `otf-fonts-shape` and `otf-fonts-layout` 0.7 for the drawing API's text,
+  so the engine and Typeset can share one Fonts release. 0.7 adds
+  `Font::fingerprint`. No engine code changed for either move, and every
+  test passes unchanged, including the text golden corpus and the colour
+  glyph tests.
+
+### Fixed
+
+- The CPU renderer panicked (`i64` overflow) on a glyph whose origin was
+  finite but far off the surface, such as a text box at `x = 1e30`. A glyph
+  more than 2^53 pixels from the origin is now off the surface and draws
+  nothing: none reaches the surface from there, since a glyph's matrix
+  saturates at `i32`. Found by the draw crate's text fuzz target; speed is
+  unchanged.
+- An even-odd fill no longer paints solid across whole tiles that lie
+  where the winding number is even. Spans between edges took their
+  coverage by the non-zero rule whatever the draw's rule was, so a ring of
+  two rectangles wound the same way (a page border, as Typeset draws one)
+  was filled solid wherever a 256-pixel tile fell inside it. Non-zero
+  fills are unchanged, and so is speed.
+- The vector read interface documented `DrawItem::Image` as drawn into the
+  unit square; it is drawn into its own rectangle `[0, w] × [0, h]` in
+  image space, as Doc 02 and the renderer have it. Only the comment
+  changed.
+- A glyph could vanish from a cached render (I-6). When the glyph atlas
+  compacted, it could drop a glyph this frame had already placed, and the
+  renderer then skipped it; whether it happened depended on hash-map order,
+  so `eviction_and_compaction_never_change_a_byte` failed about one run in
+  fifteen. Compaction now packs in a total order, this frame's glyphs
+  first, and undoes itself rather than drop one of them.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

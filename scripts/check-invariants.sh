@@ -55,6 +55,7 @@ ALL_SRC=(
     otf-2d-engine-cpu/src
     otf-2d-engine-cache/src
     otf-2d-engine-draw/src
+    otf-2d-engine-svg/src
     otf-2d-engine/src
 )
 
@@ -151,6 +152,24 @@ check T1.5 'stage 2 is resolution-independent; no flattening, no tolerance' \
 check D-01 'no fixed-point coordinates; f32 vectorises' \
     '\b(Fixed16_16|Fixed24_8|F26Dot6|FixedPoint)\b' \
     "${ALL_SRC[@]}"
+
+# Doc 02 §1 — front-ends are leaves: no core crate depends on one. Checked
+# on the manifests, every dependency section included.
+for manifest in otf-2d-engine-{geom,color,scene,raster,cache,cpu}/Cargo.toml; do
+    hits=$(sed -n '/^\[dependencies\]/,/^\[/p; /^\[build-dependencies\]/,/^\[/p' "$manifest" \
+           | grep -nE '^otf-2d-engine-(draw|canvas|svg)\b' || true)
+    if [ -n "$hits" ]; then
+        printf '%sDoc 02 §1 violated%s — %s depends on a front-end\n' "$RED" "$OFF" "$manifest"
+        printf '%s\n' "$hits" | sed 's/^/    /'
+        status=1
+    fi
+done
+
+# Doc 01 §1.1 / D-96 — the SVG writer reads the scene through the public read
+# interface only, never the arena's records.
+check D-96 'otf-2d-engine-svg reads the scene through the vector read interface only' \
+    '\b[A-Z][A-Za-z]*(Desc|Rec)\b|\bDrawTag\b|\brecords::' \
+    otf-2d-engine-svg/src
 
 if [ $status -eq 0 ]; then
     echo "     all invariant gates clean"

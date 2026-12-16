@@ -1,0 +1,820 @@
+//! The writer: one pass over the resolved scene's items, in paint order.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use otf_2d_engine_color::BlendMode;
+use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, Size};
+use otf_2d_engine_scene::{
+    Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join, Paint,
+    PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneUnit,
+    StrokeView, VectorBackend, VectorParams,
+};
+
+use crate::error::{SvgError, Unsupported};
+use crate::format::{
+    COORD_PLACES, MATRIX_PLACES, base64, escape, is_name, is_xml_char, num, number,
+};
+use crate::glyphs::Outlines;
+use crate::sources::{EncodedImages, FontSource};
+
+/// Extra stops written between two stops of different alpha, so SVG's
+/// straight-alpha interpolation follows the scene's premultiplied one
+/// (D-71) to within a code.
+const PREMULTIPLIED_STEPS: usize = 16;
+
+/// How the SVG is written, and what the caller lends for it.
+#[derive(Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct SvgOptions<'a> {
+    /// The fonts behind the scene's glyph runs. A scene that draws glyphs
+    /// needs them; others do not.
+    pub fonts: Option<&'a dyn FontSource>,
+    /// The image files behind the scene's image draws.
+    pub images: Option<&'a dyn EncodedImages>,
+    /// Put before every ID the writer makes up (gradients and clips), so
+    /// several SVGs can share one HTML page. Empty, or an XML name.
+    pub id_prefix: &'a str,
+    /// Write content tags that carry a structure role without the role,
+    /// instead of refusing them. A role is a PDF structure type, which
+    /// SVG 1.1 has no attribute for.
+    pub omit_tag_roles: bool,
+}
+
+impl<'a> SvgOptions<'a> {
+    /// No fonts, no images, no ID prefix.
+    pub fn new() -> SvgOptions<'a> {
+        SvgOptions::default()
+    }
+
+    /// The same, with fonts.
+    pub fn with_fonts(mut self, fonts: &'a dyn FontSource) -> SvgOptions<'a> {
+        self.fonts = Some(fonts);
+        self
+    }
+
+    /// The same, with image files.
+    pub fn with_images(mut self, images: &'a dyn EncodedImages) -> SvgOptions<'a> {
+        self.images = Some(images);
+        self
+    }
+
+    /// The same, with an ID prefix.
+    pub fn with_id_prefix(mut self, prefix: &'a str) -> SvgOptions<'a> {
+        self.id_prefix = prefix;
+        self
+    }
+
+    /// The same, writing tags without their roles.
+    pub fn omitting_tag_roles(mut self) -> SvgOptions<'a> {
+        self.omit_tag_roles = true;
+        self
+    }
+}
+
+impl core::fmt::Debug for SvgOptions<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SvgOptions")
+            .field("fonts", &self.fonts.is_some())
+            .field("images", &self.images.is_some())
+            .field("id_prefix", &self.id_prefix)
+            .field("omit_tag_roles", &self.omit_tag_roles)
+            .finish()
+    }
+}
+
+/// Writes `scene` as an SVG 1.1 document of `extent`, in the scene's unit.
+///
+/// The scene is resolved with nothing culled, so a draw outside the extent
+/// is still written. On error nothing is returned: there is no partial
+/// document.
+pub fn render_svg(
+    scene: &Scene,
+    extent: Size,
+    options: &SvgOptions<'_>,
+) -> Result<String, SvgError> {
+    if !(extent.width.is_finite() && extent.height.is_finite())
+        || extent.width <= 0.0
+        || extent.height <= 0.0
+    {
+        return Err(SvgError::InvalidExtent);
+    }
+    let mut resolver = Resolver::new();
+    let params =
+        ResolveParams::new(Rect::new(0.0, 0.0, extent.width, extent.height)).without_culling();
+    let resolved = resolver.resolve(scene, &params);
+    let mut out = String::new();
+    SvgWriter::new(*options).emit(&resolved, &mut out, &VectorParams::new(extent))?;
+    Ok(out)
+}
+
+/// The SVG writer as a [`VectorBackend`]: appends one whole document to a
+/// `String`, or nothing on error.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SvgWriter<'a> {
+    options: SvgOptions<'a>,
+}
+
+impl<'a> SvgWriter<'a> {
+    /// A writer with `options`.
+    pub fn new(options: SvgOptions<'a>) -> SvgWriter<'a> {
+        SvgWriter { options }
+    }
+}
+
+impl VectorBackend for SvgWriter<'_> {
+    type Sink = String;
+    type Error = SvgError;
+
+    fn emit(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        sink: &mut String,
+        params: &VectorParams,
+    ) -> Result<(), SvgError> {
+        let extent = params.extent;
+        if !(extent.width.is_finite() && extent.height.is_finite())
+            || extent.width <= 0.0
+            || extent.height <= 0.0
+        {
+            return Err(SvgError::InvalidExtent);
+        }
+        let unit = resolved.physical_unit()?;
+        let prefix = self.options.id_prefix;
+        if !prefix.is_empty() && !is_name(prefix) {
+            return Err(SvgError::InvalidIdPrefix);
+        }
+        let mut doc = Document {
+            resolved,
+            options: &self.options,
+            taken: tag_ids(resolved)?,
+            next_id: 0,
+            defs: String::new(),
+            body: String::new(),
+            gradients: HashMap::new(),
+            faces: Vec::new(),
+            item: 0,
+        };
+        for item in resolved.items() {
+            doc.item(item)?;
+            doc.item += 1;
+        }
+
+        let suffix = match unit {
+            SceneUnit::Point => "pt",
+            SceneUnit::Millimeter => "mm",
+            // Pixels are SVG's own unit; `Logical` was refused above.
+            _ => "",
+        };
+        let (width, height) = (
+            num(extent.width, COORD_PLACES),
+            num(extent.height, COORD_PLACES),
+        );
+        sink.reserve(doc.defs.len() + doc.body.len() + 400);
+        sink.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        let _ = writeln!(
+            sink,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+             xmlns:xlink=\"http://www.w3.org/1999/xlink\" version=\"1.1\" \
+             width=\"{width}{suffix}\" height=\"{height}{suffix}\" viewBox=\"0 0 {width} {height}\">"
+        );
+        if !doc.defs.is_empty() {
+            sink.push_str("<defs>\n");
+            sink.push_str(&doc.defs);
+            sink.push_str("</defs>\n");
+        }
+        sink.push_str(&doc.body);
+        sink.push_str("</svg>\n");
+        Ok(())
+    }
+}
+
+/// Every content tag's ID, checked: an XML name, and used once.
+fn tag_ids(resolved: &ResolvedScene<'_>) -> Result<HashSet<String>, SvgError> {
+    let mut ids = HashSet::new();
+    for item in resolved.items() {
+        if let DrawItem::BeginTag { id: Some(id), .. } = item {
+            if !is_name(id) {
+                return Err(SvgError::InvalidId(id.into()));
+            }
+            if !ids.insert(id.to_owned()) {
+                return Err(SvgError::DuplicateId(id.into()));
+            }
+        }
+    }
+    Ok(ids)
+}
+
+struct Document<'r, 'o> {
+    resolved: &'r ResolvedScene<'r>,
+    options: &'o SvgOptions<'o>,
+    /// IDs already in use: the tags' own, then every one made up.
+    taken: HashSet<String>,
+    next_id: u32,
+    defs: String,
+    body: String,
+    /// Each gradient written, by its definition, so a repeat shares it.
+    gradients: HashMap<String, String>,
+    /// Fonts at a variation point, resolved once per write.
+    faces: Vec<(FontRef, Vec<u32>, Outlines)>,
+    /// Which item is being written, for errors.
+    item: usize,
+}
+
+impl Document<'_, '_> {
+    fn refuse(&self, feature: Unsupported) -> SvgError {
+        SvgError::Unsupported {
+            item: self.item,
+            feature,
+        }
+    }
+
+    /// A new ID no tag uses.
+    fn fresh(&mut self, kind: &str) -> String {
+        loop {
+            let id = format!("{}{kind}{}", self.options.id_prefix, self.next_id);
+            self.next_id += 1;
+            if self.taken.insert(id.clone()) {
+                return id;
+            }
+        }
+    }
+
+    fn item(&mut self, item: DrawItem<'_>) -> Result<(), SvgError> {
+        match item {
+            DrawItem::Fill {
+                rule,
+                path,
+                transform,
+                paint,
+                overprint,
+                ..
+            } => {
+                if overprint.is_some() {
+                    return Err(self.refuse(Unsupported::Overprint));
+                }
+                if path.is_empty() {
+                    return Ok(());
+                }
+                let mut attrs = String::new();
+                self.transform(&mut attrs, transform)?;
+                self.paint(&mut attrs, "fill", &paint)?;
+                if rule == FillRule::EvenOdd {
+                    attrs.push_str(" fill-rule=\"evenodd\"");
+                }
+                let d = self.path_data(&path)?;
+                let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
+            }
+            DrawItem::Stroke {
+                style,
+                path,
+                transform,
+                paint,
+                overprint,
+                ..
+            } => {
+                if overprint.is_some() {
+                    return Err(self.refuse(Unsupported::Overprint));
+                }
+                if !style.width().is_finite() {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                // Zero or less draws nothing, here as in the renderer.
+                if path.is_empty() || style.width() <= 0.0 {
+                    return Ok(());
+                }
+                let mut attrs = String::new();
+                self.transform(&mut attrs, transform)?;
+                attrs.push_str(" fill=\"none\"");
+                self.paint(&mut attrs, "stroke", &paint)?;
+                self.stroke_style(&mut attrs, &style)?;
+                let d = self.path_data(&path)?;
+                let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
+            }
+            DrawItem::Glyphs {
+                run,
+                transform,
+                paint,
+                overprint,
+                ..
+            } => {
+                if overprint.is_some() {
+                    return Err(self.refuse(Unsupported::Overprint));
+                }
+                let face = self.face(run.font(), run.variations())?;
+                let mut d = String::new();
+                self.faces[face].2.write_run(&run, self.item, &mut d)?;
+                if d.is_empty() {
+                    return Ok(());
+                }
+                let mut attrs = String::new();
+                self.transform(&mut attrs, transform)?;
+                self.paint(&mut attrs, "fill", &paint)?;
+                // Synthetic bold widens every stem by a stroke of the run's
+                // paint, round-joined, as the renderer does (D-94).
+                let bold = run.options().synthetic_bold;
+                if !bold.is_finite() {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                if bold > 0.0 {
+                    let width = f64::from(bold.min(1.0)) * f64::from(run.size());
+                    self.paint(&mut attrs, "stroke", &paint)?;
+                    let _ = write!(
+                        attrs,
+                        " stroke-width=\"{}\" stroke-linejoin=\"round\"",
+                        num(width, COORD_PLACES)
+                    );
+                }
+                let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
+            }
+            DrawItem::Image {
+                image,
+                transform,
+                sampling,
+                alpha,
+                ..
+            } => {
+                let file = self
+                    .options
+                    .images
+                    .and_then(|images| images.image(image))
+                    .ok_or(SvgError::MissingImage(image))?;
+                let media = file.media_type().ok_or(SvgError::InvalidImage(image))?;
+                if !alpha.is_finite() {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                let mut attrs = String::new();
+                self.transform(&mut attrs, transform)?;
+                if alpha < 1.0 {
+                    let _ = write!(attrs, " opacity=\"{}\"", num(f64::from(alpha.max(0.0)), 4));
+                }
+                if sampling == Sampling::Nearest {
+                    attrs.push_str(" image-rendering=\"optimizeSpeed\"");
+                }
+                let _ = write!(
+                    self.body,
+                    "<image width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"{attrs} xlink:href=\"data:{media};base64,",
+                    file.width, file.height
+                );
+                base64(&mut self.body, file.bytes);
+                self.body.push_str("\"/>\n");
+            }
+            DrawItem::BeginLayer {
+                blend, alpha, clip, ..
+            } => {
+                if blend != BlendMode::SrcOver {
+                    return Err(self.refuse(Unsupported::BlendMode));
+                }
+                if !alpha.is_finite() {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                let mut attrs = String::new();
+                if let Some(id) = self.clip(&clip)? {
+                    let _ = write!(attrs, " clip-path=\"url(#{id})\"");
+                }
+                if alpha < 1.0 {
+                    let _ = write!(attrs, " opacity=\"{}\"", num(f64::from(alpha.max(0.0)), 4));
+                }
+                let _ = writeln!(self.body, "<g{attrs}>");
+            }
+            DrawItem::EndLayer { .. } | DrawItem::EndTag => self.body.push_str("</g>\n"),
+            DrawItem::BeginTag {
+                role,
+                id,
+                alt,
+                lang,
+            } => {
+                if role.is_some() && !self.options.omit_tag_roles {
+                    return Err(self.refuse(Unsupported::TagRole));
+                }
+                for text in [alt, lang].into_iter().flatten() {
+                    if !text.chars().all(is_xml_char) {
+                        return Err(SvgError::InvalidText);
+                    }
+                }
+                self.body.push_str("<g");
+                if let Some(id) = id {
+                    self.body.push_str(" id=\"");
+                    escape(&mut self.body, id);
+                    self.body.push('"');
+                }
+                if let Some(lang) = lang {
+                    self.body.push_str(" xml:lang=\"");
+                    escape(&mut self.body, lang);
+                    self.body.push('"');
+                }
+                self.body.push('>');
+                if let Some(alt) = alt {
+                    self.body.push_str("<title>");
+                    escape(&mut self.body, alt);
+                    self.body.push_str("</title>");
+                }
+                self.body.push('\n');
+            }
+            // A kind of item added after this writer: refused, never dropped.
+            _ => return Err(self.refuse(Unsupported::UnknownItem)),
+        }
+        Ok(())
+    }
+
+    /// The font behind `font` at `variations`, resolved once per write.
+    fn face(&mut self, font: FontRef, variations: &[f32]) -> Result<usize, SvgError> {
+        let bits: Vec<u32> = variations.iter().map(|v| v.to_bits()).collect();
+        if let Some(index) = self
+            .faces
+            .iter()
+            .position(|(f, coords, _)| *f == font && *coords == bits)
+        {
+            return Ok(index);
+        }
+        let source = self
+            .options
+            .fonts
+            .and_then(|fonts| fonts.font(font))
+            .ok_or(SvgError::MissingFont(font))?;
+        // The face the scene was built with, or no document (D-97).
+        let found = FontIdentity::new(source.fingerprint(), source.index());
+        let expected = self.resolved.scene().font_identity(font);
+        if expected != Some(found) {
+            return Err(SvgError::FontMismatch {
+                font,
+                expected,
+                found,
+            });
+        }
+        let outlines = Outlines::new(&source, variations, font)?;
+        self.faces.push((font, bits, outlines));
+        Ok(self.faces.len() - 1)
+    }
+
+    /// ` transform="matrix(…)"`, or nothing for the identity.
+    fn transform(&self, attrs: &mut String, transform: Affine) -> Result<(), SvgError> {
+        let c = transform.as_coefficients();
+        if !c.iter().all(|v| v.is_finite()) {
+            return Err(self.refuse(Unsupported::NonFinite));
+        }
+        if transform.is_identity() {
+            return Ok(());
+        }
+        attrs.push_str(" transform=\"matrix(");
+        for (i, v) in c.iter().enumerate() {
+            if i > 0 {
+                attrs.push(' ');
+            }
+            number(attrs, *v, MATRIX_PLACES);
+        }
+        attrs.push_str(")\"");
+        Ok(())
+    }
+
+    /// The path's elements as SVG path data, curves kept as curves.
+    fn path_data(&self, path: &PathView<'_>) -> Result<String, SvgError> {
+        let mut d = String::new();
+        let mut finite = true;
+        let mut put = |d: &mut String, letter: char, points: &[Point]| {
+            if !d.is_empty() {
+                d.push(' ');
+            }
+            d.push(letter);
+            for p in points {
+                finite &= p.x.is_finite() && p.y.is_finite();
+                d.push(' ');
+                number(d, p.x, COORD_PLACES);
+                d.push(' ');
+                number(d, p.y, COORD_PLACES);
+            }
+        };
+        for element in path.elements() {
+            match element {
+                PathEl::MoveTo(p) => put(&mut d, 'M', &[p]),
+                PathEl::LineTo(p) => put(&mut d, 'L', &[p]),
+                PathEl::QuadTo(c, p) => put(&mut d, 'Q', &[c, p]),
+                PathEl::CurveTo(a, b, p) => put(&mut d, 'C', &[a, b, p]),
+                PathEl::ClosePath => put(&mut d, 'Z', &[]),
+            }
+        }
+        if !finite {
+            return Err(self.refuse(Unsupported::NonFinite));
+        }
+        Ok(d)
+    }
+
+    /// ` fill="…"` (or `stroke`) and its opacity, defining a gradient when
+    /// the paint is one.
+    fn paint(&mut self, attrs: &mut String, property: &str, paint: &Paint) -> Result<(), SvgError> {
+        match *paint {
+            Paint::Solid(color) => {
+                let (hex, alpha) = color_of(color);
+                let _ = write!(attrs, " {property}=\"{hex}\"");
+                if alpha < 1.0 {
+                    let _ = write!(
+                        attrs,
+                        " {property}-opacity=\"{}\"",
+                        num(f64::from(alpha), 4)
+                    );
+                }
+            }
+            Paint::LinearGradient {
+                start,
+                end,
+                stops,
+                extend,
+            } => {
+                if !finite_points(&[start, end]) {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                if start == end {
+                    return Err(self.refuse(Unsupported::DegenerateGradient));
+                }
+                let mut def = format!(
+                    "<linearGradient id=\"{{id}}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"",
+                    num(start.x, COORD_PLACES),
+                    num(start.y, COORD_PLACES),
+                    num(end.x, COORD_PLACES),
+                    num(end.y, COORD_PLACES),
+                );
+                spread(&mut def, extend);
+                def.push_str(">\n");
+                self.stops(&mut def, stops)?;
+                def.push_str("</linearGradient>\n");
+                let id = self.gradient(def);
+                let _ = write!(attrs, " {property}=\"url(#{id})\"");
+            }
+            Paint::RadialGradient {
+                center,
+                radius,
+                focal,
+                stops,
+                extend,
+            } => {
+                let focal_points: &[Point] = match &focal {
+                    Some(f) => core::slice::from_ref(f),
+                    None => &[],
+                };
+                if !finite_points(&[center]) || !finite_points(focal_points) || !radius.is_finite()
+                {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                if radius <= 0.0 {
+                    return Err(self.refuse(Unsupported::DegenerateGradient));
+                }
+                let mut def = format!(
+                    "<radialGradient id=\"{{id}}\" gradientUnits=\"userSpaceOnUse\" cx=\"{}\" cy=\"{}\" r=\"{}\"",
+                    num(center.x, COORD_PLACES),
+                    num(center.y, COORD_PLACES),
+                    num(radius, COORD_PLACES),
+                );
+                if let Some(f) = focal
+                    && f != center
+                {
+                    if (f.x - center.x).hypot(f.y - center.y) >= radius {
+                        return Err(self.refuse(Unsupported::FocalOutsideCircle));
+                    }
+                    let _ = write!(
+                        def,
+                        " fx=\"{}\" fy=\"{}\"",
+                        num(f.x, COORD_PLACES),
+                        num(f.y, COORD_PLACES)
+                    );
+                }
+                spread(&mut def, extend);
+                def.push_str(">\n");
+                self.stops(&mut def, stops)?;
+                def.push_str("</radialGradient>\n");
+                let id = self.gradient(def);
+                let _ = write!(attrs, " {property}=\"url(#{id})\"");
+            }
+            Paint::Image { .. } => return Err(self.refuse(Unsupported::ImagePaint)),
+        }
+        Ok(())
+    }
+
+    /// The stops, with extra ones between two of different alpha so the ramp
+    /// follows premultiplied interpolation (D-71).
+    fn stops(
+        &self,
+        def: &mut String,
+        stops: otf_2d_engine_scene::StopsRef,
+    ) -> Result<(), SvgError> {
+        let stops: Vec<(f32, [u8; 4])> = self
+            .resolved
+            .stops(stops)
+            .map(|stop| (stop.offset, srgb8(stop.color)))
+            .collect();
+        let ordered = stops.windows(2).all(|pair| pair[0].0 <= pair[1].0);
+        if stops.is_empty()
+            || !ordered
+            || stops
+                .iter()
+                .any(|(offset, _)| !(0.0..=1.0).contains(offset))
+        {
+            return Err(self.refuse(Unsupported::DegenerateGradient));
+        }
+        let mut put = |offset: f32, [r, g, b, a]: [u8; 4]| {
+            let _ = write!(
+                def,
+                "<stop offset=\"{}\" stop-color=\"#{r:02x}{g:02x}{b:02x}\"",
+                num(f64::from(offset), 6)
+            );
+            if a < 255 {
+                let _ = write!(def, " stop-opacity=\"{}\"", num(f64::from(a) / 255.0, 4));
+            }
+            def.push_str("/>\n");
+        };
+        for (i, &(offset, color)) in stops.iter().enumerate() {
+            put(offset, color);
+            let Some(&(next_offset, next)) = stops.get(i + 1) else {
+                continue;
+            };
+            if color[3] == next[3] || next_offset <= offset {
+                continue;
+            }
+            for step in 1..PREMULTIPLIED_STEPS {
+                let t = step as f32 / PREMULTIPLIED_STEPS as f32;
+                put(
+                    offset + (next_offset - offset) * t,
+                    premultiplied_lerp(color, next, t),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The ID of a gradient defined as `def` (with `{id}` where the ID
+    /// goes), writing it on first use.
+    fn gradient(&mut self, def: String) -> String {
+        if let Some(id) = self.gradients.get(&def) {
+            return id.clone();
+        }
+        let id = self.fresh("g");
+        self.defs.push_str(&def.replacen("{id}", &id, 1));
+        self.gradients.insert(def, id.clone());
+        id
+    }
+
+    /// Defines the clip a layer adds itself, if any, and returns its ID.
+    /// Clips in a clip path are in the root's space: the writer never puts a
+    /// transform on a group.
+    fn clip(&mut self, clip: &ClipView<'_>) -> Result<Option<String>, SvgError> {
+        let Some(own) = clip.own() else {
+            return Ok(None);
+        };
+        let shape = match own {
+            ClipElement::Rect(rect) => {
+                if ![rect.x0, rect.y0, rect.x1, rect.y1]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                format!(
+                    "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+                    num(rect.x0, COORD_PLACES),
+                    num(rect.y0, COORD_PLACES),
+                    num(rect.width(), COORD_PLACES),
+                    num(rect.height(), COORD_PLACES),
+                )
+            }
+            ClipElement::Path { path, transform } => {
+                let mut attrs = String::new();
+                self.transform(&mut attrs, transform)?;
+                format!("<path d=\"{}\"{attrs}/>", self.path_data(&path)?)
+            }
+        };
+        let id = self.fresh("c");
+        let _ = writeln!(
+            self.defs,
+            "<clipPath id=\"{id}\" clipPathUnits=\"userSpaceOnUse\">{shape}</clipPath>"
+        );
+        Ok(Some(id))
+    }
+
+    fn stroke_style(&self, attrs: &mut String, style: &StrokeView<'_>) -> Result<(), SvgError> {
+        let _ = write!(
+            attrs,
+            " stroke-width=\"{}\"",
+            num(f64::from(style.width()), COORD_PLACES)
+        );
+        match style.join() {
+            Join::Miter { limit } => {
+                if !limit.is_finite() {
+                    return Err(self.refuse(Unsupported::NonFinite));
+                }
+                // SVG wants at least 1; below that the renderer never
+                // miters, and at 1 neither does SVG.
+                let _ = write!(
+                    attrs,
+                    " stroke-miterlimit=\"{}\"",
+                    num(f64::from(limit.max(1.0)), 4)
+                );
+            }
+            Join::Round => attrs.push_str(" stroke-linejoin=\"round\""),
+            Join::Bevel => attrs.push_str(" stroke-linejoin=\"bevel\""),
+        }
+        if style.start_cap() != style.end_cap() {
+            return Err(self.refuse(Unsupported::MixedCaps));
+        }
+        match style.start_cap() {
+            Cap::Butt => {}
+            Cap::Round => attrs.push_str(" stroke-linecap=\"round\""),
+            Cap::Square => attrs.push_str(" stroke-linecap=\"square\""),
+        }
+        if let Some((pattern, offset)) = style.dash() {
+            if !pattern.iter().chain([&offset]).all(|v| v.is_finite()) {
+                return Err(self.refuse(Unsupported::NonFinite));
+            }
+            attrs.push_str(" stroke-dasharray=\"");
+            for (i, v) in pattern.iter().enumerate() {
+                if i > 0 {
+                    attrs.push(',');
+                }
+                number(attrs, f64::from(*v), COORD_PLACES);
+            }
+            attrs.push('"');
+            if offset != 0.0 {
+                let _ = write!(
+                    attrs,
+                    " stroke-dashoffset=\"{}\"",
+                    num(f64::from(offset), COORD_PLACES)
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn finite_points(points: &[Point]) -> bool {
+    points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+}
+
+fn spread(def: &mut String, extend: Extend) {
+    match extend {
+        Extend::Pad => {}
+        Extend::Repeat => def.push_str(" spreadMethod=\"repeat\""),
+        Extend::Reflect => def.push_str(" spreadMethod=\"reflect\""),
+    }
+}
+
+/// A paint colour as straight 8-bit sRGB: RGB as it is, CMYK by the naive
+/// formula, a spot colour as its alternate.
+fn srgb8(color: PaintColor) -> [u8; 4] {
+    color.to_rgb(None).to_srgb8()
+}
+
+/// `#rrggbb` and the straight alpha.
+fn color_of(color: PaintColor) -> (String, f32) {
+    let [r, g, b, _] = srgb8(color);
+    let alpha = color.to_rgb(None).a.clamp(0.0, 1.0);
+    (format!("#{r:02x}{g:02x}{b:02x}"), alpha)
+}
+
+/// Straight sRGB bytes at `t` between `a` and `b`, interpolated
+/// premultiplied in gamma-encoded sRGB as the renderer does (D-71).
+fn premultiplied_lerp(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
+    let premultiply = |c: [u8; 4]| {
+        let alpha = f32::from(c[3]) / 255.0;
+        [
+            f32::from(c[0]) * alpha,
+            f32::from(c[1]) * alpha,
+            f32::from(c[2]) * alpha,
+            f32::from(c[3]),
+        ]
+    };
+    let (pa, pb) = (premultiply(a), premultiply(b));
+    let mix: [f32; 4] = core::array::from_fn(|i| pa[i] + (pb[i] - pa[i]) * t);
+    let alpha = mix[3] / 255.0;
+    let channel = |v: f32| {
+        if alpha <= 0.0 {
+            0
+        } else {
+            (v / alpha).round().clamp(0.0, 255.0) as u8
+        }
+    };
+    [
+        channel(mix[0]),
+        channel(mix[1]),
+        channel(mix[2]),
+        mix[3].round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::premultiplied_lerp;
+
+    #[test]
+    fn a_fade_to_transparent_keeps_its_colour() {
+        // Straight interpolation would drift toward the transparent stop's
+        // black; premultiplied keeps the red.
+        let mid = premultiplied_lerp([255, 0, 0, 255], [0, 0, 0, 0], 0.5);
+        assert_eq!(mid, [255, 0, 0, 128]);
+        assert_eq!(
+            premultiplied_lerp([10, 20, 30, 40], [50, 60, 70, 80], 0.0),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(
+            premultiplied_lerp([10, 20, 30, 40], [50, 60, 70, 80], 1.0),
+            [50, 60, 70, 80]
+        );
+    }
+}

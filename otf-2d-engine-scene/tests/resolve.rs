@@ -344,6 +344,11 @@ fn text_and_images_are_never_culled_before_their_extents_are_known() {
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        sb.add_font(
+            otf_2d_engine_scene::FontRef::new(0),
+            otf_2d_engine_scene::FontIdentity::new(1, 0),
+        )
+        .unwrap();
         sb.draw_glyphs(
             otf_2d_engine_scene::FontRef::new(0),
             16.0,

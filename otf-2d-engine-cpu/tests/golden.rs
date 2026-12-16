@@ -27,10 +27,15 @@ const SIZE: u32 = 96;
 
 #[path = "../../otf-2d-engine-scene/tests/support/round_trip.rs"]
 mod round_trip;
+mod svg_round_trip;
+mod usvg_scene;
 
 /// A golden case's scene builder, kept so the TV.2 round trip can read the
 /// corpus as vector items too.
 type Build = fn(&mut SceneBuilder<'_>);
+
+/// A case's name, its size, and its builder.
+type Case = (&'static str, u32, u32, Build);
 
 /// Registers a case, generating the plain `fn` the harness needs, and
 /// records its builder in `$builders`.
@@ -42,7 +47,7 @@ macro_rules! golden {
             }
             $suite.register(GoldenCase::new(stringify!($name), $name));
             let build: Build = $build;
-            $builders.push((stringify!($name), build));
+            $builders.push((stringify!($name), $w, $h, build));
         )*
     };
 }
@@ -131,9 +136,9 @@ fn suite() -> GoldenSuite {
 }
 
 /// The golden suite and every case's scene builder.
-fn corpus() -> (GoldenSuite, Vec<(&'static str, Build)>) {
+fn corpus() -> (GoldenSuite, Vec<Case>) {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
-    let mut builders: Vec<(&'static str, Build)> = Vec::new();
+    let mut builders: Vec<Case> = Vec::new();
 
     golden! { suite, builders;
         // ---- Pixel-aligned geometry: no antialiasing anywhere ----
@@ -739,7 +744,7 @@ fn the_golden_corpus_round_trips_through_vector_items() {
     let (_, builders) = corpus();
     assert!(builders.len() >= 20);
     let mut items = 0;
-    for (name, build) in builders {
+    for (name, _, _, build) in builders {
         let mut scene = otf_2d_engine_scene::Scene::new();
         {
             let mut sb = SceneBuilder::new(&mut scene);
@@ -750,4 +755,48 @@ fn the_golden_corpus_round_trips_through_vector_items() {
         items += read;
     }
     assert!(items > 100, "the corpus read back only {items} items");
+}
+
+/// Every golden scene, written to SVG and rendered back, matches its own
+/// render within the parity tolerance (`svg_round_trip`).
+#[test]
+fn the_golden_corpus_survives_svg() {
+    let (_, cases) = corpus();
+    assert!(cases.len() >= 50);
+    for (name, width, height, build) in cases {
+        let scene = svg_round_trip::pixel_scene(build);
+        let result = svg_round_trip::round_trip(&scene, width, height, &Default::default());
+        // Its right half puts the focal point outside the circle, which
+        // SVG 1.1 moves onto the circle: refused rather than drawn wrong.
+        if name == "gradient_focal" {
+            let error = result.expect_err(name);
+            assert!(error.contains("focal point outside"), "{name}: {error}");
+        } else {
+            result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}
+
+/// The left half of `gradient_focal`, whose focal point is inside the
+/// circle: SVG 1.1 draws that one as the scene does.
+#[test]
+fn a_focal_point_inside_its_circle_survives_svg() {
+    let scene = svg_round_trip::pixel_scene(|sb| {
+        let stops = sunset(sb);
+        let paint = Paint::RadialGradient {
+            center: Point::new(26.0, 48.0),
+            radius: 20.0,
+            focal: Some(Point::new(18.0, 40.0)),
+            stops,
+            extend: Extend::Pad,
+        };
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &paint,
+            &rect(4.0, 26.0, 48.0, 70.0),
+        )
+        .expect("fill");
+    });
+    svg_round_trip::round_trip(&scene, SIZE, SIZE, &Default::default()).expect("round trip");
 }

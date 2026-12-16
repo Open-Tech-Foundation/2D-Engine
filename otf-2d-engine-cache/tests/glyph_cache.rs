@@ -223,3 +223,31 @@ fn removing_a_face_drops_its_glyphs_and_frees_their_room() {
         check(&cache, glyph, 12);
     }
 }
+
+/// What the renderer relies on: once a glyph is in for this frame, its
+/// bytes stay readable until the frame ends, whatever later inserts evict
+/// or compact. Glyphs of many sizes churn through a tight atlas, so
+/// compaction repacks shelves often; after every insert, every glyph this
+/// frame kept must read back exactly. Any order hidden in the cache's hash
+/// map would make this pass or fail by the process's seed, so it runs over
+/// many fresh caches.
+#[test]
+fn a_compaction_never_loses_a_glyph_this_frame_kept() {
+    for seed in 0..200u32 {
+        let mut cache = GlyphCache::with_pages(2 * 64 * 64, 64);
+        for frame in 0..12u32 {
+            cache.begin_frame();
+            let mut kept: Vec<u32> = Vec::new();
+            for i in 0..40u32 {
+                let glyph = seed * 7919 + (frame * 13 + i * 5) % 97;
+                // A hit is kept for the frame; a miss is kept if it fits.
+                if cache.get(&key(glyph)).is_some() || put(&mut cache, glyph, 24) {
+                    kept.push(glyph);
+                }
+                for &glyph in &kept {
+                    check(&cache, glyph, 24);
+                }
+            }
+        }
+    }
+}

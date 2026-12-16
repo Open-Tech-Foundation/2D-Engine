@@ -62,14 +62,19 @@ writer such as `otf-pdf` unchanged.
 ## What is in it
 
 - Steps: `Rect` with per-corner radii, `Ellipse`, `Line`, `Path`, `Image`
-  with `fit`, and `Group` with transform, opacity, blend, clip and a content
-  tag
+  with `fit`, `Text`, and `Group` with transform, opacity, blend, clip and a
+  content tag
+- Text boxes: wrapping, max lines with an ellipsis, alignment, right to
+  left, complex scripts such as Tamil, and font fallback inside one box,
+  laid out by `otf-fonts-layout` with fonts from an `otf-fonts-core`
+  `Collection`; `measure_text` sizes a box before it is drawn
+- `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
 - Fills: colours, CMYK and spot inks, linear and radial gradients
 - `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
   and `device-cmyk()`, as CSS and Canvas 2D write them
 - `parse_path`: SVG path data, arcs included
-- `Limits` on steps, nesting, path commands and gradient stops, for drawings
-  from untrusted input
+- `Limits` on steps, nesting, path commands, gradient stops and text, for
+  drawings from untrusted input
 
 ## Status
 

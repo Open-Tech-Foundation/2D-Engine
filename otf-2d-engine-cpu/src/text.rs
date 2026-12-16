@@ -23,7 +23,7 @@ use otf_2d_engine_raster::{
     Binner, Flattener, GlyphOutlines, ImageView, PixelFormat, RawPath, RenderError, RenderParams,
     RenderStats, Segment, Striper, Strips, StrokeSpec, SurfaceSize, TileGeometry, clip_segments,
 };
-use otf_2d_engine_scene::{Cap, FillRule, FontRef, GlyphRunDesc, Join, Scene};
+use otf_2d_engine_scene::{Cap, FillRule, FontIdentity, FontRef, GlyphRunDesc, Join, Scene};
 
 /// Glyphs whose bitmap would be wider or taller than this many pixels are
 /// rasterized straight into the run, clipped to it, and never cached: one
@@ -36,6 +36,12 @@ const MAX_FACES: usize = 64;
 
 /// Subpixel buckets across a pixel (D-93).
 const SUBPIXELS: f64 = 4.0;
+
+/// How far from the origin a glyph may be placed, in pixels: 2^53, past
+/// which `f64` no longer holds whole pixels. A glyph's matrix saturates at
+/// `i32` quarter pixels per em, so none reaches the surface from beyond
+/// it, and placing one there could overflow `i64`.
+const FAR: f64 = 9_007_199_254_740_992.0;
 
 /// Synthetic emboldening is keyed in steps of 1/4096 em (D-94).
 const EMBOLDEN_STEPS: f64 = 4096.0;
@@ -252,6 +258,19 @@ impl Text {
                 .fonts
                 .and_then(|fonts| fonts.font(font_ref))
                 .ok_or(RenderError::MissingFont(font_ref))?;
+            let font = &*font;
+            // The face the scene was built with, or nothing is drawn (D-97).
+            // The fingerprint is computed once per font file and kept with
+            // its bytes, so this costs a load per run.
+            let found = FontIdentity::new(font.fingerprint(), font.index());
+            let expected = scene.font_identity(font_ref);
+            if expected != Some(found) {
+                return Err(RenderError::FontMismatch {
+                    font: font_ref,
+                    expected,
+                    found,
+                });
+            }
             let coords = run_variations(scene, desc);
             let face = match self.faces.iter().position(|f| f.is(font, coords)) {
                 Some(face) => face,
@@ -366,6 +385,12 @@ impl Text {
             let origin = transform * Point::new(f64::from(glyph.x), f64::from(glyph.y));
             if !(origin.x.is_finite() && origin.y.is_finite()) {
                 stats.glyphs_skipped += 1;
+                continue;
+            }
+            // Off every surface: no glyph reaches this far from its origin
+            // (the matrix above saturates at `i32`), and past it the pixel
+            // sums below would overflow `i64`.
+            if origin.x.abs() > FAR || origin.y.abs() > FAR {
                 continue;
             }
             // Across, to the nearest quarter pixel; down, to the nearest

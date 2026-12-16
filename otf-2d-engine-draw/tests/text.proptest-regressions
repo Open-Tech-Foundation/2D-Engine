@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d96f07818a952f9094bd8e76dbf730838c76bf097b3ea79013e9b95458171dfd # shrinks to text = TextBox { text: ".", x: 0.0, y: 1e30, width: None, height: None, font: FontSpec { families: [Named("Noto Sans")], size: 283.45685, weight: 515.0645, style: Normal, stretch: 100.0 }, align: Start, valign: Top, line_height: None, max_lines: None, ellipsis: false, direction: Auto, background: None, padding: 0.0, style: Style { fill: Some(Color(Rgb(Color { r: 0.0047769533, g: 0.008568126, b: 0.023153367, a: 1.0, space: Srgb }))), stroke: None, opacity: 0.5569966, blend: SrcOver, transform: Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), overprint: None }, tag: None }

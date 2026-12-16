@@ -490,26 +490,41 @@ impl Striper {
                 continue;
             }
 
-            self.gap(band, rows, cursor, x_lo);
+            self.gap(band, rows, rule, cursor, x_lo);
             self.run(bins, run, band_top, rows, rule, x_lo, x_hi, band);
             cursor = x_hi;
         }
 
-        self.gap(band, rows, cursor, surface.width);
+        self.gap(band, rows, rule, cursor, surface.width);
     }
 
     /// Emits a constant span for `[x0, x1)`, whose coverage is whatever the
     /// running sum carries. No segment crosses it, so there is nothing to
-    /// accumulate — this is where a solid interior costs nothing.
-    fn gap(&mut self, band: u32, rows: u16, x0: u32, x1: u32) {
+    /// accumulate — this is where a solid interior costs nothing. The sum is
+    /// a whole winding number, which `rule` still decides: winding 2 is
+    /// inside under non-zero and outside under even-odd.
+    fn gap(&mut self, band: u32, rows: u16, rule: FillRule, x0: u32, x1: u32) {
         if x1 <= x0 {
             return;
         }
         let mut any = false;
-        for row in 0..rows as usize {
-            let alpha = to_alpha(self.running[row]);
-            self.column[row] = alpha;
-            any |= alpha != 0;
+        // The rule is chosen once per span, not per row: this is the path
+        // every solid interior takes.
+        match rule {
+            FillRule::NonZero => {
+                for row in 0..rows as usize {
+                    let alpha = quantize(coverage_non_zero(self.running[row]));
+                    self.column[row] = alpha;
+                    any |= alpha != 0;
+                }
+            }
+            FillRule::EvenOdd => {
+                for row in 0..rows as usize {
+                    let alpha = quantize(coverage_even_odd(self.running[row]));
+                    self.column[row] = alpha;
+                    any |= alpha != 0;
+                }
+            }
         }
         if !any {
             return;
@@ -709,13 +724,6 @@ fn to_alpha_with(area: f32, rule: FillRule) -> u8 {
         FillRule::EvenOdd => coverage_even_odd(area),
     };
     quantize(coverage)
-}
-
-/// Gap coverage, which is always a whole winding number, so the rule does not
-/// change the answer for the cases a gap can be in.
-#[inline]
-fn to_alpha(area: f32) -> u8 {
-    quantize(coverage_non_zero(area))
 }
 
 #[inline]

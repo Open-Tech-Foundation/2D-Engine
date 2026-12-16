@@ -25,9 +25,9 @@ use core::mem::size_of;
 use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, GlyphRec,
-    GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc,
-    PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
+    GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
+    PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -38,14 +38,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 22;
+const BUFFER_COUNT: usize = 23;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -74,6 +74,7 @@ fn layout_id() -> u32 {
         size_of::<RunRec>(),
         size_of::<PrintColorDesc>(),
         size_of::<ContentTagDesc>(),
+        size_of::<FontDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -241,6 +242,7 @@ impl Scene {
             self.print_colors.len() as u64,
             self.spots.len() as u64,
             self.content_tags.len() as u64,
+            self.fonts.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -269,6 +271,7 @@ impl Scene {
         push_buffer(out, start, &self.print_colors);
         push_buffer(out, start, &self.spots);
         push_buffer(out, start, &self.content_tags);
+        push_buffer(out, start, &self.fonts);
     }
 }
 
@@ -404,6 +407,7 @@ impl Scene {
             print_colors: reader.buffer(counts[19])?,
             spots: reader.buffer(counts[20])?,
             content_tags: reader.buffer(counts[21])?,
+            fonts: reader.buffer(counts[22])?,
             unit,
         };
         scene.validate()?;
@@ -528,7 +532,25 @@ impl Scene {
             }
         }
 
+        // One record per handle, in handle order, so a lookup can search.
+        for (i, pair) in self.fonts.windows(2).enumerate() {
+            if pair[0].font >= pair[1].font {
+                return invalid("fonts", i + 1);
+            }
+        }
+        if let Some(i) = self.fonts.iter().position(|desc| desc.font == NO_REF) {
+            return invalid("fonts", i);
+        }
+
         for (i, run) in self.glyph_runs.iter().enumerate() {
+            // Every run names a font the producer identified (D-97).
+            if self
+                .fonts
+                .binary_search_by_key(&run.font, |desc| desc.font)
+                .is_err()
+            {
+                return dangling("glyph_runs", i);
+            }
             if !spans(run.glyph_offset, run.glyph_len, self.glyphs.len())
                 || !spans(
                     run.variations_offset,

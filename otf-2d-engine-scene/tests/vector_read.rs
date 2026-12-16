@@ -376,6 +376,11 @@ fn everything(sb: &mut SceneBuilder<'_>) {
     .unwrap();
     sb.pop_tag().unwrap();
     let variations = sb.intern_variations(&[400.0, 87.5]).unwrap();
+    sb.add_font(
+        FontRef::new(3),
+        otf_2d_engine_scene::FontIdentity::new(3, 0),
+    )
+    .unwrap();
     sb.draw_glyphs_with(
         FontRef::new(3),
         11.5,
@@ -775,6 +780,11 @@ fn build_random(ops: &[Op]) -> Scene {
                         .collect();
                     let clusters: Vec<u32> = (0..count as u32).collect();
                     let source = text.then(|| SourceText::with_clusters("abcd", &clusters));
+                    sb.add_font(
+                        FontRef::new(1),
+                        otf_2d_engine_scene::FontIdentity::new(1, 0),
+                    )
+                    .unwrap();
                     sb.draw_glyphs(
                         FontRef::new(1),
                         12.0,

@@ -50,9 +50,14 @@ otf-2d-engine-draw = [
     "**/benches/**",
     "**/examples/**",
 ]
+otf-2d-engine-svg = [
+    "**/*.md",
+    "**/tests/**",
+]
 
 # In dependency order: geom, then color, then scene, which needs both; then
-# raster, cache, cpu and draw (D-78, amended). The testing and bench crates
+# raster, cache, cpu and draw (D-78, amended); then svg, which needs only
+# geom, color and scene (D-96). The testing and bench crates
 # and the `otf-2d-engine` facade are `publish = false`.
 [[package]]
 name = "otf-2d-engine-geom"
@@ -116,3 +121,12 @@ matrix = false
 command = ""
 artifacts = ""
 manifest = "otf-2d-engine-draw/Cargo.toml"
+
+[[package]]
+name = "otf-2d-engine-svg"
+adapter = "crates.io"
+mode = "publish"
+matrix = false
+command = ""
+artifacts = ""
+manifest = "otf-2d-engine-svg/Cargo.toml"

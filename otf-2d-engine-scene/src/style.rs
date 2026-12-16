@@ -534,6 +534,42 @@ pub struct GlyphOptions {
     pub variations: VariationsRef,
 }
 
+/// Which face a [`crate::FontRef`] stands for, as the scene records it
+/// (D-97): the fingerprint of the font file and the face's index in it, as
+/// `otf_fonts_core::Font::fingerprint` and `Font::index` give them.
+///
+/// The CPU renderer and the SVG writer compare it with the font they are
+/// lent for that handle and refuse a mismatch, so fonts lent in another
+/// order, or another collection, fail instead of drawing the wrong glyphs.
+/// It catches mistakes; it is not a security or integrity measure, since
+/// the fingerprint is not cryptographic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontIdentity {
+    /// `Font::fingerprint` of the face's file.
+    pub fingerprint: u64,
+    /// The face's index within its file.
+    pub index: u32,
+}
+
+impl FontIdentity {
+    /// The identity of face `index` of a file with `fingerprint`.
+    #[inline]
+    pub const fn new(fingerprint: u64, index: u32) -> Self {
+        Self { fingerprint, index }
+    }
+}
+
+impl GlyphOptions {
+    /// The emboldening for a bold the font lacks, in em: what a front-end
+    /// asks for when it synthesises bold (D-94). The renderer draws any
+    /// amount; this is the one the engine's front-ends use.
+    pub const SYNTHETIC_BOLD: f32 = 0.02;
+
+    /// The shear tangent for an italic the font lacks, about 11.3°: what a
+    /// front-end asks for when it synthesises italic or oblique (D-94).
+    pub const SYNTHETIC_SKEW: f32 = 0.2;
+}
+
 impl Default for GlyphOptions {
     fn default() -> Self {
         Self {

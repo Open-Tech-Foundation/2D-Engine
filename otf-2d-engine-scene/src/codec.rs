@@ -10,8 +10,8 @@ use core::hash::Hasher;
 
 use crate::hash::FxHasher;
 use crate::records::{
-    ColorStopRec, ContentTagDesc, DrawTag, GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PaintDesc,
-    PathDesc, PrintColorDesc, RunRec, StrokeDesc, TransformRec,
+    ColorStopRec, ContentTagDesc, DrawTag, FontDesc, GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc,
+    PaintDesc, PathDesc, PrintColorDesc, RunRec, StrokeDesc, TransformRec,
 };
 
 /// Where encoded bytes go.
@@ -196,6 +196,7 @@ records! {
         synthetic_skew, hinting, text_offset, text_len, cluster_offset, cluster_len, reserved,
     }
     GlyphRec { id, x, y }
+    FontDesc { font, index, fingerprint }
     LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag }
     NodeDesc { id, tag_offset, tag_len, parent, reserved }
 }

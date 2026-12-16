@@ -92,6 +92,13 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             } else {
                 sb.intern_variations(run.variations()).expect("variations")
             };
+            // The face the source scene records, carried over (D-97).
+            let identity = resolved
+                .scene()
+                .font_identity(run.font())
+                .expect("a recorded font");
+            sb.add_font(run.font(), identity)
+                .expect("one face per font");
             sb.draw_glyphs_with(
                 run.font(),
                 run.size(),

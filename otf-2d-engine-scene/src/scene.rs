@@ -27,10 +27,11 @@ use crate::handles::{
 use crate::hash::FxHasher;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
-    FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, GlyphRec, GlyphRunDesc, JOIN_BEVEL, JOIN_MITER,
-    JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc,
-    PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
+    JOIN_MITER, JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT,
+    PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
 };
+use crate::style::FontIdentity;
 use crate::style::{
     ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint,
     PaintColor, Sampling, SourceText, StrokeStyle,
@@ -76,6 +77,9 @@ pub struct Scene {
     pub(crate) dash_data: Vec<f32>,
     /// Glyph runs.
     pub(crate) glyph_runs: Vec<GlyphRunDesc>,
+    /// The face behind each font handle a glyph run names, sorted by handle
+    /// (D-97).
+    pub(crate) fonts: Vec<FontDesc>,
     /// Glyphs, densely packed.
     pub(crate) glyphs: Vec<GlyphRec>,
     /// Variable-font axis coordinates, densely packed.
@@ -119,6 +123,7 @@ pub struct SceneMemory {
     pub strokes: usize,
     pub dash_data: usize,
     pub glyph_runs: usize,
+    pub fonts: usize,
     pub glyphs: usize,
     pub variations: usize,
     pub variation_runs: usize,
@@ -145,6 +150,7 @@ impl SceneMemory {
             + self.strokes
             + self.dash_data
             + self.glyph_runs
+            + self.fonts
             + self.glyphs
             + self.variations
             + self.variation_runs
@@ -206,6 +212,7 @@ impl Scene {
         self.strokes.clear();
         self.dash_data.clear();
         self.glyph_runs.clear();
+        self.fonts.clear();
         self.glyphs.clear();
         self.variations.clear();
         self.variation_runs.clear();
@@ -244,6 +251,7 @@ impl Scene {
             strokes: bytes(&self.strokes),
             dash_data: bytes(&self.dash_data),
             glyph_runs: bytes(&self.glyph_runs),
+            fonts: bytes(&self.fonts),
             glyphs: bytes(&self.glyphs),
             variations: bytes(&self.variations),
             variation_runs: bytes(&self.variation_runs),
@@ -313,6 +321,60 @@ impl Scene {
     #[inline]
     pub fn glyph_runs(&self) -> &[GlyphRunDesc] {
         &self.glyph_runs
+    }
+
+    /// The font records, sorted by handle (D-97).
+    #[inline]
+    pub fn fonts(&self) -> &[FontDesc] {
+        &self.fonts
+    }
+
+    /// The face the producer recorded for `font`, or `None` when it
+    /// recorded none (D-97). A renderer refuses a lent font that does not
+    /// match it.
+    pub fn font_identity(&self, font: FontRef) -> Option<FontIdentity> {
+        let index = self
+            .fonts
+            .binary_search_by_key(&font.index(), |desc| desc.font)
+            .ok()?;
+        let desc = self.fonts[index];
+        Some(FontIdentity::new(desc.fingerprint, desc.index))
+    }
+
+    /// Records `identity` for `font` (D-97): the low-level form of
+    /// [`crate::SceneBuilder::add_font`], which checks the handle. `Err`
+    /// with the identity already recorded when it differs; recording the
+    /// same one again does nothing.
+    pub fn encode_font(
+        &mut self,
+        font: FontRef,
+        identity: FontIdentity,
+    ) -> Result<(), FontIdentity> {
+        match self
+            .fonts
+            .binary_search_by_key(&font.index(), |desc| desc.font)
+        {
+            Ok(at) => {
+                let desc = self.fonts[at];
+                let recorded = FontIdentity::new(desc.fingerprint, desc.index);
+                if recorded == identity {
+                    Ok(())
+                } else {
+                    Err(recorded)
+                }
+            }
+            Err(at) => {
+                self.fonts.insert(
+                    at,
+                    FontDesc {
+                        font: font.index(),
+                        index: identity.index,
+                        fingerprint: identity.fingerprint,
+                    },
+                );
+                Ok(())
+            }
+        }
     }
 
     #[inline]
@@ -630,6 +692,7 @@ impl Scene {
         hash_buffer(&mut hasher, &self.strokes);
         hash_buffer(&mut hasher, &self.dash_data);
         hash_buffer(&mut hasher, &self.glyph_runs);
+        hash_buffer(&mut hasher, &self.fonts);
         hash_buffer(&mut hasher, &self.glyphs);
         hash_buffer(&mut hasher, &self.variations);
         hash_buffer(&mut hasher, &self.variation_runs);

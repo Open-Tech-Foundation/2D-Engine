@@ -28,6 +28,40 @@
 //! # Ok::<(), otf_2d_engine_draw::BuildError>(())
 //! ```
 //!
+//! # Text
+//!
+//! A [`Step::Text`] box is laid out by `otf-fonts-layout` with the fonts of
+//! an `otf-fonts-core` [`Collection`] lent in [`Resources`]: wrapped,
+//! aligned, set right to left where the text is, with fallback to other
+//! faces for characters its fonts lack. [`measure_text`] sizes a box before
+//! it is drawn, and [`parse_font`] reads the CSS `font` shorthand.
+//!
+//! ```no_run
+//! use otf_2d_engine_draw::{
+//!     Collection, Color, Drawing, Limits, Resources, Step, TextBox, build, parse_font,
+//! };
+//! use otf_2d_engine_scene::Scene;
+//! use otf_fonts_core::Font;
+//!
+//! let mut fonts = Collection::new();
+//! fonts.add(Font::from_bytes(std::fs::read("NotoSans-Regular.ttf")?.into(), 0)?);
+//!
+//! let css = parse_font("bold 16px/1.4 'Noto Sans', sans-serif")?;
+//! let mut drawing = Drawing::new(320.0, 120.0);
+//! drawing.steps.push(Step::Text(TextBox {
+//!     width: Some(280.0),
+//!     max_lines: Some(3),
+//!     ellipsis: true,
+//!     line_height: css.line_height,
+//!     ..TextBox::new("A paragraph to wrap", 20.0, 20.0, css.font, Color::BLACK)
+//! }));
+//!
+//! let mut scene = Scene::new();
+//! build(&drawing, &mut scene, &Resources::fonts(&fonts), &Limits::default())?;
+//! // Render with the same collection: `params.fonts = Some(&fonts)`.
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! Every field is checked before anything is encoded, and an error names the
 //! field at fault — `steps[3].style.opacity: must be between 0 and 1` — so a
 //! drawing that came over the network as JSON fails clearly, never with a
@@ -40,22 +74,29 @@
 mod build;
 mod css;
 mod error;
+mod font;
 mod model;
 mod resources;
 mod svg;
+mod text;
 
 pub use build::{Limits, build, check};
 pub use css::{SyntaxError, parse_color};
 pub use error::{BuildError, Problem};
+pub use font::{CssFont, parse_font};
 pub use model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag,
+    ClipShape, Direction, Drawing, Fill, Fit, FontSpec, FontStyle, Ink, PathData, Radius, Step,
+    Stop, Stroke, Style, Tag, TextBox, VAlign,
 };
 pub use resources::{ImageSizes, Resources};
 pub use svg::parse_path;
+pub use text::{TextLine, TextMetrics, measure_text};
 
 pub use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 pub use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Vec2};
 pub use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
+pub use otf_fonts_core::{Collection, FaceId, Family, Generic};
+pub use otf_fonts_layout::Align;
 
 // The README examples run as doctests.
 #[cfg(doctest)]

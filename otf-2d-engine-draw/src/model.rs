@@ -7,6 +7,8 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
 use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
+use otf_fonts_core::{Family, Generic};
+use otf_fonts_layout::Align;
 
 /// A whole drawing: a size, an optional background and the steps, painted in
 /// order.
@@ -35,8 +37,7 @@ impl Drawing {
 
 /// One thing to draw.
 ///
-/// Text boxes (DA.4) join this list in a later phase, which is why it is
-/// non-exhaustive.
+/// Non-exhaustive: shadows and other later phases join this list.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -80,6 +81,9 @@ pub enum Step {
         /// screen reader.
         tag: Option<Tag>,
     },
+    /// A block of text, laid out in its box with font fallback, bidi and
+    /// line breaking (DA.4).
+    Text(TextBox),
     /// Steps drawn together: moved by one transform, cut by one clip and
     /// faded as one.
     Group {
@@ -349,4 +353,146 @@ pub enum ClipShape {
         ry: f32,
     },
     Path(PathData),
+}
+
+/// A block of text: wrapped to a width, cut to a number of lines, aligned
+/// in its box (Doc 05 §3, DA.4).
+///
+/// The box's top-left corner is at `(x, y)`. `width` and `height` are its
+/// outer size, `padding` included, as CSS `box-sizing: border-box`; without
+/// them the box is as large as its text. Text that overflows a fixed height
+/// still shows. The text is laid out by `otf-fonts-layout` as one span in
+/// one style, with the fonts [`font`](Self::font) asks for from the
+/// collection in [`Resources`](crate::Resources), and falls back to other
+/// faces of the collection for characters they lack.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextBox {
+    /// The text. Hard line breaks (`\n`) start new paragraphs.
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    /// The box's width, padding included. Lines wrap at it; `None` sets each
+    /// paragraph on one line.
+    pub width: Option<f32>,
+    /// The box's height, padding included, for [`valign`](Self::valign).
+    /// `None` fits the text.
+    pub height: Option<f32>,
+    /// Families, size, weight, style and stretch.
+    pub font: FontSpec,
+    /// How lines sit across the box.
+    pub align: Align,
+    /// How the text sits down the box, when it has a height.
+    pub valign: VAlign,
+    /// A multiple of the font size (CSS unitless `line-height`). `None`:
+    /// the fonts' own spacing (`normal`).
+    pub line_height: Option<f32>,
+    /// The most lines to show; text after them is cut.
+    pub max_lines: Option<u32>,
+    /// End the last line [`max_lines`](Self::max_lines) keeps with `…` when
+    /// text was cut. A one-line label that ends in `…` when too long is a
+    /// width with `max_lines: Some(1)`.
+    pub ellipsis: bool,
+    /// The paragraph direction.
+    pub direction: Direction,
+    /// Painted over the whole box, under the text.
+    pub background: Option<Fill>,
+    /// Space between the box's edges and the text, on every side.
+    pub padding: f32,
+    /// The text's fill and stroke (outlined text), opacity, blend and
+    /// transform. The transform applies to the box, background included.
+    pub style: Style,
+    /// Marks the text for accessibility and vector writers, as on a group.
+    pub tag: Option<Tag>,
+}
+
+impl TextBox {
+    /// `text` at `(x, y)` in `font`, filled with `fill`, on one line per
+    /// paragraph: no width, no height, start-aligned, top, normal line
+    /// height, no padding, no background.
+    pub fn new(
+        text: impl Into<String>,
+        x: f32,
+        y: f32,
+        font: FontSpec,
+        fill: impl Into<Fill>,
+    ) -> TextBox {
+        TextBox {
+            text: text.into(),
+            x,
+            y,
+            width: None,
+            height: None,
+            font,
+            align: Align::Start,
+            valign: VAlign::Top,
+            line_height: None,
+            max_lines: None,
+            ellipsis: false,
+            direction: Direction::Auto,
+            background: None,
+            padding: 0.0,
+            style: Style::fill(fill),
+            tag: None,
+        }
+    }
+}
+
+/// The font a text box asks for: what CSS `font` says, as data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSpec {
+    /// Families in order of preference, as CSS `font-family`.
+    pub families: Vec<Family>,
+    /// The size, in scene units. Must be more than 0.
+    pub size: f32,
+    /// Weight on the CSS scale, `1..=1000`: 400 regular, 700 bold.
+    pub weight: f32,
+    /// Upright, italic or oblique.
+    pub style: FontStyle,
+    /// Width in percent of normal, `50..=200`: 75 condensed, 125 expanded.
+    pub stretch: f32,
+}
+
+impl FontSpec {
+    /// One named family at `size`, regular weight, upright, normal width.
+    pub fn new(family: &str, size: f32) -> FontSpec {
+        FontSpec {
+            families: vec![Family::Named(family.to_owned())],
+            size,
+            weight: 400.0,
+            style: FontStyle::Normal,
+            stretch: 100.0,
+        }
+    }
+
+    /// One generic family (`sans-serif`, `serif`, …) at `size`.
+    pub fn generic(generic: Generic, size: f32) -> FontSpec {
+        FontSpec {
+            families: vec![Family::Generic(generic)],
+            ..FontSpec::new("", size)
+        }
+    }
+}
+
+pub use otf_fonts_core::Style as FontStyle;
+
+/// How text sits down a box that has a height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// A text box's paragraph direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Direction {
+    /// From the first strong character of each paragraph (Unicode bidi
+    /// rules P2–P3), left to right if there is none.
+    #[default]
+    Auto,
+    /// Left to right.
+    Ltr,
+    /// Right to left: Hebrew, Arabic. `Align::Start` is then the right edge.
+    Rtl,
 }

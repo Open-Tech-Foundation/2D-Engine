@@ -17,7 +17,8 @@ use otf_2d_engine_cpu::{
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_raster::GlyphOutlines;
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder,
+    ColorStop, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene,
+    SceneBuilder,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::fonts;
@@ -41,10 +42,20 @@ fn solid(r: u8, g: u8, b: u8) -> Paint {
     Paint::Solid(Color::from_srgb8(r, g, b, 0xff).into())
 }
 
+/// Which face `font` is, as a scene records it (D-97).
+fn identity(font: &Font) -> FontIdentity {
+    FontIdentity::new(font.fingerprint(), font.index())
+}
+
+/// A scene with the registry's fonts added under their handles.
 fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        for (i, font) in registry().iter().enumerate() {
+            sb.add_font(FontRef::new(i as u32), identity(font))
+                .expect("a font");
+        }
         build(&mut sb);
         sb.finish().expect("balanced");
     }
@@ -363,6 +374,8 @@ fn a_missing_or_unusable_font_fails_before_a_pixel_is_written() {
     let run = glyphs(&fonts, SANS, "H", 2.0, 20.0, 16.0);
     let paint = solid(0, 0, 0);
     let missing = scene(|sb| {
+        // A face the registry does not have: a missing font, not a mismatch.
+        sb.add_font(FontRef::new(7), identity(&fonts[0])).unwrap();
         sb.draw_glyphs(
             FontRef::new(7),
             16.0,
@@ -453,6 +466,198 @@ fn glyphs_without_outlines_draw_nothing() {
     assert_eq!(
         pixmap.data(),
         &render(&scene(|_| {}), 32, 32, &fonts).pixels[..]
+    );
+}
+
+/// A glyph whose origin is finite but far beyond any surface is off it:
+/// drawn nowhere, counted as neither drawn nor skipped, never a panic. A
+/// text box at `x = 1e30` reached `i64` overflow placing its glyphs.
+#[test]
+fn glyphs_beyond_any_surface_draw_nothing() {
+    let fonts = registry();
+    let id = fonts[0].glyph_id('H').expect("glyph").0;
+    for (x, y, size, transform) in [
+        (1e30, 20.0, 16.0, Affine::IDENTITY),
+        (-1e30, 20.0, 16.0, Affine::IDENTITY),
+        (4.0, 1e30, 16.0, Affine::IDENTITY),
+        (4.0, -3e38, 16.0, Affine::IDENTITY),
+        (4.0, 20.0, 16.0, translate(1e300, -1e300)),
+        (9.3e18, 20.0, 1e30, Affine::IDENTITY),
+        (4.0, 20.0, 3e38, Affine::IDENTITY),
+    ] {
+        let far = scene(|sb| {
+            sb.draw_glyphs(
+                SANS,
+                size,
+                transform,
+                &solid(0, 0, 0),
+                &[Glyph { id, x, y }],
+                GlyphOptions {
+                    synthetic_bold: 0.1,
+                    ..GlyphOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        });
+        for bypass in [false, true] {
+            let mut renderer = CpuRenderer::new();
+            let pixels =
+                render_with(&mut renderer, &far, 32, 32, Some(&fonts), bypass).expect("renders");
+            let empty = render(&scene(|_| {}), 32, 32, &fonts).pixels;
+            if size < 1e3 {
+                assert_eq!(pixels, empty, "({x}, {y}) at {size}");
+            }
+        }
+    }
+}
+
+/// A font collection is a registry: `FontRef::new(i)` is face `i`, so a
+/// scene renders from the collection it was built with exactly as from its
+/// fonts listed in face order, and a face it lacks is a missing font.
+#[test]
+fn a_font_collection_is_a_registry_by_face() {
+    use otf_2d_engine_cpu::otf_fonts_core::{Collection, FaceId};
+    let fonts = registry();
+    let mut collection = Collection::new();
+    for font in &fonts {
+        collection.add(font.clone());
+    }
+    let text = |font: FontRef| {
+        let run = glyphs(&fonts, font, "Hamburg", 2.0, 24.0, 18.0);
+        scene(|sb| {
+            sb.draw_glyphs(
+                font,
+                18.0,
+                Affine::IDENTITY,
+                &solid(0, 0, 0),
+                &run,
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        })
+    };
+    for font in [SANS, CFF] {
+        let scene = text(font);
+        assert_eq!(
+            render(&scene, 96, 32, &collection).pixels,
+            render(&scene, 96, 32, &fonts).pixels
+        );
+    }
+    let face = collection.font(FaceId(1)).expect("face");
+    assert!(std::sync::Arc::ptr_eq(face.data(), fonts[1].data()));
+
+    let missing = scene(|sb| {
+        sb.add_font(FontRef::new(2), identity(&fonts[0])).unwrap();
+        sb.draw_glyphs(
+            FontRef::new(2),
+            18.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &[Glyph {
+                id: 1,
+                x: 2.0,
+                y: 24.0,
+            }],
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let mut renderer = CpuRenderer::new();
+    assert_eq!(
+        render_with(&mut renderer, &missing, 32, 32, Some(&collection), false),
+        Err(RenderError::MissingFont(FontRef::new(2)))
+    );
+}
+
+/// Each font lent is checked against the face the scene recorded for its
+/// handle (D-97), from a list or a collection alike: a list in another
+/// order, or another collection with enough faces, is refused before a
+/// pixel is written, never drawn with the wrong glyphs.
+#[test]
+fn fonts_that_are_not_the_faces_the_scene_records_are_refused() {
+    use otf_2d_engine_cpu::otf_fonts_core::Collection;
+    let fonts = registry();
+    let both = scene(|sb| {
+        for (font, text) in [(SANS, "Hamburg"), (CFF, "Hamburg")] {
+            let run = glyphs(&fonts, font, text, 2.0, 24.0, 18.0);
+            sb.draw_glyphs(
+                font,
+                18.0,
+                Affine::IDENTITY,
+                &solid(0, 0, 0),
+                &run,
+                GlyphOptions::default(),
+                None,
+            )
+            .unwrap();
+        }
+    });
+    let load = |name: &str| Font::from_bytes(fonts::bytes(name), 0).expect("test font");
+    let collection = |list: &[Font]| {
+        let mut collection = Collection::new();
+        for font in list {
+            collection.add(font.clone());
+        }
+        collection
+    };
+    let mismatch = |expected: &Font, found: &Font| RenderError::FontMismatch {
+        font: SANS,
+        expected: Some(identity(expected)),
+        found: identity(found),
+    };
+
+    // The right fonts, in order, from a list, a fresh load or a collection.
+    let reloaded = registry();
+    let right = render(&both, 160, 32, &fonts).pixels;
+    assert_eq!(render(&both, 160, 32, &reloaded).pixels, right);
+    assert_eq!(render(&both, 160, 32, &collection(&fonts)).pixels, right);
+
+    let swapped = vec![fonts[1].clone(), fonts[0].clone()];
+    let other = vec![load(fonts::HEBREW), load(fonts::TAMIL)];
+    let cases: [(&dyn FontRegistry, RenderError); 4] = [
+        (&swapped, mismatch(&fonts[0], &fonts[1])),
+        (&collection(&swapped), mismatch(&fonts[0], &fonts[1])),
+        (&other, mismatch(&fonts[0], &other[0])),
+        (&collection(&other), mismatch(&fonts[0], &other[0])),
+    ];
+    for (lent, error) in cases {
+        let mut renderer = CpuRenderer::new();
+        let mut pixmap = Pixmap::new(160, 32, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(160, 32);
+        params.fonts = Some(lent);
+        params.base_color = background();
+        assert_eq!(
+            renderer.render(&both, &mut pixmap.as_target(), &params),
+            Err(error.clone())
+        );
+        assert!(
+            pixmap.data().iter().all(|&byte| byte == 0),
+            "{error}: nothing is written"
+        );
+    }
+
+    // A run encoded without the builder names a font the scene does not
+    // identify: refused the same way.
+    let mut bare = Scene::new();
+    let run = bare.encode_glyph_run(
+        SANS,
+        18.0,
+        &glyphs(&fonts, SANS, "H", 2.0, 24.0, 18.0),
+        &GlyphOptions::default(),
+        None,
+    );
+    let _ = run;
+    let mut renderer = CpuRenderer::new();
+    assert_eq!(
+        render_with(&mut renderer, &bare, 32, 32, Some(&fonts), false),
+        Err(RenderError::FontMismatch {
+            font: SANS,
+            expected: None,
+            found: identity(&fonts[0]),
+        })
     );
 }
 

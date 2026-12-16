@@ -17,6 +17,7 @@ otf-2d-engine/
 ├── otf-2d-engine-cache/       Damage tracking, tile cache, glyph cache (Doc 03)
 ├── otf-2d-engine-draw/        OPTIONAL front-end: drawing steps as data → Scene (Doc 01 §1.1)
 ├── otf-2d-engine-canvas/      OPTIONAL front-end, later: Canvas 2D calls → Scene
+├── otf-2d-engine-svg/         OPTIONAL front-end: Scene → SVG 1.1 string (Doc 01 §1.1, D-96)
 ├── otf-2d-engine-gpu/         POST-V1: wgpu backend
 └── otf-2d-engine/      Facade: re-exports the common path
 ```
@@ -25,10 +26,10 @@ otf-2d-engine/
 
 - `otf-2d-engine-scene` depends on `otf-2d-engine-geom` + `otf-2d-engine-color`. Nothing else.
 - `otf-2d-engine-raster` never depends on `otf-2d-engine-cache`. Caching wraps rasterization; it is not woven through it. This enforces Doc 01 P5.
-- Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves.
+- Front-end crates (`otf-2d-engine-draw`, `otf-2d-engine-canvas`, `otf-2d-engine-svg`) depend on `otf-2d-engine-scene` and, for text, on `otf-fonts`. **Nothing in the core depends on a front-end.** They are leaves. `otf-2d-engine-svg` reads the scene through the public read interface (§7) only, never the arena's records.
 - Shaping, bidi and font fallback come from the sibling project `otf-fonts`, not from a crate here (D-59).
 - No crate in the v1 set depends on `wgpu`, `winit`, or any windowing crate.
-- No crate here writes PDF or SVG (D-61). Vector writers (`otf-pdf`, `otf-svg`) depend on `otf-2d-engine-scene` for the read interface and on `otf-2d-engine-cpu` for region rasterization (§7).
+- No crate here writes PDF (D-61). The one vector writer here is the front-end `otf-2d-engine-svg` (D-96). Outside vector writers (`otf-pdf`) depend on `otf-2d-engine-scene` for the read interface and on `otf-2d-engine-cpu` for region rasterization (§7).
 
 ### External dependencies (v1)
 
@@ -67,6 +68,9 @@ pub struct Scene {
     stops:      Vec<ColorStop>,
     /// Glyph runs.
     glyph_runs: Vec<GlyphRunDesc>,
+    /// The face behind each FontRef a run names: fingerprint of the font
+    /// file and face index, sorted by handle (§6, D-97).
+    fonts:      Vec<FontDesc>,
     /// Glyphs, densely packed. Indexed by GlyphRunDesc.
     glyphs:     Vec<Glyph>,
     /// Layer push/pop records.
@@ -348,7 +352,14 @@ impl<'a> SceneBuilder<'a> {
 
     // ---- Text ----
 
+    /// Records the face `font` stands for (D-97), once per handle, before a
+    /// run names it: `FontIdentity::new(font.fingerprint(), font.index())`.
+    /// The same face again is a no-op; another face is `FontConflict`.
+    pub fn add_font(&mut self, font: FontRef, identity: FontIdentity)
+        -> Result<(), EncodeError>;
+
     /// Glyph runs only. 2D-Engine does not accept strings — see §6.
+    /// A font no `add_font` identified is `UnknownFont`.
     pub fn draw_glyphs(
         &mut self,
         font:      FontRef,
@@ -515,14 +526,22 @@ Dashing is applied during stage 3 as a path transform before offset expansion, p
 | `TextStyle` | `otf-fonts` | Shaping policy: family, features, language |
 | `TextLayout` | **consumer** | Line breaking interleaves with box layout |
 
+A scene records which face each `FontRef` stands for (D-97): the font file's `otf_fonts_core::Font::fingerprint` and the face's index in the file, added once per handle with `SceneBuilder::add_font`. The CPU renderer and the SVG writer compare every font they are lent with that record, whether it comes from a list or a `Collection`, and refuse a mismatch with `FontMismatch`. So fonts lent in another order, or another collection, fail instead of drawing the wrong glyphs. The fingerprint is computed once per font file and kept with its bytes, so the check costs a comparison per run. It catches mistakes; it is not a security or integrity measure, since the fingerprint (64-bit FNV-1a) is not cryptographic.
+
 `Font` is the arguable one, since both core and the shaper need it. The split: core owns a minimal handle plus outline access, backed by `otf-fonts-core`; `otf-fonts` adds shaping tables and metrics on the same font. Both reference the same underlying font data — core does not duplicate parsing.
 
 ```rust
 // core: the scene names a font by handle; the caller lends the fonts per render (D-91)
 pub struct FontRef { /* handle into a caller-registered font */ }
 
+// core: which face a handle stands for, recorded with the scene (D-97)
+pub struct FontIdentity { pub fingerprint: u64, pub index: u32 }
+impl Scene { pub fn font_identity(&self, font: FontRef) -> Option<FontIdentity>; }
+
 pub trait FontRegistry {                     // otf-2d-engine-raster
-    fn font(&self, font: FontRef) -> Option<&otf_fonts_core::Font>;
+    // Borrowed from a list of fonts; a clone (shared bytes) from a
+    // `Collection`, where `FontRef::new(i)` is `FaceId(i)` (Doc 05 §6).
+    fn font(&self, font: FontRef) -> Option<Cow<'_, otf_fonts_core::Font>>;
 }
 
 impl GlyphOutlines {                         // one font at one variation location
@@ -546,6 +565,8 @@ pub struct GlyphOptions {
     pub hinting:        Hinting,        // v1: Hinting::None only
     pub synthetic_bold: f32,
     pub synthetic_skew: f32,            // Fake italic
+    // What a front-end asks for (D-94): GlyphOptions::SYNTHETIC_BOLD = 0.02 em,
+    // GlyphOptions::SYNTHETIC_SKEW = 0.2
     pub variations:     VariationsRef,  // Variable font axes (below)
 }
 ```
@@ -696,8 +717,9 @@ pub trait RasterBackend {
 // calls `rasterize`. In `otf-2d-engine-cpu`:
 pub type CpuRenderer = Renderer<CpuBackend>;
 
-/// Attaches after stage 2. Implemented by outside projects (`otf-pdf`,
-/// `otf-svg`), never here (D-61). Curves stay curves.
+/// Attaches after stage 2. Implemented by outside projects (`otf-pdf`) and
+/// the front-end leaf `otf-2d-engine-svg`, never the core (D-61, D-96).
+/// Curves stay curves.
 pub trait VectorBackend {
     type Sink;
     type Error: From<UnitRequired>;

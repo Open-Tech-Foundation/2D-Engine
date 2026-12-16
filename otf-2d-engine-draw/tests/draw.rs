@@ -21,6 +21,11 @@ use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
 use proptest::prelude::*;
 
+#[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
+mod svg_round_trip;
+#[path = "../../otf-2d-engine-cpu/tests/usvg_scene/mod.rs"]
+mod usvg_scene;
+
 const SIZE: u32 = 96;
 
 fn ink() -> Color {
@@ -1135,6 +1140,7 @@ fn limits_hold() {
         depth: 2,
         path_commands: 4,
         stops: 2,
+        text: 8,
     };
     let refused = |drawing: Drawing| {
         let mut scene = Scene::new();
@@ -1211,6 +1217,7 @@ fn the_default_limits_are_doc_05s() {
             depth: 32,
             path_commands: 100_000,
             stops: 256,
+            text: 10_000,
         }
     );
 }
@@ -1747,20 +1754,22 @@ fn star() -> Path {
 }
 
 macro_rules! golden_cases {
-    ($suite:expr; $( $name:ident = $drawing:expr; )*) => {
+    ($suite:expr, $cases:expr; $( $name:ident = $drawing:expr; )*) => {
         $(
             fn $name(_bypass_caches: bool) -> Result<Image, String> {
                 golden($drawing)
             }
             $suite.register(GoldenCase::new(stringify!($name), $name));
+            $cases.push((stringify!($name), $drawing));
         )*
     };
 }
 
-#[test]
-fn draw_golden_corpus() {
+/// The golden drawings, by name, with the suite that checks them.
+fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
-    golden_cases! { suite;
+    let mut cases = Vec::new();
+    golden_cases! { suite, cases;
         draw_rect_radius = drawing(vec![
             Step::Rect { x: 8.0, y: 8.0, width: 80.0, height: 36.0, radius: Radius::All(12.0),
                 style: Style::fill(ink()) },
@@ -1844,6 +1853,44 @@ fn draw_golden_corpus() {
             },
         ]);
     }
+    (suite, cases)
+}
+
+#[test]
+fn draw_golden_corpus() {
+    let (suite, _) = corpus();
     assert_eq!(suite.len(), 8);
     suite.run_or_panic();
+}
+
+/// Every draw golden, built in pixels, written to SVG with the picture as a
+/// PNG file and rendered back, matches its own render within the parity
+/// tolerance (cpu's `svg_round_trip`). Tag roles, which SVG 1.1 has no
+/// place for, are left out.
+#[test]
+fn the_draw_goldens_survive_svg() {
+    let bytes = picture();
+    let views = [ImageView::new(
+        &bytes,
+        PICTURE.0,
+        PICTURE.1,
+        PixelFormat::Rgba8Premul,
+    )];
+    // Opaque, so the premultiplied bytes are the straight ones.
+    let file = svg_round_trip::png(PICTURE.0, PICTURE.1, &bytes);
+    let lent = svg_round_trip::Lent {
+        images: Some(&views),
+        files: vec![otf_2d_engine_svg::EncodedImage::new(
+            &file, PICTURE.0, PICTURE.1,
+        )],
+        omit_tag_roles: true,
+        ..Default::default()
+    };
+    let (_, cases) = corpus();
+    for (name, drawing) in cases {
+        let mut scene = Scene::with_unit(otf_2d_engine_scene::SceneUnit::Pixel);
+        build(&drawing, &mut scene, &resources(), &Limits::default()).expect("build");
+        svg_round_trip::round_trip(&scene, SIZE, SIZE, &lent)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
 }

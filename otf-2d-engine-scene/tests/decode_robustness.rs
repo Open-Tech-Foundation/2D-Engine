@@ -50,6 +50,12 @@ fn sample_scene() -> Scene {
     scene.encode_stroke_draw(stroke, transform, solid, round);
 
     let variations = scene.encode_variations(&[400.0]);
+    scene
+        .encode_font(
+            otf_2d_engine_scene::FontRef::new(0),
+            otf_2d_engine_scene::FontIdentity::new(0xfeed, 0),
+        )
+        .expect("one face");
     let run = scene.encode_glyph_run(
         otf_2d_engine_scene::FontRef::new(0),
         16.0,
