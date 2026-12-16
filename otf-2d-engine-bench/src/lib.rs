@@ -8,6 +8,7 @@
 
 pub mod fill;
 pub mod image;
+pub mod shadow;
 pub mod stroke;
 pub mod text;
 

@@ -163,7 +163,7 @@ pub fn render(
 /// Every pixel of `a` within `b`'s 3×3 neighbourhood, widened by
 /// [`CODES`], bar the outliers the module allows. The largest excess seen,
 /// or where it failed.
-fn parity(a: &[u8], b: &[u8], width: u32, height: u32) -> Result<u8, String> {
+pub fn parity(a: &[u8], b: &[u8], width: u32, height: u32) -> Result<u8, String> {
     let (w, h) = (width as i64, height as i64);
     let allowed = (width as usize * height as usize / OUTLIER_SHARE).max(MIN_OUTLIERS);
     let mut worst = 0u8;
@@ -217,6 +217,8 @@ const ELEMENTS: &[&str] = &[
     "radialGradient",
     "stop",
     "title",
+    "filter",
+    "feGaussianBlur",
 ];
 
 /// The document is well-formed, uses only [`ELEMENTS`], has no event

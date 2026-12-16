@@ -17,7 +17,9 @@
 
 use otf_2d_engine_color::{Color, ColorSpace, f32_to_alpha8, linear_to_srgb8};
 
-use super::{FineStats, GradientPaint, ImagePaint, Simd, Window, count, dispatch_bands};
+use super::{
+    FineStats, GradientPaint, ImagePaint, ShadowPaint, Simd, Window, count, dispatch_bands,
+};
 use crate::mask::{CoverageMask, mul_coverage};
 #[cfg(any(doc, test))]
 use crate::pixels::PixelFormat;
@@ -68,6 +70,25 @@ impl FloatSource for ImagePaint<'_> {
     fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
         self.color_f32_at(x, y)
     }
+}
+
+impl FloatSource for ShadowPaint<'_> {
+    #[inline]
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        self.color_f32_at(x, y)
+    }
+}
+
+/// Composites a box shadow into a float `target` (D-99).
+pub fn render_shadow_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &ShadowPaint<'_>,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render(target, strips, paint, mask, simd, pool)
 }
 
 /// Composites a solid colour through `strips` into a float `target`, under

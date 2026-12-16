@@ -1,0 +1,625 @@
+//! Box shadows (D-99) against Chrome.
+//!
+//! `tests/chrome/shadows.py` renders each case in headless Chrome: one box
+//! with no background on a transparent page, so the screenshot's alpha is
+//! the shadow alone. Here the same case renders onto a transparent target
+//! and the alpha channels are compared. Alpha composites the same way in
+//! any blend space, so this compares the shadow's shape and density
+//! without depending on how colours mix.
+//!
+//! The engine evaluates CSS's Gaussian (σ = blur / 2) exactly. Chrome does
+//! not, in two ways, so each case carries its own bounds:
+//!
+//! - **Away from the box's edge**, Chrome blurs with three box filters of
+//!   width d = ⌊σ·3√(2π)/4 + ½⌋, whose σ is √((d² − 1)/4): 4.47 where CSS
+//!   asks for 5, 5.48 for 6. Its shadow is a little narrower and denser. At
+//!   Tailwind's 10% black that is at most 3 codes; a dense shadow shows more.
+//! - **On the box's antialiased edge**, both renderers approximate the
+//!   rounded box: the engine with chords at the flattening tolerance, Chrome
+//!   with a clip whose edge along a large corner sits further out still. On
+//!   a 40-pixel corner under a dense shadow that is tens of codes; it is the
+//!   clip, not the shadow, so it is bounded separately.
+
+mod support;
+mod svg_round_trip;
+mod usvg_scene;
+
+use otf_2d_engine_color::Color;
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_geom::{Affine, Rect, RectRadii, Vec2};
+use otf_2d_engine_scene::{BoxShadow, EncodeError, Scene, SceneBuilder};
+use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
+use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
+use otf_2d_engine_testing::image::Image;
+
+#[global_allocator]
+static ALLOC: CountingAllocator = CountingAllocator::new();
+
+/// The most an alpha code may differ from Chrome's: more than a pixel and a
+/// half from the box's edge, and on it.
+#[derive(Clone, Copy)]
+struct Bounds {
+    interior: u8,
+    edge: u8,
+}
+
+/// Tailwind's shadows: 10% black at most, so Chrome's narrower blur costs
+/// at most 3 codes, and the edge 6.
+const TAILWIND: Bounds = Bounds {
+    interior: 3,
+    edge: 6,
+};
+
+/// One shadow, as CSS writes it.
+#[derive(Clone, Copy)]
+struct Css {
+    x: f64,
+    y: f64,
+    blur: f64,
+    spread: f64,
+    rgba: (u8, u8, u8, f32),
+    inset: bool,
+}
+
+const fn css(x: f64, y: f64, blur: f64, spread: f64, alpha: f32) -> Css {
+    Css {
+        x,
+        y,
+        blur,
+        spread,
+        rgba: (0, 0, 0, alpha),
+        inset: false,
+    }
+}
+
+const fn inset(shadow: Css) -> Css {
+    Css {
+        inset: true,
+        ..shadow
+    }
+}
+
+/// A case: its canvas, its box, the box's radii (top-left, top-right,
+/// bottom-right, bottom-left) and its shadow list. These must match
+/// `tests/chrome/shadows.py`.
+struct Case {
+    name: &'static str,
+    canvas: (u32, u32),
+    rect: Rect,
+    radii: [f64; 4],
+    shadows: Vec<Css>,
+    bounds: Bounds,
+}
+
+fn cases() -> Vec<Case> {
+    let card = Rect::new(80.0, 56.0, 176.0, 120.0);
+    let tailwind = |name, shadows: &[Css]| Case {
+        name,
+        canvas: (256, 224),
+        rect: card,
+        radii: [12.0; 4],
+        shadows: shadows.to_vec(),
+        bounds: TAILWIND,
+    };
+    vec![
+        // Tailwind v4's shadow-sm to shadow-2xl and inset-shadow-sm.
+        tailwind(
+            "shadow_sm",
+            &[css(0.0, 1.0, 3.0, 0.0, 0.1), css(0.0, 1.0, 2.0, -1.0, 0.1)],
+        ),
+        tailwind(
+            "shadow_md",
+            &[css(0.0, 4.0, 6.0, -1.0, 0.1), css(0.0, 2.0, 4.0, -2.0, 0.1)],
+        ),
+        tailwind(
+            "shadow_lg",
+            &[
+                css(0.0, 10.0, 15.0, -3.0, 0.1),
+                css(0.0, 4.0, 6.0, -4.0, 0.1),
+            ],
+        ),
+        tailwind(
+            "shadow_xl",
+            &[
+                css(0.0, 20.0, 25.0, -5.0, 0.1),
+                css(0.0, 8.0, 10.0, -6.0, 0.1),
+            ],
+        ),
+        tailwind("shadow_2xl", &[css(0.0, 25.0, 50.0, -12.0, 0.25)]),
+        tailwind("inset_shadow_sm", &[inset(css(0.0, 2.0, 4.0, 0.0, 0.05))]),
+        // 70% black: the blur 4 codes; the 16-pixel corners 32.
+        Case {
+            radii: [16.0; 4],
+            bounds: Bounds {
+                interior: 4,
+                edge: 32,
+            },
+            ..tailwind("inset_strong", &[inset(css(0.0, 6.0, 16.0, 4.0, 0.7))])
+        },
+        // 80% blue, σ 4.47 against 5: the blur 8 codes; the 40-pixel corner,
+        // where the clips part most, 62.
+        Case {
+            radii: [4.0, 24.0, 40.0, 0.0],
+            bounds: Bounds {
+                interior: 8,
+                edge: 62,
+            },
+            ..tailwind(
+                "spread",
+                &[Css {
+                    rgba: (30, 60, 200, 0.8),
+                    ..css(0.0, 4.0, 10.0, 8.0, 0.8)
+                }],
+            )
+        },
+        Case {
+            name: "large_blur",
+            canvas: (400, 360),
+            rect: Rect::new(140.0, 120.0, 260.0, 200.0),
+            radii: [20.0; 4],
+            shadows: vec![css(0.0, 12.0, 80.0, 0.0, 0.9)],
+            // 90% black at σ 40: the blur 5 codes, the 20-pixel corners 17.
+            bounds: Bounds {
+                interior: 5,
+                edge: 17,
+            },
+        },
+        Case {
+            name: "zero_size",
+            canvas: (256, 224),
+            rect: Rect::new(128.0, 112.0, 128.0, 112.0),
+            radii: [0.0; 4],
+            shadows: vec![css(0.0, 0.0, 12.0, 10.0, 0.8)],
+            // No box to clip: all blur. Chrome's σ is 5.48 for 6, so its
+            // peak is 177 against 166.
+            bounds: Bounds {
+                interior: 11,
+                edge: 11,
+            },
+        },
+    ]
+}
+
+impl Case {
+    /// Draws the box's shadows as CSS paints them: the first in the list
+    /// on top, so last first.
+    fn build(&self, sb: &mut SceneBuilder<'_>) -> Result<(), EncodeError> {
+        let [tl, tr, br, bl] = self.radii;
+        for shadow in self.shadows.iter().rev() {
+            let (r, g, b, a) = shadow.rgba;
+            let item = BoxShadow {
+                offset: Vec2::new(shadow.x, shadow.y),
+                blur: shadow.blur,
+                spread: shadow.spread,
+                inset: shadow.inset,
+                ..BoxShadow::new(self.rect, RectRadii::new(tl, tr, br, bl))
+            };
+            let color = Color::from_srgb8(r, g, b, (a * 255.0).round() as u8);
+            sb.box_shadow(&item, Affine::IDENTITY, color.into())?;
+        }
+        Ok(())
+    }
+
+    /// How far `(x, y)` is from the rounded box's outline.
+    fn distance_to_box(&self, x: f64, y: f64) -> f64 {
+        let r = self.rect;
+        let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+        let [tl, tr, br, bl] = self.radii;
+        let radius = match (x < cx, y < cy) {
+            (true, true) => tl,
+            (false, true) => tr,
+            (false, false) => br,
+            (true, false) => bl,
+        };
+        let qx = (x - cx).abs() - r.width() / 2.0 + radius;
+        let qy = (y - cy).abs() - r.height() / 2.0 + radius;
+        (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius).abs()
+    }
+
+    /// Whether `(x, y)` is inside the rounded box.
+    fn inside_box(&self, x: f64, y: f64) -> bool {
+        let r = self.rect;
+        let inside_rect = (r.x0..r.x1).contains(&x) && (r.y0..r.y1).contains(&y);
+        inside_rect && self.distance_to_box(x, y) > 0.0 && {
+            // The distance is unsigned; inside the rect, outside a corner's
+            // arc is the only way to be outside the box.
+            let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+            let [tl, tr, br, bl] = self.radii;
+            let radius = match (x < cx, y < cy) {
+                (true, true) => tl,
+                (false, true) => tr,
+                (false, false) => br,
+                (true, false) => bl,
+            };
+            let qx = (x - cx).abs() - r.width() / 2.0 + radius;
+            let qy = (y - cy).abs() - r.height() / 2.0 + radius;
+            !(qx > 0.0 && qy > 0.0 && qx.hypot(qy) > radius)
+        }
+    }
+
+    fn scene(&self) -> Scene {
+        let mut scene = Scene::new();
+        let mut sb = SceneBuilder::new(&mut scene);
+        self.build(&mut sb).expect("a valid shadow");
+        sb.finish().expect("balanced");
+        scene
+    }
+
+    fn params(&self) -> RenderParams<'static> {
+        let mut params = RenderParams::new(self.canvas.0, self.canvas.1);
+        params.base_color = Color::TRANSPARENT;
+        params
+    }
+}
+
+fn reference(name: &str) -> Image {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chrome/");
+    Image::read_png(format!("{path}{name}.png")).expect("the Chrome reference")
+}
+
+#[test]
+fn shadows_match_chrome_in_alpha() {
+    let mut failures = Vec::new();
+    for case in cases() {
+        let scene = case.scene();
+        let (width, height) = case.canvas;
+        let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &case.params())
+            .expect("render");
+        if let Ok(dir) = std::env::var("OTF_SHADOW_DUMP") {
+            Image::from_rgba8(width, height, pixmap.data().to_vec())
+                .unwrap()
+                .write_png(format!("{dir}/{}.png", case.name))
+                .unwrap();
+        }
+        let chrome = reference(case.name);
+        assert_eq!((chrome.width(), chrome.height()), (width, height));
+
+        let mut shown = false;
+        for y in 0..height {
+            for x in 0..width {
+                let ours = pixmap.data()[((y * width + x) * 4 + 3) as usize];
+                let theirs = chrome.pixel(x, y)[3];
+                shown |= ours > 0;
+                let edge = case.distance_to_box(x as f64 + 0.5, y as f64 + 0.5) <= 1.5;
+                let bound = if edge {
+                    case.bounds.edge
+                } else {
+                    case.bounds.interior
+                };
+                if ours.abs_diff(theirs) > bound {
+                    failures.push(format!(
+                        "{}: alpha {ours} at ({x}, {y}), Chrome {theirs}, bound {bound}",
+                        case.name
+                    ));
+                }
+            }
+        }
+        if !shown {
+            failures.push(format!("{}: drew nothing", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn shadows_in_tiles_equal_the_whole_render() {
+    for case in cases() {
+        let scene = case.scene();
+        for format in [PixelFormat::Rgba8Premul, PixelFormat::Rgba32FPremul] {
+            support::tiles::tiles_match(&scene, &case.params(), format)
+                .unwrap_or_else(|e| panic!("{} in {format:?}: {e}", case.name));
+        }
+    }
+}
+
+#[test]
+fn the_pipelines_agree_on_shadows() {
+    for case in cases() {
+        let scene = case.scene();
+        let params = case.params();
+        let (width, height) = case.canvas;
+        let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .expect("render");
+        support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+    }
+}
+
+#[test]
+fn a_shadow_under_a_transform_follows_it() {
+    // Scaled by two, the shadow equals one drawn at twice the size with
+    // twice the blur, offset and spread.
+    let small = BoxShadow {
+        offset: Vec2::new(2.0, 3.0),
+        blur: 6.0,
+        spread: 1.5,
+        ..BoxShadow::new(Rect::new(20.0, 16.0, 60.0, 40.0), RectRadii::uniform(6.0))
+    };
+    let large = BoxShadow {
+        offset: Vec2::new(4.0, 6.0),
+        blur: 12.0,
+        spread: 3.0,
+        ..BoxShadow::new(Rect::new(40.0, 32.0, 120.0, 80.0), RectRadii::uniform(12.0))
+    };
+    let render = |shadow: &BoxShadow, transform: Affine| {
+        let mut scene = Scene::new();
+        let mut sb = SceneBuilder::new(&mut scene);
+        let color = Color::from_srgb8(0, 0, 0, 200);
+        sb.box_shadow(shadow, transform, color.into()).unwrap();
+        sb.finish().unwrap();
+        let mut pixmap = Pixmap::new(160, 128, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(160, 128);
+        params.base_color = Color::TRANSPARENT;
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .unwrap();
+        pixmap.into_data()
+    };
+    let a = render(&small, Affine::scale(2.0));
+    let b = render(&large, Affine::IDENTITY);
+    // The box edge is flattened in a different space, so allow a code.
+    let worst = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max();
+    assert!(worst <= Some(1), "worst difference {worst:?}");
+}
+
+#[test]
+fn invalid_shadows_are_build_errors() {
+    let good = BoxShadow::new(Rect::new(0.0, 0.0, 10.0, 10.0), RectRadii::uniform(2.0));
+    let bad = [
+        BoxShadow { blur: -1.0, ..good },
+        BoxShadow {
+            blur: f64::NAN,
+            ..good
+        },
+        BoxShadow {
+            spread: f64::INFINITY,
+            ..good
+        },
+        BoxShadow {
+            offset: Vec2::new(f64::NAN, 0.0),
+            ..good
+        },
+        BoxShadow {
+            radii: RectRadii::new(1.0, -1.0, 0.0, 0.0),
+            ..good
+        },
+        BoxShadow {
+            rect: Rect::new(10.0, 0.0, 0.0, 10.0),
+            ..good
+        },
+    ];
+    let black = Color::from_srgb8(0, 0, 0, 255).into();
+    for shadow in bad {
+        let mut scene = Scene::new();
+        let mut sb = SceneBuilder::new(&mut scene);
+        assert_eq!(
+            sb.box_shadow(&shadow, Affine::IDENTITY, black),
+            Err(EncodeError::InvalidShadow),
+            "{shadow:?}"
+        );
+        sb.finish().unwrap();
+        assert!(scene.tags().is_empty(), "a refused shadow left a draw");
+    }
+    let mut scene = Scene::new();
+    let mut sb = SceneBuilder::new(&mut scene);
+    assert_eq!(
+        sb.box_shadow(&good, Affine::scale(f64::NAN), black),
+        Err(EncodeError::NonFiniteCoordinate)
+    );
+    sb.box_shadow(&good, Affine::IDENTITY, black).unwrap();
+}
+
+/// Each case written as SVG, rendered by resvg, and held to the engine's
+/// render by the round trip's parity check, in alpha: `feGaussianBlur` at
+/// CSS's σ under the box's clip draws the shadow the engine does.
+#[test]
+fn shadows_round_trip_through_svg() {
+    use resvg::{tiny_skia, usvg};
+    for case in cases() {
+        let (width, height) = case.canvas;
+        let scene = svg_round_trip::pixel_scene(|sb| case.build(sb).expect("a valid shadow"));
+        let lent = svg_round_trip::Lent::default();
+        let svg = svg_round_trip::write(&scene, width, height, &lent).expect("written");
+        assert_eq!(
+            svg_round_trip::write(&scene, width, height, &lent).unwrap(),
+            svg,
+            "{}: two writes differ",
+            case.name
+        );
+        svg_round_trip::check_document(&svg).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+
+        let tree =
+            usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+                .expect("usvg reads it");
+        let mut theirs = tiny_skia::Pixmap::new(width, height).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut theirs.as_mut(),
+        );
+
+        let mut ours = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&scene, &mut ours.as_target(), &case.params())
+            .expect("render");
+
+        let alpha = |rgba: &[u8]| -> Vec<u8> {
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[3]; 4])
+                .collect()
+        };
+        let (a, b) = (alpha(ours.data()), alpha(theirs.data()));
+        for (one, two, which) in [(&a, &b, "engine"), (&b, &a, "resvg")] {
+            svg_round_trip::parity(one, two, width, height)
+                .unwrap_or_else(|e| panic!("{}, {which} render: {e}", case.name));
+        }
+    }
+}
+
+/// The case called `name`, drawn on the corpus's white background through
+/// the golden path: both pipelines, and tiles, must agree.
+fn golden(name: &str) -> Result<Image, String> {
+    let case = cases()
+        .into_iter()
+        .find(|case| case.name == name)
+        .ok_or_else(|| format!("no case {name}"))?;
+    let (width, height) = case.canvas;
+    let mut result = Ok(());
+    let image = support::render_case(width, height, |sb| result = case.build(sb))?;
+    result.map_err(|e| format!("{name}: {e}"))?;
+    Ok(image)
+}
+
+/// The engine's own render of each case, kept byte for byte, so a change
+/// to how shadows are drawn shows up even where Chrome's bounds would let
+/// it pass.
+#[test]
+fn shadow_goldens() {
+    macro_rules! goldens {
+        ($suite:expr; $( $file:ident = $case:literal; )*) => {
+            $(
+                fn $file(_bypass_caches: bool) -> Result<Image, String> {
+                    golden($case)
+                }
+                $suite.register(GoldenCase::new(stringify!($file), $file));
+            )*
+        };
+    }
+    let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
+    goldens! { suite;
+        box_shadow_sm = "shadow_sm";
+        box_shadow_md = "shadow_md";
+        box_shadow_lg = "shadow_lg";
+        box_shadow_xl = "shadow_xl";
+        box_shadow_2xl = "shadow_2xl";
+        box_shadow_inset_sm = "inset_shadow_sm";
+        box_shadow_inset_strong = "inset_strong";
+        box_shadow_spread = "spread";
+        box_shadow_large_blur = "large_blur";
+        box_shadow_zero_size = "zero_size";
+    }
+    assert_eq!(suite.len(), cases().len());
+    suite.run_or_panic();
+}
+
+/// The raster helper's mask, for vector front-ends (D-99), is the shadow
+/// the renderer draws: at one mask pixel per unit, where these cases' mask
+/// pixels fall on the canvas's, the mask's density times the colour's alpha
+/// is the render's alpha, away from the box's antialiased edge.
+#[test]
+fn the_shadow_mask_is_the_rendered_shadow() {
+    use otf_2d_engine_raster::shadow_mask;
+    for case in cases().into_iter().filter(|case| case.shadows.len() == 1) {
+        let css = case.shadows[0];
+        let [tl, tr, br, bl] = case.radii;
+        let shadow = BoxShadow {
+            offset: Vec2::new(css.x, css.y),
+            blur: css.blur,
+            spread: css.spread,
+            inset: css.inset,
+            ..BoxShadow::new(case.rect, RectRadii::new(tl, tr, br, bl))
+        };
+        let mask = shadow_mask(&shadow, 1.0, 1 << 24).expect("a mask");
+        assert_eq!(
+            mask.rect.x0.fract(),
+            0.0,
+            "{}: mask off the pixel grid",
+            case.name
+        );
+        assert_eq!(
+            mask.rect.y0.fract(),
+            0.0,
+            "{}: mask off the pixel grid",
+            case.name
+        );
+
+        let (width, height) = case.canvas;
+        let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&case.scene(), &mut pixmap.as_target(), &case.params())
+            .expect("render");
+        let alpha = (css.rgba.3 * 255.0).round() / 255.0;
+        let mut checked = 0;
+        for row in 0..mask.height {
+            for column in 0..mask.width {
+                let (x, y) = (
+                    mask.rect.x0 as i64 + i64::from(column),
+                    mask.rect.y0 as i64 + i64::from(row),
+                );
+                if !(0..i64::from(width)).contains(&x) || !(0..i64::from(height)).contains(&y) {
+                    continue;
+                }
+                let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if case.distance_to_box(cx, cy) <= 1.5 || case.inside_box(cx, cy) != css.inset {
+                    continue;
+                }
+                let density = f64::from(mask.alpha[(row * mask.width + column) as usize]);
+                let want = density * f64::from(alpha);
+                let got =
+                    f64::from(pixmap.data()[((y as u32 * width + x as u32) * 4 + 3) as usize]);
+                assert!(
+                    (got - want).abs() <= 1.5,
+                    "{}: ({x}, {y}) renders {got}, the mask gives {want}",
+                    case.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 100,
+            "{}: only {checked} pixels compared",
+            case.name
+        );
+    }
+}
+
+/// I-9: a shadow's tables live in the renderer and are reused, so a second
+/// frame of every case, and a rotated shadow drawn pixel by pixel,
+/// allocates nothing.
+#[test]
+fn a_steady_state_shadow_frame_allocates_nothing() {
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        for case in cases() {
+            case.build(&mut sb).unwrap();
+        }
+        let shadow = BoxShadow {
+            blur: 9.0,
+            ..BoxShadow::new(Rect::new(40.0, 40.0, 120.0, 90.0), RectRadii::uniform(10.0))
+        };
+        let color = Color::from_srgb8(0, 0, 0, 120);
+        sb.box_shadow(&shadow, Affine::rotate(0.4), color.into())
+            .unwrap();
+        sb.finish().unwrap();
+    }
+    let mut pixmap = Pixmap::new(400, 360, PixelFormat::Rgba8Premul);
+    let mut params = RenderParams::new(400, 360);
+    params.base_color = Color::TRANSPARENT;
+    let mut renderer = CpuRenderer::new();
+    let (_, first) = measure(|| {
+        renderer
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .unwrap()
+    });
+    assert!(
+        first.acquisitions() > 0,
+        "the counting allocator is not installed"
+    );
+    let (_, second) = measure(|| {
+        renderer
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .unwrap()
+    });
+    assert_eq!(
+        second.acquisitions(),
+        0,
+        "a steady-state shadow frame allocated ({second:?})"
+    );
+}

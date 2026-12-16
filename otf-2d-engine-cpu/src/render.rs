@@ -10,15 +10,16 @@ use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
     GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
-    PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, Simd,
-    SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments,
-    composite_layer, composite_layer_f32, encode_f32, render_gradient, render_gradient_f32,
-    render_image, render_image_f32, render_solid_f32, render_solid_masked, render_solid_paint,
+    PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment,
+    ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize,
+    TargetMut, clip_segments, composite_layer, composite_layer_f32, encode_f32, render_gradient,
+    render_gradient_f32, render_image, render_image_f32, render_shadow, render_shadow_f32,
+    render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF, PAINT_FLAG_HAS_FOCAL,
-    PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene, Sampling, Scene,
-    StrokeDesc, TransformRef, color_from_record, color_space_from_u32,
+    BoxShadow, Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
+    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene,
+    Sampling, Scene, StrokeDesc, TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -41,6 +42,9 @@ pub struct CpuBackend {
     /// The current gradient's stops, prepared. Reused across draws, so a
     /// gradient costs no allocation once it has grown (I-9).
     stops: Vec<GradientStop>,
+    /// The current shadow's tabulated factors (D-99), reused like `stops`.
+    /// Boxed, like the mask below, to keep the hot fields where they were.
+    shadows: alloc::boxed::Box<ShadowTables>,
     /// The clip mask of the current non-rectangular clip, reused across
     /// draws and frames. Boxed for the reason the stroker is (D-70, D-75):
     /// inline, its 64 bytes moved the hot workspaces and cost unclipped
@@ -73,6 +77,7 @@ impl CpuBackend {
             striper: Striper::default(),
             tables: FineTables::new(),
             stops: Vec::new(),
+            shadows: alloc::boxed::Box::default(),
             mask: alloc::boxed::Box::default(),
             mask_clip: None,
             layers: alloc::boxed::Box::default(),
@@ -447,6 +452,7 @@ impl CpuBackend {
                 mask,
                 &self.tables,
                 &mut self.stops,
+                &mut self.shadows,
                 resolved,
                 draw,
                 draw_transform,
@@ -542,6 +548,17 @@ impl CpuBackend {
             ResolvedKind::Image { image, .. } => {
                 Some((FillRule::NonZero, Outline::Image(image), None))
             }
+            // An outer shadow fills its extent less its box: even-odd over
+            // the two, so the box's edge is antialiased like any other.
+            // An inset one fills its box.
+            ResolvedKind::Shadow { shadow } => resolved.scene().shadow(shadow).map(|shadow| {
+                let rule = if shadow.inset {
+                    FillRule::NonZero
+                } else {
+                    FillRule::EvenOdd
+                };
+                (rule, Outline::Shadow(shadow), None)
+            }),
             _ => None,
         };
         let Some((rule, outline, stroke)) = geometry else {
@@ -550,8 +567,10 @@ impl CpuBackend {
             stats.draws_skipped += 1;
             return;
         };
-        // The image rectangle's corners, when the outline is one.
+        // The image rectangle's corners, or a shadow's outline, when the
+        // outline is one: built here, so a frame allocates nothing (I-9).
         let corners: [f64; 8];
+        let shadow_outline: ShadowOutline;
         let (verbs, points) = match outline {
             Outline::Path(path) => match resolved.scene().path(path) {
                 Some(view) => (view.raw_verbs(), view.raw_points()),
@@ -570,10 +589,31 @@ impl CpuBackend {
                     return;
                 }
             },
+            Outline::Shadow(shadow) => match ShadowOutline::new(&shadow, draw.transform) {
+                Some(outline) => {
+                    shadow_outline = outline;
+                    (shadow_outline.verbs(), shadow_outline.points())
+                }
+                None => {
+                    stats.draws_skipped += 1;
+                    return;
+                }
+            },
         };
         let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
             stats.draws_skipped += 1;
             return;
+        };
+        // A shadow's paint is its solid colour, scaled by the shadow.
+        let paint = match (outline, paint) {
+            (Outline::Shadow(shadow), DrawPaint::Solid(color)) => {
+                DrawPaint::Shadow { shadow, color }
+            }
+            (Outline::Shadow(_), _) => {
+                stats.draws_skipped += 1;
+                return;
+            }
+            (_, paint) => paint,
         };
 
         let Some((cut, masked)) = self.prepare_clip(
@@ -631,6 +671,7 @@ impl CpuBackend {
             mask,
             &self.tables,
             &mut self.stops,
+            &mut self.shadows,
             resolved,
             draw,
             draw_transform,
@@ -957,6 +998,140 @@ enum Outline {
     Path(PathRef),
     /// The rectangle `[0, w] × [0, h]` of an image from the caller.
     Image(ImageRef),
+    /// Where a box shadow shows (D-99).
+    Shadow(BoxShadow),
+}
+
+/// The pixels a shadow's outline can reach under `transform`, clamped to a
+/// `width × height` surface: its tabulated block (D-99). Any pixel a strip
+/// covers lies inside, so none falls back to direct evaluation.
+fn shadow_block(
+    shadow: &BoxShadow,
+    transform: Affine,
+    width: u32,
+    height: u32,
+) -> (u32, u32, u32, u32) {
+    let Some(sigma) = shadow.render_sigma(transform) else {
+        return (0, 0, 0, 0);
+    };
+    let e = shadow.extent(sigma);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in [
+        Point::new(e.x0, e.y0),
+        Point::new(e.x1, e.y0),
+        Point::new(e.x0, e.y1),
+        Point::new(e.x1, e.y1),
+    ] {
+        let p = transform.transform_point(p);
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    // `as` saturates, and NaN becomes 0.
+    let clamp = |v: f64, limit: u32| v.clamp(0.0, f64::from(limit)) as u32;
+    (
+        clamp((x0 - 1.0).floor(), width),
+        clamp((y0 - 1.0).floor(), height),
+        clamp((x1 + 1.0).ceil(), width),
+        clamp((y1 + 1.0).ceil(), height),
+    )
+}
+
+/// The circle's cubic handle length, as `PathBuilder::rounded_rect` draws a
+/// corner.
+const ARC_HANDLE: f64 = 0.552_284_749_830_793_4;
+
+/// A box shadow's outline in local space, on the stack: for an outer
+/// shadow its extent and its box (filled even-odd), for an inset one its
+/// box.
+struct ShadowOutline {
+    verbs: [u8; 16],
+    verb_len: usize,
+    points: [f64; 48],
+    point_len: usize,
+}
+
+impl ShadowOutline {
+    /// `None` when the transform has no inverse.
+    fn new(shadow: &BoxShadow, transform: Affine) -> Option<ShadowOutline> {
+        let sigma = shadow.render_sigma(transform)?;
+        let mut outline = ShadowOutline {
+            verbs: [0; 16],
+            verb_len: 0,
+            points: [0.0; 48],
+            point_len: 0,
+        };
+        if !shadow.inset {
+            let e = shadow.extent(sigma);
+            outline.verb(PathVerb::MoveTo, &[e.x0, e.y0]);
+            outline.verb(PathVerb::LineTo, &[e.x1, e.y0]);
+            outline.verb(PathVerb::LineTo, &[e.x1, e.y1]);
+            outline.verb(PathVerb::LineTo, &[e.x0, e.y1]);
+            outline.verb(PathVerb::ClosePath, &[]);
+        }
+        let (r, radii) = shadow.box_shape();
+        if r.width() > 0.0 && r.height() > 0.0 {
+            let k = ARC_HANDLE;
+            let (tl, tr, br, bl) = (
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            );
+            outline.verb(PathVerb::MoveTo, &[r.x0 + tl, r.y0]);
+            outline.verb(PathVerb::LineTo, &[r.x1 - tr, r.y0]);
+            if tr > 0.0 {
+                let (x, y) = (r.x1, r.y0);
+                outline.verb(
+                    PathVerb::CurveTo,
+                    &[x - tr + k * tr, y, x, y + tr - k * tr, x, y + tr],
+                );
+            }
+            outline.verb(PathVerb::LineTo, &[r.x1, r.y1 - br]);
+            if br > 0.0 {
+                let (x, y) = (r.x1, r.y1);
+                outline.verb(
+                    PathVerb::CurveTo,
+                    &[x, y - br + k * br, x - br + k * br, y, x - br, y],
+                );
+            }
+            outline.verb(PathVerb::LineTo, &[r.x0 + bl, r.y1]);
+            if bl > 0.0 {
+                let (x, y) = (r.x0, r.y1);
+                outline.verb(
+                    PathVerb::CurveTo,
+                    &[x + bl - k * bl, y, x, y - bl + k * bl, x, y - bl],
+                );
+            }
+            outline.verb(PathVerb::LineTo, &[r.x0, r.y0 + tl]);
+            if tl > 0.0 {
+                let (x, y) = (r.x0, r.y0);
+                outline.verb(
+                    PathVerb::CurveTo,
+                    &[x, y + tl - k * tl, x + tl - k * tl, y, x + tl, y],
+                );
+            }
+            outline.verb(PathVerb::ClosePath, &[]);
+        }
+        Some(outline)
+    }
+
+    fn verb(&mut self, verb: PathVerb, coordinates: &[f64]) {
+        self.verbs[self.verb_len] = verb as u8;
+        self.verb_len += 1;
+        self.points[self.point_len..self.point_len + coordinates.len()]
+            .copy_from_slice(coordinates);
+        self.point_len += coordinates.len();
+    }
+
+    fn verbs(&self) -> &[u8] {
+        &self.verbs[..self.verb_len]
+    }
+
+    fn points(&self) -> &[f64] {
+        &self.points[..self.point_len]
+    }
 }
 
 /// The verbs of a closed four-sided outline.
@@ -1075,6 +1250,7 @@ fn paint_strips(
     mask: Option<&CoverageMask>,
     tables: &FineTables,
     stops: &mut Vec<GradientStop>,
+    shadows: &mut ShadowTables,
     resolved: &ResolvedScene<'_>,
     draw: &ResolvedDraw,
     draw_transform: Affine,
@@ -1084,6 +1260,22 @@ fn paint_strips(
     let transform = draw_transform;
     let float = target.format().is_float();
     match paint {
+        DrawPaint::Shadow { shadow, color } => {
+            let paint = ShadowPaint::new(&shadow, transform, color, target.format(), tables);
+            let surface = strips.surface();
+            match paint.map(|paint| {
+                let block = shadow_block(&shadow, transform, surface.width, surface.height);
+                paint.tabulated(block, shadows)
+            }) {
+                Some(paint) if float => {
+                    render_shadow_f32(target, strips, &paint, mask, simd, params.threads)
+                }
+                Some(paint) => {
+                    render_shadow(target, strips, &paint, mask, tables, simd, params.threads)
+                }
+                None => FineStats::default(),
+            }
+        }
         DrawPaint::Solid(color) if float => render_solid_f32(
             target,
             strips,
@@ -1193,6 +1385,8 @@ enum DrawPaint<'a> {
         extend: Extend,
         desc: &'a PaintDesc,
     },
+    /// A box shadow in its solid colour (D-99).
+    Shadow { shadow: BoxShadow, color: Color },
     /// The view is looked up at stage 6, from the caller's source.
     Image {
         image: ImageRef,

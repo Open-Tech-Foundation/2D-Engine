@@ -2,7 +2,7 @@
 //!
 //! The round-trip tests prove that `from_bytes` reads what `to_bytes` writes;
 //! they would still pass if both changed together. This compares the bytes
-//! of a scene that fills all 23 buffers against a recorded fixture, so a
+//! of a scene that fills all 24 buffers against a recorded fixture, so a
 //! change to how records are encoded cannot pass unnoticed: it has to bump
 //! `VERSION` and re-record on purpose (`OTF_BLESS_FORMAT=1`).
 //!
@@ -12,16 +12,16 @@
 #![cfg(target_endian = "little")]
 
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint, PaintColor,
-    Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint,
+    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
 const HEADER_COUNTS_AT: usize = 24;
-const BUFFER_COUNT: usize = 23;
+const BUFFER_COUNT: usize = 24;
 
 fn wave() -> Path {
     let mut b = PathBuilder::new();
@@ -140,6 +140,21 @@ fn every_buffer() -> Scene {
             Affine::scale(32.0),
             Sampling::Nearest,
             0.9,
+        )
+        .unwrap();
+        sb.box_shadow(
+            &BoxShadow {
+                offset: Vec2::new(1.5, 4.0),
+                blur: 6.0,
+                spread: -1.25,
+                inset: true,
+                ..BoxShadow::new(
+                    Rect::new(2.0, 3.0, 50.0, 40.0),
+                    RectRadii::new(4.0, 6.5, 0.0, 12.0),
+                )
+            },
+            Affine::translate(Vec2::new(5.0, 7.0)),
+            Color::from_srgb8(0, 0, 0, 26).into(),
         )
         .unwrap();
         sb.pop_layer().unwrap();

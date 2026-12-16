@@ -27,7 +27,7 @@ use crate::handles::NO_REF;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
     GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
-    PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    PathDesc, PrintColorDesc, RunRec, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -38,14 +38,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 23;
+const BUFFER_COUNT: usize = 24;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -75,6 +75,7 @@ fn layout_id() -> u32 {
         size_of::<PrintColorDesc>(),
         size_of::<ContentTagDesc>(),
         size_of::<FontDesc>(),
+        size_of::<ShadowDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -243,6 +244,7 @@ impl Scene {
             self.spots.len() as u64,
             self.content_tags.len() as u64,
             self.fonts.len() as u64,
+            self.shadows.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -272,6 +274,7 @@ impl Scene {
         push_buffer(out, start, &self.spots);
         push_buffer(out, start, &self.content_tags);
         push_buffer(out, start, &self.fonts);
+        push_buffer(out, start, &self.shadows);
     }
 }
 
@@ -408,6 +411,7 @@ impl Scene {
             spots: reader.buffer(counts[20])?,
             content_tags: reader.buffer(counts[21])?,
             fonts: reader.buffer(counts[22])?,
+            shadows: reader.buffer(counts[23])?,
             unit,
         };
         scene.validate()?;
@@ -542,6 +546,16 @@ impl Scene {
             return invalid("fonts", i);
         }
 
+        // A shadow the builder would have refused (D-99).
+        for i in 0..self.shadows.len() {
+            let valid = self
+                .shadow(crate::handles::ShadowRef::new(i as u32))
+                .is_some_and(|shadow| shadow.is_valid());
+            if !valid {
+                return invalid("shadows", i);
+            }
+        }
+
         for (i, run) in self.glyph_runs.iter().enumerate() {
             // Every run names a font the producer identified (D-97).
             if self
@@ -610,6 +624,7 @@ impl Scene {
                 DrawKind::BeginTag | DrawKind::EndTag => {
                     (tag.payload as usize) < self.content_tags.len()
                 }
+                DrawKind::Shadow => (tag.payload as usize) < self.shadows.len(),
             };
             let aux_ok = match kind {
                 DrawKind::Stroke => optional(tag.aux, self.strokes.len()),

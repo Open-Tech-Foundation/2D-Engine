@@ -4,7 +4,8 @@
 //! Proptest, as the other fuzz targets are (`otf-2d-engine-scene/tests/
 //! builder_fuzz.rs`, `otf-2d-engine-svg/tests/fuzz.rs`). The scenes mix
 //! every draw kind — fills either rule, strokes with joins, caps and dashes,
-//! gradients, images, glyph runs, translucent layers with path clips — at
+//! gradients, images, glyph runs, box shadows, translucent layers with path
+//! clips — at
 //! fractional positions, some reaching off the surface. The render varies
 //! too: surface size, tile geometry, pipeline, target format and threads.
 //!
@@ -16,11 +17,11 @@ mod support;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{CpuRenderer, ImageView, Pipeline, PixelFormat, RenderParams};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
-    Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef,
-    Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions,
+    ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -59,6 +60,15 @@ enum Op {
         ids: Vec<u32>,
         size: f32,
         transform: [f64; 6],
+    },
+    /// A box shadow (D-99): box, radii, offset, blur and spread.
+    Shadow {
+        rect: (f64, f64, f64, f64),
+        radii: [f64; 4],
+        shape: (f64, f64, f64, f64),
+        inset: bool,
+        transform: [f64; 6],
+        color: [u8; 4],
     },
 }
 
@@ -121,7 +131,29 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
         1 => (prop::collection::vec(0u32..300, 1..6), 4.0f32..40.0, transform())
             .prop_map(|(ids, size, transform)| Op::Glyphs { ids, size, transform }),
+        2 => shadow(),
     ]
+}
+
+/// Boxed, so the nested strategy stays off a debug build's stack.
+fn shadow() -> BoxedStrategy<Op> {
+    (
+        (coordinate(), coordinate(), 0.0..48.0f64, 0.0..48.0f64),
+        prop::array::uniform4(0.0..20.0f64),
+        (-12.0..12.0f64, -12.0..12.0f64, 0.0..40.0f64, -10.0..10.0f64),
+        any::<bool>(),
+        transform(),
+        any::<[u8; 4]>(),
+    )
+        .prop_map(|(rect, radii, shape, inset, transform, color)| Op::Shadow {
+            rect,
+            radii,
+            shape,
+            inset,
+            transform,
+            color,
+        })
+        .boxed()
 }
 
 fn build_path(spec: &[(u8, f64, f64)]) -> Path {
@@ -248,6 +280,26 @@ fn scene(ops: &[Op]) -> Scene {
                     if layers > 0 && sb.pop_layer().is_ok() {
                         layers -= 1;
                     }
+                }
+                Op::Shadow {
+                    rect: (x, y, w, h),
+                    radii: [tl, tr, br, bl],
+                    shape: (dx, dy, blur, spread),
+                    inset,
+                    transform,
+                    color,
+                } => {
+                    let shadow = BoxShadow {
+                        offset: Vec2::new(*dx, *dy),
+                        blur: *blur,
+                        spread: *spread,
+                        inset: *inset,
+                        ..BoxShadow::new(
+                            Rect::new(*x, *y, x + w, y + h),
+                            RectRadii::new(*tl, *tr, *br, *bl),
+                        )
+                    };
+                    let _ = sb.box_shadow(&shadow, Affine::new(*transform), rgba(*color).into());
                 }
                 Op::Image {
                     transform,

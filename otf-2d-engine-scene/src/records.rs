@@ -26,6 +26,9 @@ pub enum DrawKind {
     BeginTag = 6,
     /// Closes the content tag whose index is in `payload`.
     EndTag = 7,
+    /// A box shadow (D-99). `payload` is its `shadows` index; `paint` its
+    /// solid colour.
+    Shadow = 8,
 }
 
 impl DrawKind {
@@ -45,6 +48,7 @@ impl DrawKind {
             5 => Some(DrawKind::PopLayer),
             6 => Some(DrawKind::BeginTag),
             7 => Some(DrawKind::EndTag),
+            8 => Some(DrawKind::Shadow),
             _ => None,
         }
     }
@@ -346,6 +350,27 @@ pub struct FontDesc {
     pub fingerprint: u64,
 }
 
+/// One box shadow (D-99), as [`crate::BoxShadow`] holds it. 104 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct ShadowDesc {
+    /// The box, `[x0, y0, x1, y1]`.
+    pub rect: [f64; 4],
+    /// Corner radii, clockwise from top left.
+    pub radii: [f64; 4],
+    /// `[dx, dy]`.
+    pub offset: [f64; 2],
+    pub blur: f64,
+    pub spread: f64,
+    /// Bit 0: inset.
+    pub flags: u32,
+    /// Reserved. Keeps the record eight-byte aligned with no padding hole.
+    pub reserved: u32,
+}
+
+/// Bit 0 of [`ShadowDesc::flags`]: an inset shadow.
+pub const SHADOW_INSET: u32 = 1 << 0;
+
 /// One positioned glyph. 12 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
@@ -419,6 +444,7 @@ mod tests {
         assert_eq!(size_of::<LayerDesc>(), 24);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
+        assert_eq!(size_of::<ShadowDesc>(), 104);
     }
 
     #[test]
@@ -442,10 +468,11 @@ mod tests {
             DrawKind::PopLayer,
             DrawKind::BeginTag,
             DrawKind::EndTag,
+            DrawKind::Shadow,
         ] {
             assert_eq!(DrawKind::from_u8(kind.to_u8()), Some(kind));
         }
-        assert_eq!(DrawKind::from_u8(8), None);
+        assert_eq!(DrawKind::from_u8(9), None);
         assert_eq!(DrawKind::from_u8(255), None);
 
         for kind in [ShapeKind::General, ShapeKind::Rect, ShapeKind::RoundedRect] {

@@ -31,8 +31,8 @@ use crate::handles::{
 };
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph, GlyphOptions, Join,
-    Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
+    GlyphOptions, Join, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -130,6 +130,9 @@ pub enum EncodeError {
         /// The face the scene already records for it.
         recorded: FontIdentity,
     },
+    /// A [`BoxShadow`] with a non-finite value, an inverted box, or a
+    /// negative radius or blur (D-99).
+    InvalidShadow,
 }
 
 impl fmt::Display for EncodeError {
@@ -153,6 +156,10 @@ impl fmt::Display for EncodeError {
             Self::FontConflict { font, .. } => {
                 write!(f, "font {font:?} was already added as another face")
             }
+            Self::InvalidShadow => write!(
+                f,
+                "box shadow has a non-finite value, an inverted box, or a negative radius or blur"
+            ),
         }
     }
 }
@@ -512,6 +519,30 @@ impl<'a> SceneBuilder<'a> {
             .encode_glyph_run(font, size, glyphs, &options, text);
         self.scene.encode_glyphs(run, transform, paint);
         self.scene.mark_overprint(draw.overprint);
+        Ok(())
+    }
+
+    /// Draws a box shadow in `color` (D-99): one shadow of a CSS
+    /// `box-shadow` list, under `transform`. A box with several shadows
+    /// draws each as its own item, the last in CSS's list first.
+    ///
+    /// [`EncodeError::InvalidShadow`] for a value no shadow can have; a
+    /// zero-size box is allowed.
+    pub fn box_shadow(
+        &mut self,
+        shadow: &BoxShadow,
+        transform: Affine,
+        color: PaintColor,
+    ) -> Result<(), EncodeError> {
+        check_transform(transform)?;
+        if !shadow.is_valid() {
+            return Err(EncodeError::InvalidShadow);
+        }
+        let paint = Paint::Solid(color);
+        self.check_paint(&paint)?;
+        let transform = self.scene.encode_transform(transform);
+        let paint = self.scene.encode_paint(&paint);
+        self.scene.encode_shadow(shadow, transform, paint);
         Ok(())
     }
 

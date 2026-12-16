@@ -21,6 +21,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before. Every golden scene in `-cpu` and `-draw` is now also checked in
   tiles, and a new fuzz target (`tiles_fuzz`) checks random scenes, every
   pipeline and format, threads and tile geometries.
+- Box shadows, for Tailwind's `shadow-*` and `inset-shadow-*` (D-99).
+  `SceneBuilder::box_shadow` draws one shadow of a CSS `box-shadow` list in
+  a solid colour: a `BoxShadow` is a box with per-corner radii, an offset, a
+  blur radius with CSS's meaning (σ = blur / 2), a spread and an inset flag.
+  An outer shadow is clipped to outside its box, an inset one to inside it;
+  a list draws each shadow as its own item. Invalid values are
+  `EncodeError::InvalidShadow`. Vector front-ends read it as
+  `DrawItem::Shadow`.
+  - The CPU backend evaluates the Gaussian analytically, so each pixel
+    depends on its position alone and tiles equal the whole render. Under an
+    axis-aligned transform the shadow is tabulated per draw: a 1080p page
+    of 24 Tailwind cards and a panel renders in about 50 ms (new
+    `shadow/cards_1080p` benchmark).
+  - Against headless Chrome, Tailwind's `shadow-sm` to `shadow-2xl` and
+    `inset-shadow-sm` agree within 3 alpha codes away from the box's edge
+    and 6 on it. Chrome blurs with three box filters, narrower than CSS's
+    σ, so denser shadows differ more; each case's bound is in
+    `-cpu/tests/shadow.rs`, with the Chrome references and the script that
+    makes them in `tests/chrome/`.
+  - `otf_2d_engine_raster::shadow_mask` renders one shadow as an 8-bit mask
+    at any resolution, for a vector writer to embed as a soft mask, as
+    Chrome prints shadows. It is the function the renderer evaluates.
+  - The SVG writer writes a shadow as `feGaussianBlur` under a clip; resvg's
+    render of it matches the engine's within the parity tolerance.
+  - Fuzz coverage in the scene builder, SVG writer and tiles targets.
+
+### Changed
+
+- **Breaking:** the scene byte format is version 6, with a new arena buffer
+  for box shadows (D-99). Scenes saved by version 5 are refused with
+  `UnsupportedVersion`; rebuild them.
 
 ## [0.3.0] - 2026-12-16
 

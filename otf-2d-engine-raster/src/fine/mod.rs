@@ -37,7 +37,7 @@ use otf_2d_engine_color::{Color, ColorSpace};
 pub use dispatch::Simd;
 pub use float::{
     FloatSolid, composite_layer_f32, encode_f32, float_pixel_at, render_gradient_f32,
-    render_image_f32, render_solid_f32,
+    render_image_f32, render_shadow_f32, render_solid_f32,
 };
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use image::{ImageEdge, ImagePaint};
@@ -100,6 +100,105 @@ impl SolidPaint {
     pub fn bytes(&self) -> [u8; 4] {
         self.bytes
     }
+}
+
+/// A box shadow's colour, scaled at each pixel by the shadow's density
+/// there (D-99), for both pipelines.
+#[derive(Debug, Clone)]
+pub struct ShadowPaint<'a> {
+    shape: crate::shadow::ShadowShape,
+    /// From local space to the strips' pixels, and back.
+    transform: otf_2d_engine_geom::Affine,
+    inverse: otf_2d_engine_geom::Affine,
+    /// The density's factors, tabulated, when the transform allows it.
+    grid: Option<crate::shadow::ShadowGrid<'a>>,
+    /// The colour as a solid paint's levels, for the `u8` pipeline.
+    levels: [u32; 4],
+    /// The colour premultiplied, extended sRGB, for the `f32` pipeline.
+    color: [f32; 4],
+}
+
+impl ShadowPaint<'static> {
+    /// `shadow` in `color`, drawn under `transform` (local space to the
+    /// strips' pixels) into a `format` target, evaluated pixel by pixel.
+    /// `None` when the transform has no inverse.
+    pub fn new(
+        shadow: &otf_2d_engine_scene::BoxShadow,
+        transform: otf_2d_engine_geom::Affine,
+        color: Color,
+        format: PixelFormat,
+        tables: &FineTables,
+    ) -> Option<ShadowPaint<'static>> {
+        let sigma = shadow.render_sigma(transform)?;
+        let inverse = transform.inverse()?;
+        Some(ShadowPaint {
+            shape: crate::shadow::ShadowShape::new(shadow, sigma),
+            transform,
+            inverse,
+            grid: None,
+            levels: SolidPaint::new(color, format, tables).levels,
+            color: color.convert_to(ColorSpace::Srgb).to_premul(),
+        })
+    }
+
+    /// The same paint with its density tabulated over pixels `x0..x1` ×
+    /// `y0..y1` into `scratch`, when the transform is axis-aligned: a pixel
+    /// then costs one multiply-add per slice of the shape. Every pixel the
+    /// draw covers must be in the block; one outside is evaluated directly.
+    pub fn tabulated<'a>(
+        self,
+        block: (u32, u32, u32, u32),
+        scratch: &'a mut crate::shadow::ShadowTables,
+    ) -> ShadowPaint<'a> {
+        let grid = self.shape.grid(self.transform, block, scratch);
+        ShadowPaint { grid, ..self }
+    }
+}
+
+impl ShadowPaint<'_> {
+    /// The shadow's density at pixel `(x, y)`'s centre.
+    #[inline]
+    fn density_at(&self, x: u32, y: u32) -> f64 {
+        if let Some(inside) = self.grid.and_then(|grid| grid.inside_at(x, y)) {
+            return self.shape.density_from(inside);
+        }
+        let p = otf_2d_engine_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5);
+        self.shape.density(self.inverse.transform_point(p))
+    }
+
+    /// The colour at pixel `(x, y)`, premultiplied, for the `f32` pipeline.
+    #[inline]
+    pub(crate) fn color_f32_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        let density = self.density_at(x, y) as f32;
+        (density > 0.0 && self.color[3] > 0.0).then(|| self.color.map(|c| c * density))
+    }
+}
+
+impl PixelSource for ShadowPaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, _: &FineTables) -> Option<[u32; 4]> {
+        let factor = quantize(self.density_at(x, y) as f32);
+        if factor == 0 {
+            return None;
+        }
+        let levels = self.levels.map(|level| scale(level, factor));
+        (levels[3] != 0).then_some(levels)
+    }
+}
+
+/// Composites a box shadow through `strips` into `target`, under `mask`
+/// when the draw has a non-rectangular clip (D-99). Evaluated pixel by
+/// pixel, like a gradient.
+pub fn render_shadow(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &ShadowPaint<'_>,
+    mask: Option<&CoverageMask>,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
 }
 
 /// What stage 6 did.

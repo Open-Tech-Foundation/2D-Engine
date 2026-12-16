@@ -61,6 +61,8 @@ Glyph runs need the fonts the scene names, lent with
 - Images as `data:` URIs, their PNG or JPEG bytes passed through
 - Glyph runs as outline paths read from `otf-fonts-core`, synthetic bold
   and skew included
+- Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
+  clip to outside the box, or inside it for an inset shadow
 - Content tags as groups with an ID, a language and a `<title>`
 
 Refused with an error: blend modes, overprint, image paints, different

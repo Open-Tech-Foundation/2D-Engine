@@ -24,8 +24,10 @@
 //! radial gradients with pad, repeat and reflect; clips; layers with
 //! opacity; transforms; images as `data:` URIs, their PNG or JPEG bytes
 //! passed through; glyph runs as outline paths read from `otf-fonts-core`,
-//! so the SVG needs no font; and content tags as groups with an ID, a
-//! language and alternate text as a `<title>`.
+//! so the SVG needs no font; box shadows as their shape blurred by
+//! `feGaussianBlur` at CSS's σ, under a clip to outside the box (inside it
+//! for an inset shadow); and content tags as groups with an ID, a language
+//! and alternate text as a `<title>`.
 //!
 //! CMYK and spot colours are written as their sRGB values: CMYK by the
 //! naive formula, a spot as the alternate its producer supplied.

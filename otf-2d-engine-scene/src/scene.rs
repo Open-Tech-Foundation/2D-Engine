@@ -21,20 +21,21 @@ use otf_2d_engine_geom::{Affine, Path, PathShape, PathVerb, Point, Rect};
 
 use crate::codec::{HashSink, Record};
 use crate::handles::{
-    FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef, StopsRef,
-    StrokeRef, TransformRef, VariationsRef,
+    FontRef, GlyphRunRef, ImageRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, ShadowRef,
+    SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
 use crate::hash::FxHasher;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
     JOIN_MITER, JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT,
-    PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind,
+    StrokeDesc, TransformRec,
 };
 use crate::style::FontIdentity;
 use crate::style::{
-    ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, OverprintMode, Paint,
-    PaintColor, Sampling, SourceText, StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, OverprintMode,
+    Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 use crate::vector::{GlyphRunView, PathView, StrokeView};
@@ -105,6 +106,8 @@ pub struct Scene {
     pub(crate) spots: Vec<RunRec>,
     /// Content tags opened by `BeginTag` draws (D-65); strings in `text`.
     pub(crate) content_tags: Vec<ContentTagDesc>,
+    /// Box shadows (D-99).
+    pub(crate) shadows: Vec<ShadowDesc>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
 }
@@ -134,6 +137,7 @@ pub struct SceneMemory {
     pub print_colors: usize,
     pub spots: usize,
     pub content_tags: usize,
+    pub shadows: usize,
 }
 
 impl SceneMemory {
@@ -161,6 +165,7 @@ impl SceneMemory {
             + self.print_colors
             + self.spots
             + self.content_tags
+            + self.shadows
     }
 }
 
@@ -213,6 +218,7 @@ impl Scene {
         self.dash_data.clear();
         self.glyph_runs.clear();
         self.fonts.clear();
+        self.shadows.clear();
         self.glyphs.clear();
         self.variations.clear();
         self.variation_runs.clear();
@@ -252,6 +258,7 @@ impl Scene {
             dash_data: bytes(&self.dash_data),
             glyph_runs: bytes(&self.glyph_runs),
             fonts: bytes(&self.fonts),
+            shadows: bytes(&self.shadows),
             glyphs: bytes(&self.glyphs),
             variations: bytes(&self.variations),
             variation_runs: bytes(&self.variation_runs),
@@ -321,6 +328,27 @@ impl Scene {
     #[inline]
     pub fn glyph_runs(&self) -> &[GlyphRunDesc] {
         &self.glyph_runs
+    }
+
+    /// The box shadows (D-99).
+    #[inline]
+    pub fn shadows(&self) -> &[ShadowDesc] {
+        &self.shadows
+    }
+
+    /// A box shadow, as its producer gave it.
+    pub fn shadow(&self, handle: ShadowRef) -> Option<BoxShadow> {
+        let desc = self.shadows.get(handle.get()?)?;
+        let [x0, y0, x1, y1] = desc.rect;
+        let [tl, tr, br, bl] = desc.radii;
+        Some(BoxShadow {
+            rect: otf_2d_engine_geom::Rect::new(x0, y0, x1, y1),
+            radii: otf_2d_engine_geom::RectRadii::new(tl, tr, br, bl),
+            offset: otf_2d_engine_geom::Vec2::new(desc.offset[0], desc.offset[1]),
+            blur: desc.blur,
+            spread: desc.spread,
+            inset: desc.flags & SHADOW_INSET != 0,
+        })
     }
 
     /// The font records, sorted by handle (D-97).
@@ -693,6 +721,7 @@ impl Scene {
         hash_buffer(&mut hasher, &self.dash_data);
         hash_buffer(&mut hasher, &self.glyph_runs);
         hash_buffer(&mut hasher, &self.fonts);
+        hash_buffer(&mut hasher, &self.shadows);
         hash_buffer(&mut hasher, &self.glyphs);
         hash_buffer(&mut hasher, &self.variations);
         hash_buffer(&mut hasher, &self.variation_runs);
@@ -1196,6 +1225,36 @@ impl Scene {
             transform: transform.index(),
             paint: paint.index(),
             payload: image.index(),
+            aux: NO_REF,
+        });
+    }
+
+    /// Appends a box shadow drawn under `transform` in `paint`, a solid
+    /// colour (D-99).
+    pub fn encode_shadow(&mut self, shadow: &BoxShadow, transform: TransformRef, paint: PaintRef) {
+        let r = shadow.rect;
+        let radii = shadow.radii;
+        self.shadows.push(ShadowDesc {
+            rect: [r.x0, r.y0, r.x1, r.y1],
+            radii: [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ],
+            offset: [shadow.offset.x, shadow.offset.y],
+            blur: shadow.blur,
+            spread: shadow.spread,
+            flags: if shadow.inset { SHADOW_INSET } else { 0 },
+            reserved: 0,
+        });
+        self.tags.push(DrawTag {
+            kind: DrawKind::Shadow.to_u8(),
+            flags: 0,
+            reserved: 0,
+            transform: transform.index(),
+            paint: paint.index(),
+            payload: (self.shadows.len() - 1) as u32,
             aux: NO_REF,
         });
     }

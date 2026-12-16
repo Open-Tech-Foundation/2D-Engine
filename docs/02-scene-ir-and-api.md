@@ -89,6 +89,8 @@ pub struct Scene {
     /// Content tags: role, ID, alt and lang as runs of `text` (§5, D-65).
     /// Opened and closed by `BeginTag`/`EndTag` entries in `tags` (D-80).
     content_tags: Vec<ContentTagDesc>,
+    /// Box shadows: box, corner radii, offset, blur, spread, inset (D-99).
+    shadows:    Vec<ShadowDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
 }
@@ -393,6 +395,21 @@ impl<'a> SceneBuilder<'a> {
     /// image the paint is transparent (D-85).
     pub fn intern_transform(&mut self, transform: Affine)
         -> Result<TransformRef, EncodeError>;
+
+    // ---- Box shadows ----
+
+    /// One shadow of a CSS `box-shadow` list, in a solid colour (D-99):
+    /// the box blurred with σ = blur / 2, seen only outside the box (or,
+    /// inset, only inside it). A list draws each shadow as its own item,
+    /// the last first. A non-finite value, an inverted box, or a negative
+    /// radius or blur is `EncodeError::InvalidShadow`; a zero-size box is
+    /// allowed.
+    pub fn box_shadow(
+        &mut self,
+        shadow:    &BoxShadow,
+        transform: Affine,
+        color:     PaintColor,
+    ) -> Result<(), EncodeError>;
 
     // ---- Layers ----
 
@@ -774,6 +791,8 @@ pub enum DrawItem<'a> {
     Stroke { style: StrokeView<'a>, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
     Glyphs { run: GlyphRunView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
+    /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
+    Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
     BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
@@ -825,6 +844,8 @@ pub struct RegionParams<'p> {
 ```
 
 The image covers exactly `region`, so the writer places it with one transform. Output is premultiplied and transparent where nothing was drawn.
+
+A box shadow needs no region: `otf_2d_engine_raster::shadow_mask(&shadow, scale, max_pixels)` renders the one shadow's density, before the box clips it, as an 8-bit mask over its extent at `scale` pixels per unit (D-99). A writer embeds it as an image's soft mask, in the shadow's colour, under its own clip (outside the box, or inside it for an inset shadow), so the box's edge stays a vector path: what Chrome does when it prints a shadow. The mask is the function the renderer evaluates, so the two agree.
 
 ### CPU target
 
