@@ -225,6 +225,10 @@ fn golden_sheet(s: u32, bypass: bool) -> Result<Image, String> {
     }
     params.bypass_caches = false;
     support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())?;
+    // The windows are checked once; bypassing the caches is not about them.
+    if !bypass {
+        support::tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
+    }
     Image::from_rgba8(width, height, pixmap.into_data()).map_err(|e| e.to_string())
 }
 

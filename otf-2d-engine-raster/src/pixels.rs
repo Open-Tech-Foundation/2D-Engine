@@ -84,6 +84,10 @@ impl core::fmt::Display for TargetError {
 impl core::error::Error for TargetError {}
 
 /// A borrowed, strided pixel buffer.
+///
+/// By default the buffer is the whole surface: its pixel `(0, 0)` is device
+/// pixel `(0, 0)`. [`TargetMut::with_origin`] makes it a window onto a
+/// larger surface instead (D-98).
 #[derive(Debug)]
 pub struct TargetMut<'a> {
     data: &'a mut [u8],
@@ -91,6 +95,7 @@ pub struct TargetMut<'a> {
     height: u32,
     stride: usize,
     format: PixelFormat,
+    origin: Option<(i32, i32)>,
 }
 
 impl<'a> TargetMut<'a> {
@@ -138,7 +143,30 @@ impl<'a> TargetMut<'a> {
             height,
             stride,
             format,
+            origin: None,
         })
+    }
+
+    /// Makes the target a window onto a larger surface: its top-left pixel
+    /// is device pixel `(x, y)`, and it shows the `width × height` device
+    /// pixels from there (D-98).
+    ///
+    /// Everything is still computed in device space, so a window renders
+    /// exactly the bytes of the same region of a render of the whole
+    /// surface. The origin may be negative, and the window may reach past
+    /// the surface's edges; what lies outside the surface is the base
+    /// colour.
+    #[must_use]
+    pub fn with_origin(mut self, x: i32, y: i32) -> TargetMut<'a> {
+        self.origin = Some((x, y));
+        self
+    }
+
+    /// The device pixel at the target's top-left, when it is a window onto
+    /// a larger surface; `None` when it is the whole surface.
+    #[inline]
+    pub fn origin(&self) -> Option<(i32, i32)> {
+        self.origin
     }
 
     #[inline]

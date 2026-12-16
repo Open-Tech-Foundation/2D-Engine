@@ -141,10 +141,12 @@ pub fn render_solid_paint(
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     let simd = simd.resolve();
-    let width = target.width();
-    let stats = count(strips, width, paint.opaque, simd);
-    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
-        render_band(rows, stride, width, strips, paint, tables, simd, band);
+    let window = Window::of(target);
+    let stats = count(strips, window, paint.opaque, simd);
+    dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
+        render_band(
+            rows, stride, window, skip, strips, paint, tables, simd, band,
+        );
     });
     stats
 }
@@ -192,8 +194,9 @@ pub fn render_image(
 /// stage 7, T3.7, D-86).
 ///
 /// `layer` holds `width × height` pixels, packed, in `target`'s format, and
-/// lands with its top-left corner at `(x, y)` in `target`; whatever falls
-/// outside `target` is dropped. Each pixel is decoded to premultiplied linear
+/// lands with its top-left corner at pixel `(x, y)` of the surface `target`
+/// shows (its own pixels, unless it has an origin); whatever falls outside
+/// `target` is dropped. Each pixel is decoded to premultiplied linear
 /// levels, scaled by `alpha` and blended source-over — the same blend every
 /// draw ends in. One implementation for every kernel choice, so I-5 holds by
 /// construction. Returns the pixels blended.
@@ -212,16 +215,23 @@ pub fn composite_layer(
     if alpha == 0 {
         return 0;
     }
-    let columns = width.min(target.width().saturating_sub(x)) as usize;
+    let window = Window::of(target);
+    let Some((first, column, columns)) = window.columns(x, width) else {
+        return 0;
+    };
+    let skipped = (first - x) as usize;
     let mut blended = 0;
     for row in 0..height {
-        let Some(destination) = target.row_mut(y.saturating_add(row)) else {
+        let Some(at) = window.row(y as i64 + row as i64) else {
+            continue;
+        };
+        let Some(destination) = target.row_mut(at) else {
             break;
         };
-        let start = row as usize * width as usize * 4;
+        let start = (row as usize * width as usize + skipped) * 4;
         let (Some(source), Some(destination)) = (
             layer.get(start..start + columns * 4),
-            destination.get_mut(x as usize * 4..(x as usize + columns) * 4),
+            destination.get_mut(column * 4..(column + columns) * 4),
         ) else {
             continue;
         };
@@ -311,16 +321,36 @@ fn render_per_pixel<P: PixelSource>(
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     let simd = simd.resolve();
-    let width = target.width();
+    let window = Window::of(target);
     // Paint and mask both vary pixel to pixel, so nothing is stored straight:
     // every pixel the strips reach goes through the blend.
-    let stats = count(strips, width, false, simd);
+    let stats = count(strips, window, false, simd);
     let band_height = strips.geometry().height as u32;
-    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
+    // A whole-surface target, the common case, runs its own copy of the
+    // loop: the general one measurably slows this, the hottest loop (D-98).
+    if target.origin().is_none_or(|origin| origin == (0, 0)) {
+        let width = window.width;
+        dispatch_bands(target, strips, pool, &move |rows, stride, band, _| {
+            render_pixel_band_whole(
+                rows,
+                stride,
+                width,
+                band_height,
+                strips,
+                paint,
+                mask,
+                tables,
+                band,
+            );
+        });
+        return stats;
+    }
+    dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
         render_pixel_band(
             rows,
             stride,
-            width,
+            window,
+            skip,
             band_height,
             strips,
             paint,
@@ -332,12 +362,74 @@ fn render_per_pixel<P: PixelSource>(
     stats
 }
 
-/// Hands every band the strips reach to `task`, through the caller's pool.
-fn dispatch_bands(
+/// Where a target sits in the pixel space its strips are in: the surface's,
+/// or a layer's (D-98).
+///
+/// Stages 3 to 5 never hear of a window, so the coverage of every pixel is
+/// the same arithmetic whatever window shows it; stage 6 only chooses which
+/// pixels to write and where they are in memory.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Window {
+    /// The strips' pixel at the target's top-left.
+    x: i64,
+    y: i64,
+    width: u32,
+    height: u32,
+}
+
+impl Window {
+    pub(crate) fn of(target: &TargetMut<'_>) -> Window {
+        let (x, y) = target.origin().unwrap_or((0, 0));
+        Window {
+            x: x as i64,
+            y: y as i64,
+            width: target.width(),
+            height: target.height(),
+        }
+    }
+
+    /// The part of the `width` pixels from column `x` the window shows: the
+    /// first one's column in strip space, its column in the target, and how
+    /// many. `None` when it shows none of them.
+    #[inline]
+    pub(crate) fn columns(&self, x: u32, width: u32) -> Option<(u32, usize, usize)> {
+        let lo = (x as i64).max(self.x);
+        let hi = (x as i64 + width as i64).min(self.x + self.width as i64);
+        (lo < hi).then(|| (lo as u32, (lo - self.x) as usize, (hi - lo) as usize))
+    }
+
+    /// The target row showing strip-space row `y`, if one does.
+    #[inline]
+    pub(crate) fn row(&self, y: i64) -> Option<u32> {
+        let row = y - self.y;
+        (0..self.height as i64).contains(&row).then_some(row as u32)
+    }
+
+    /// Which of the `rows` rows from strip-space row `top` the window
+    /// shows, as a range of those rows; empty when none.
+    #[inline]
+    fn row_range(&self, top: i64, rows: u32) -> (usize, usize) {
+        let lo = top.max(self.y);
+        let hi = (top + rows as i64).min(self.y + self.height as i64);
+        if lo >= hi {
+            return (0, 0);
+        }
+        ((lo - top) as usize, (hi - top) as usize)
+    }
+}
+
+/// What [`dispatch_bands`] runs for each band.
+pub(crate) type BandTask<'a> = dyn Fn(&mut [u8], usize, u32, u32) + Sync + 'a;
+
+/// Hands every band the strips reach to `task`, through the caller's pool,
+/// as `task(rows, stride, band, skip)`: `rows` holds the target rows that
+/// show the band, starting from the band's row `skip`. Only the first band
+/// of a window whose top is not on a band boundary starts part-way.
+pub(crate) fn dispatch_bands(
     target: &mut TargetMut<'_>,
     strips: &Strips<'_>,
     pool: Option<&dyn ThreadPool>,
-    task: &(dyn Fn(&mut [u8], usize, u32) + Sync),
+    task: &BandTask<'_>,
 ) {
     let stride = target.stride();
     let band_height = strips.geometry().height as u32;
@@ -353,30 +445,53 @@ fn dispatch_bands(
     let (Some(first), Some(last)) = (strips.strips().first(), strips.strips().last()) else {
         return;
     };
-    let first_band = first.band as usize;
+    let window = Window::of(target);
+    let band_height = band_height as i64;
+    // The strip-space rows both the strips and the window reach.
+    let top = (first.band as i64 * band_height).max(window.y);
+    let bottom = ((last.band as i64 + 1) * band_height).min(window.y + window.height as i64);
+    if top >= bottom {
+        return;
+    }
     let data = target.rows_mut();
-    let start = first_band * chunk;
-    let end = ((last.band as usize + 1) * chunk).min(data.len());
+    let start = (top - window.y) as usize * stride;
+    let end = ((bottom - window.y) as usize * stride).min(data.len());
     if start >= end {
         return;
+    }
+    let mut data = &mut data[start..end];
+    let mut band = (top / band_height) as u32;
+
+    // A window whose top falls inside a band: that band's lower rows alone,
+    // here, so every chunk the pool sees starts on a band boundary.
+    let skip = (top % band_height) as u32;
+    if skip != 0 {
+        let head = ((band_height as usize - skip as usize) * stride).min(data.len());
+        let (rows, rest) = data.split_at_mut(head);
+        task(rows, stride, band, skip);
+        data = rest;
+        band += 1;
+        if data.is_empty() {
+            return;
+        }
     }
 
     // Each band is a whole run of scanlines written by exactly one worker, so
     // no two workers ever touch the same byte and the result cannot depend on
     // the schedule.
-    let per_band = move |band: usize, rows: &mut [u8]| {
-        task(rows, stride, (band + first_band) as u32);
+    let per_band = move |index: usize, rows: &mut [u8]| {
+        task(rows, stride, band + index as u32, 0);
     };
-    let data = &mut data[start..end];
     match pool {
         Some(pool) => pool.dispatch_chunks(data, chunk, &per_band),
         None => SerialPool.dispatch_chunks(data, chunk, &per_band),
     }
 }
 
-/// Renders one band of a per-pixel paint into its own rows.
+/// [`render_pixel_band`] for a target that is the whole surface: the same
+/// loop with the window's offsets gone, kept apart for speed.
 #[allow(clippy::too_many_arguments)]
-fn render_pixel_band<P: PixelSource>(
+fn render_pixel_band_whole<P: PixelSource>(
     rows: &mut [u8],
     stride: usize,
     width: u32,
@@ -438,12 +553,79 @@ fn render_pixel_band<P: PixelSource>(
     }
 }
 
+/// Renders one band of a per-pixel paint into its own rows.
+#[allow(clippy::too_many_arguments)]
+fn render_pixel_band<P: PixelSource>(
+    rows: &mut [u8],
+    stride: usize,
+    window: Window,
+    skip: u32,
+    band_height: u32,
+    strips: &Strips<'_>,
+    paint: &P,
+    mask: Option<&CoverageMask>,
+    tables: &FineTables,
+    band: u32,
+) {
+    let available = rows.len() / stride.max(1);
+    for strip in strips.band_strips(band) {
+        let alphas = strips.strip_alphas(strip);
+        let Some((first, column, span_width)) = window.columns(strip.x, strip.width) else {
+            continue;
+        };
+        let skipped = (first - strip.x) as usize;
+        let rows_here = (strip.rows as usize).min(available + skip as usize);
+        for row in skip as usize..rows_here {
+            let start = (row - skip as usize) * stride + column * 4;
+            let end = start + span_width * 4;
+            let Some(span) = rows.get_mut(start..end) else {
+                continue;
+            };
+            let y = band * band_height + row as u32;
+            let pixels = span.as_chunks_mut::<4>().0;
+            let row_alphas = match strip.kind {
+                StripKind::Uniform { .. } => match alphas.get(row) {
+                    Some(&0) | None => continue,
+                    Some(alpha) => core::slice::from_ref(alpha),
+                },
+                StripKind::Alpha { .. } => {
+                    let row_start = row * strip.width as usize + skipped;
+                    match alphas.get(row_start..row_start + span_width) {
+                        Some(coverage) => coverage,
+                        None => continue,
+                    }
+                }
+            };
+            for (column, pixel) in pixels.iter_mut().enumerate() {
+                // A uniform strip has one alpha for the whole row.
+                let alpha = if row_alphas.len() == 1 {
+                    row_alphas[0]
+                } else {
+                    row_alphas[column]
+                };
+                let x = first + column as u32;
+                let alpha = match mask {
+                    Some(mask) => mul_coverage(alpha, mask.at(x, y)),
+                    None => alpha,
+                };
+                if alpha == 0 {
+                    continue;
+                }
+                if let Some(levels) = paint.levels_at(x, y, tables) {
+                    blend_levels(pixel, &levels, tables, tables.coverage(alpha));
+                }
+            }
+        }
+    }
+}
+
 /// Renders one band into its own rows.
 #[allow(clippy::too_many_arguments)]
 fn render_band(
     rows: &mut [u8],
     stride: usize,
-    width: u32,
+    window: Window,
+    skip: u32,
     strips: &Strips<'_>,
     paint: &SolidPaint,
     tables: &FineTables,
@@ -453,13 +635,14 @@ fn render_band(
     let available = rows.len() / stride.max(1);
     for strip in strips.band_strips(band) {
         let alphas = strips.strip_alphas(strip);
-        let span_width = strip.width.min(width.saturating_sub(strip.x));
-        if span_width == 0 {
+        let Some((first, column, span_width)) = window.columns(strip.x, strip.width) else {
             continue;
-        }
-        for row in 0..(strip.rows as usize).min(available) {
-            let start = row * stride + strip.x as usize * 4;
-            let end = start + span_width as usize * 4;
+        };
+        let skipped = (first - strip.x) as usize;
+        let rows_here = (strip.rows as usize).min(available + skip as usize);
+        for row in skip as usize..rows_here {
+            let start = (row - skip as usize) * stride + column * 4;
+            let end = start + span_width * 4;
             let Some(span) = rows.get_mut(start..end) else {
                 continue;
             };
@@ -476,8 +659,8 @@ fn render_band(
                     }
                 }
                 StripKind::Alpha { .. } => {
-                    let row_start = row * strip.width as usize;
-                    let row_end = row_start + span_width as usize;
+                    let row_start = row * strip.width as usize + skipped;
+                    let row_end = row_start + span_width;
                     let Some(coverage) = alphas.get(row_start..row_end) else {
                         continue;
                     };
@@ -492,26 +675,34 @@ fn render_band(
 ///
 /// Serial and exact, so workers need no shared counters: the statistics are a
 /// property of the strip list, not of who rendered it.
-fn count(strips: &Strips<'_>, width: u32, opaque: bool, simd: Simd) -> FineStats {
+pub(crate) fn count(strips: &Strips<'_>, window: Window, opaque: bool, simd: Simd) -> FineStats {
     let mut stats = FineStats {
         simd,
         ..FineStats::default()
     };
+    let band_height = strips.geometry().height as i64;
     for strip in strips.strips() {
-        let span = strip.width.min(width.saturating_sub(strip.x)) as usize;
-        if span == 0 {
+        let Some((_, _, span)) = window.columns(strip.x, strip.width) else {
+            continue;
+        };
+        // The strip's rows the window shows, worked out once.
+        let top = strip.band as i64 * band_height;
+        let (first, last) = window.row_range(top, u32::from(strip.rows));
+        if first >= last {
             continue;
         }
-        let alphas = strips.strip_alphas(strip);
-        for row in 0..strip.rows as usize {
-            match strip.kind {
-                StripKind::Uniform { .. } => match alphas.get(row).copied().unwrap_or(0) {
-                    0 => {}
-                    255 if opaque => stats.pixels_stored += span,
-                    _ => stats.pixels_blended += span,
-                },
-                StripKind::Alpha { .. } => stats.pixels_blended += span,
+        match strip.kind {
+            StripKind::Uniform { .. } => {
+                let alphas = strips.strip_alphas(strip);
+                for row in first..last {
+                    match alphas.get(row).copied().unwrap_or(0) {
+                        0 => {}
+                        255 if opaque => stats.pixels_stored += span,
+                        _ => stats.pixels_blended += span,
+                    }
+                }
             }
+            StripKind::Alpha { .. } => stats.pixels_blended += span * (last - first),
         }
     }
     stats

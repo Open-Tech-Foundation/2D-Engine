@@ -633,6 +633,9 @@ impl<B: RasterBackend> Renderer<B> {
 }
 
 pub struct RenderParams {
+    /// The surface. The target is all of it, or a window onto it: a
+    /// target with an origin (`TargetMut::with_origin`) shows the device
+    /// pixels from there, byte for byte as a whole render would (D-98).
     pub width:      u32,
     pub height:     u32,
     pub base_color: Color,

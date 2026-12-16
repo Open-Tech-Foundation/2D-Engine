@@ -150,6 +150,26 @@ impl CpuBackend {
 
         let mut layers = core::mem::take(&mut *self.layers);
         layers.open.clear();
+        let surface = Frame {
+            x: 0,
+            y: 0,
+            width: params.width,
+            height: params.height,
+        };
+        // A window onto a larger surface (D-98): the surface pixels the
+        // target shows, since nothing past the surface is ever drawn. Draws
+        // that cannot reach them are skipped, and layers are buffered only
+        // where they meet them; everything else is the whole render's
+        // arithmetic.
+        let window = target.origin().map(|(x, y)| {
+            Rect::new(
+                x as f64,
+                y as f64,
+                x as f64 + target.width() as f64,
+                y as f64 + target.height() as f64,
+            )
+            .intersect(surface.rect())
+        });
         let draws = resolved.draws();
         let mut index = 0;
         while let Some(draw) = draws.get(index) {
@@ -174,16 +194,33 @@ impl CpuBackend {
                         // its draws would on their own: no buffer (D-86).
                         continue;
                     }
-                    let within = layers.open.last().map_or(
-                        Rect::new(0.0, 0.0, params.width as f64, params.height as f64),
-                        OpenLayer::device_rect,
-                    );
+                    let within = layers
+                        .open
+                        .last()
+                        .map_or(surface.rect(), |open| open.frame.rect());
                     let region = desc.bounds.intersect(within);
                     if region.is_empty() {
                         index = past;
                         continue;
                     }
-                    layers.open_layer(layer, pixel_bounds(region), alpha, target.format());
+                    let region = pixel_bounds(region);
+                    // The part of the layer the target will show.
+                    let shown = match layers.open.last() {
+                        Some(open) => open.buffer.rect(),
+                        None => window.unwrap_or(region),
+                    };
+                    let buffer = region.intersect(shown);
+                    if buffer.is_empty() {
+                        index = past;
+                        continue;
+                    }
+                    layers.open_layer(
+                        layer,
+                        Frame::of(region),
+                        Frame::of(buffer),
+                        alpha,
+                        target.format(),
+                    );
                     self.mask_clip = None;
                 }
                 ResolvedKind::EndLayer { layer } => {
@@ -193,32 +230,61 @@ impl CpuBackend {
                         self.mask_clip = None;
                     }
                 }
-                _ => match layers.open.last().copied() {
-                    None => self.render_draw(resolved, draw, target, (0, 0), params, simd, stats),
-                    Some(open) => {
-                        let mut buffer = open.target(&mut layers.buffers);
-                        self.render_draw(
-                            resolved,
-                            draw,
-                            &mut buffer,
-                            (open.x, open.y),
-                            params,
-                            simd,
-                            stats,
-                        );
+                _ => {
+                    if let Some(window) = window {
+                        let shown = layers.open.last().map_or(window, |open| open.buffer.rect());
+                        // A draw's bounds are its shape's, and the flattened
+                        // shape strays from it by up to the tolerance: a round
+                        // cap's chords can reach past its circle. And coverage
+                        // is summed along each scanline from the left, so the
+                        // rounding of a shape's edges can leave a trace of
+                        // coverage anywhere to its right. A draw is skipped
+                        // only when it misses the window's rows, or lies
+                        // wholly right of the window.
+                        let margin = params.tolerance.max(0.0) + 1.0;
+                        let bounds = draw.bounds.inflate(margin);
+                        // Written so NaN bounds compare false: never skipped.
+                        if shown.is_empty()
+                            || bounds.y1 <= shown.y0
+                            || bounds.y0 >= shown.y1
+                            || bounds.x0 >= shown.x1
+                        {
+                            stats.draws_culled += 1;
+                            continue;
+                        }
                     }
-                },
+                    match layers.open.last().copied() {
+                        None => {
+                            self.render_draw(resolved, draw, target, surface, params, simd, stats)
+                        }
+                        Some(open) => {
+                            let mut buffer = open.target(&mut layers.buffers);
+                            self.render_draw(
+                                resolved,
+                                draw,
+                                &mut buffer,
+                                open.frame,
+                                params,
+                                simd,
+                                stats,
+                            );
+                        }
+                    }
+                }
             }
         }
         *self.layers = layers;
     }
 
-    /// Stages 3 to 6 for one draw, into `target`, whose top-left pixel is
-    /// device pixel `origin`: the surface itself, or a layer's buffer.
+    /// Stages 3 to 6 for one draw, rasterized in `frame`'s pixels — the
+    /// surface's, or a layer's region of it — into `target`, which shows
+    /// all of the frame or, through its origin, part of it.
     ///
     /// Everything in device space — the draw's transform, its clip rects
-    /// and masks — is moved by `-origin` once, here, so the stages below
-    /// work in the destination's own pixels and know nothing of layers.
+    /// and masks — is moved by the frame's `-origin` once, here, so the
+    /// stages below work in the frame's own pixels and know nothing of
+    /// layers. They never hear of the target's origin either: only stage 6
+    /// does, so a window costs no arithmetic of its own (D-98).
     /// The draw's clip: the rectangle its geometry is cut to, and whether a
     /// path clip's mask (built here, or kept from the draw before) also
     /// applies. `None` when the clip leaves nothing to draw.
@@ -294,6 +360,7 @@ impl CpuBackend {
         draw: &ResolvedDraw,
         run: Option<usize>,
         target: &mut TargetMut<'_>,
+        (surface, bounds): (SurfaceSize, Rect),
         (offset, shift, draw_transform): (Vec2, Affine, Affine),
         params: &RenderParams<'_>,
         simd: Simd,
@@ -308,8 +375,6 @@ impl CpuBackend {
             stats.draws_skipped += 1;
             return;
         };
-        let surface = SurfaceSize::new(target.width(), target.height());
-        let bounds = Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64);
         let Some((cut, masked)) = self.prepare_clip(
             resolved, draw, offset, shift, bounds, params, surface, stats,
         ) else {
@@ -434,17 +499,17 @@ impl CpuBackend {
         resolved: &ResolvedScene<'_>,
         draw: &ResolvedDraw,
         target: &mut TargetMut<'_>,
-        origin: (u32, u32),
+        frame: Frame,
         params: &RenderParams<'_>,
         simd: Simd,
         stats: &mut RenderStats,
     ) {
-        let offset = Vec2::new(-(origin.0 as f64), -(origin.1 as f64));
+        let offset = Vec2::new(-(frame.x as f64), -(frame.y as f64));
         let shift = Affine::translate(offset);
         let draw_transform = draw.transform.then(shift);
         let transform = draw_transform;
-        let surface = SurfaceSize::new(target.width(), target.height());
-        let bounds = Rect::new(0.0, 0.0, target.width() as f64, target.height() as f64);
+        let surface = SurfaceSize::new(frame.width, frame.height);
+        let bounds = Rect::new(0.0, 0.0, frame.width as f64, frame.height as f64);
 
         if let ResolvedKind::Glyphs { run } = draw.kind {
             self.render_glyphs(
@@ -452,6 +517,7 @@ impl CpuBackend {
                 draw,
                 run.get(),
                 target,
+                (surface, bounds),
                 (offset, shift, draw_transform),
                 params,
                 simd,
@@ -587,7 +653,11 @@ impl RasterBackend for CpuBackend {
         target: &mut TargetMut<'_>,
         params: &RenderParams<'_>,
     ) -> Result<RenderStats, RenderError> {
-        if target.width() != params.width || target.height() != params.height {
+        // A window may be any size; the whole surface must be the size
+        // the parameters say.
+        if target.origin().is_none()
+            && (target.width() != params.width || target.height() != params.height)
+        {
             return Err(RenderError::TargetSize {
                 expected: (params.width, params.height),
                 found: (target.width(), target.height()),
@@ -612,16 +682,20 @@ impl RasterBackend for CpuBackend {
             // working buffer, kept across frames, and encode it once at the
             // end (D-87).
             let mut work = core::mem::take(&mut self.layers.float_work);
-            let len = params.width as usize
-                * params.height as usize
+            let len = target.width() as usize
+                * target.height() as usize
                 * PixelFormat::Rgba32FPremul.bytes_per_pixel();
             work.resize(len, 0);
-            if let Ok(mut float_target) = TargetMut::new(
+            if let Ok(float_target) = TargetMut::new(
                 &mut work,
-                params.width,
-                params.height,
+                target.width(),
+                target.height(),
                 PixelFormat::Rgba32FPremul,
             ) {
+                let mut float_target = match target.origin() {
+                    Some((x, y)) => float_target.with_origin(x, y),
+                    None => float_target,
+                };
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
             encode_f32(&work, target);
@@ -725,7 +799,8 @@ fn wide_gamut(params: &RenderParams<'_>, scene: &Scene) -> bool {
 ///
 /// One buffer per nesting depth, kept across frames: a layer is drawn into
 /// the buffer of its depth, sized to its own bounds in whole pixels — never
-/// the surface — and composited down when it closes. Once the buffers have
+/// the surface — and composited down when it closes. Under a window, only
+/// to the part of those bounds the window shows (D-98). Once the buffers have
 /// grown, a frame allocates nothing (I-9).
 #[derive(Debug, Default)]
 struct LayerStack {
@@ -737,16 +812,47 @@ struct LayerStack {
     open: Vec<OpenLayer>,
 }
 
+/// A rectangle of whole device pixels.
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl Frame {
+    /// `rect`, which lies on whole pixels inside the surface.
+    fn of(rect: Rect) -> Frame {
+        Frame {
+            x: rect.x0 as u32,
+            y: rect.y0 as u32,
+            width: rect.width() as u32,
+            height: rect.height() as u32,
+        }
+    }
+
+    fn rect(&self) -> Rect {
+        Rect::new(
+            self.x as f64,
+            self.y as f64,
+            (self.x + self.width) as f64,
+            (self.y + self.height) as f64,
+        )
+    }
+}
+
 /// A layer being drawn into its buffer.
 #[derive(Debug, Clone, Copy)]
 struct OpenLayer {
     /// The resolved layer's index, matched against its `EndLayer`.
     layer: u32,
-    /// The buffer's top-left pixel, in device space.
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+    /// The layer's region of the surface. Its draws are rasterized in the
+    /// region's own pixels, whatever part of it the buffer holds.
+    frame: Frame,
+    /// The part of `frame` the buffer holds: all of it, unless the target
+    /// is a window.
+    buffer: Frame,
     alpha: f32,
     /// Which of the stack's buffers it draws into.
     slot: usize,
@@ -755,46 +861,46 @@ struct OpenLayer {
 }
 
 impl OpenLayer {
-    fn device_rect(&self) -> Rect {
-        Rect::new(
-            self.x as f64,
-            self.y as f64,
-            (self.x + self.width) as f64,
-            (self.y + self.height) as f64,
-        )
-    }
-
     fn len(&self) -> usize {
-        self.width as usize * self.height as usize * self.format.bytes_per_pixel()
+        self.buffer.width as usize * self.buffer.height as usize * self.format.bytes_per_pixel()
     }
 
-    /// The buffer as a render target.
+    /// The buffer as a render target, a window onto the layer's region.
     fn target<'b>(&self, buffers: &'b mut [Vec<u8>]) -> TargetMut<'b> {
         let len = self.len();
         TargetMut::new(
             &mut buffers[self.slot][..len],
-            self.width,
-            self.height,
+            self.buffer.width,
+            self.buffer.height,
             self.format,
         )
         .expect("a layer buffer is sized for its layer")
+        .with_origin(
+            (self.buffer.x - self.frame.x) as i32,
+            (self.buffer.y - self.frame.y) as i32,
+        )
     }
 }
 
 impl LayerStack {
-    /// Opens `layer` over `region`, which is whole pixels inside the
-    /// surface, with a cleared buffer.
-    fn open_layer(&mut self, layer: u32, region: Rect, alpha: f32, format: PixelFormat) {
+    /// Opens `layer` over `frame`, with a cleared buffer holding `buffer`,
+    /// a part of it.
+    fn open_layer(
+        &mut self,
+        layer: u32,
+        frame: Frame,
+        buffer: Frame,
+        alpha: f32,
+        format: PixelFormat,
+    ) {
         let slot = self.open.len();
         if self.buffers.len() <= slot {
             self.buffers.push(Vec::new());
         }
         let open = OpenLayer {
             layer,
-            x: region.x0 as u32,
-            y: region.y0 as u32,
-            width: region.width() as u32,
-            height: region.height() as u32,
+            frame,
+            buffer,
             alpha,
             slot,
             format,
@@ -813,32 +919,24 @@ impl LayerStack {
         };
         let (below, above) = self.buffers.split_at_mut(child.slot);
         let pixels = &above[0][..child.len()];
+        let (width, height) = (child.buffer.width, child.buffer.height);
         let composite = |onto: &mut TargetMut<'_>, x: u32, y: u32| {
             if onto.format().is_float() {
-                composite_layer_f32(onto, x, y, pixels, child.width, child.height, child.alpha)
+                composite_layer_f32(onto, x, y, pixels, width, height, child.alpha)
             } else {
-                composite_layer(
-                    onto,
-                    x,
-                    y,
-                    pixels,
-                    child.width,
-                    child.height,
-                    child.alpha,
-                    tables,
-                )
+                composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
             }
         };
         match self.open.last() {
-            None => composite(target, child.x, child.y),
+            None => composite(target, child.buffer.x, child.buffer.y),
             Some(parent) => {
-                // Inside its parent's bounds, since a layer's bounds are
-                // part of its parent's.
+                // Inside its parent's buffer, since a layer's bounds are
+                // part of its parent's; placed in the parent's region.
                 let mut parent_target = parent.target(below);
                 composite(
                     &mut parent_target,
-                    child.x.saturating_sub(parent.x),
-                    child.y.saturating_sub(parent.y),
+                    child.buffer.x.saturating_sub(parent.frame.x),
+                    child.buffer.y.saturating_sub(parent.frame.y),
                 )
             }
         }

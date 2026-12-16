@@ -10,6 +10,8 @@ use otf_2d_engine_geom::{Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{Paint, Scene, SceneBuilder};
 use otf_2d_engine_testing::image::Image;
 
+pub mod tiles;
+
 /// The dark blue every case draws with unless it says otherwise.
 pub fn ink() -> Paint {
     Paint::Solid(Color::from_srgb8(24, 42, 96, 255).into())
@@ -119,6 +121,7 @@ pub fn render_case_with_tolerance(
         }
     }
     pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())?;
+    tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
     Image::from_rgba8(width, height, pixmap.into_data()).map_err(|e| format!("{e}"))
 }
 

@@ -839,6 +839,9 @@ fn golden_sample(scale: f64, bypass: bool) -> Result<otf_2d_engine_testing::imag
     params.base_color = background();
     params.fonts = Some(&fonts);
     support::pipelines_agree(&text, &params, PixelFormat::Rgba8Premul, &pixels)?;
+    if !bypass {
+        support::tiles::tiles_match(&text, &params, PixelFormat::Rgba8Premul)?;
+    }
     otf_2d_engine_testing::image::Image::from_rgba8(size, size, pixels).map_err(|e| format!("{e}"))
 }
 

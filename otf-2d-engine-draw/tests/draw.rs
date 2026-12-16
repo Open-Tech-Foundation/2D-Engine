@@ -23,6 +23,8 @@ use proptest::prelude::*;
 
 #[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
 mod svg_round_trip;
+#[path = "../../otf-2d-engine-cpu/tests/support/tiles.rs"]
+mod tiles;
 #[path = "../../otf-2d-engine-cpu/tests/usvg_scene/mod.rs"]
 mod usvg_scene;
 
@@ -123,6 +125,7 @@ fn render_sized(scene: &Scene, size: u32) -> Vec<u8> {
     CpuRenderer::new()
         .render(scene, &mut pixmap.as_target(), &params)
         .expect("render");
+    tiles::tiles_match(scene, &params, PixelFormat::Rgba8Premul).expect("tiles match the whole");
     pixmap.into_data()
 }
 

@@ -149,6 +149,7 @@ impl<'a> Setup<'a> {
         CpuRenderer::new().render(scene, &mut pixmap.as_target(), &params)?;
         support::pipelines_agree(scene, &params, self.format, pixmap.data())
             .expect("u8 and f32 agree");
+        support::tiles::tiles_match(scene, &params, self.format).expect("tiles match the whole");
         Ok(())
     }
 }

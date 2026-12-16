@@ -85,6 +85,9 @@ fn everything() -> ResolveParams {
     ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 1e4, 1e4)).without_culling()
 }
 
+#[path = "../../otf-2d-engine-cpu/tests/support/tiles.rs"]
+mod tiles;
+
 fn render(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
     let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
     let mut params = RenderParams::new(width, height);
@@ -102,6 +105,9 @@ fn golden(width: u32, height: u32, steps: Vec<Step>) -> Result<Image, String> {
     drawing.background = Some(Color::WHITE.into());
     drawing.steps = steps;
     let scene = built(&drawing).map_err(|e| e.to_string())?;
+    let mut params = RenderParams::new(width, height);
+    params.fonts = Some(collection());
+    tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
     Image::from_rgba8(width, height, render(&scene, width, height)).map_err(|e| e.to_string())
 }
 

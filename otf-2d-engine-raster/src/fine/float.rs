@@ -17,7 +17,7 @@
 
 use otf_2d_engine_color::{Color, ColorSpace, f32_to_alpha8, linear_to_srgb8};
 
-use super::{FineStats, GradientPaint, ImagePaint, Simd, count, dispatch_bands};
+use super::{FineStats, GradientPaint, ImagePaint, Simd, Window, count, dispatch_bands};
 use crate::mask::{CoverageMask, mul_coverage};
 #[cfg(any(doc, test))]
 use crate::pixels::PixelFormat;
@@ -119,11 +119,21 @@ fn render<P: FloatSource>(
         return FineStats::default();
     }
     let simd = simd.resolve();
-    let width = target.width();
-    let stats = count(strips, width, false, simd);
+    let window = Window::of(target);
+    let stats = count(strips, window, false, simd);
     let band_height = strips.geometry().height as u32;
-    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
-        render_band(rows, stride, width, band_height, strips, paint, mask, band);
+    dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
+        render_band(
+            rows,
+            stride,
+            window,
+            skip,
+            band_height,
+            strips,
+            paint,
+            mask,
+            band,
+        );
     });
     stats
 }
@@ -132,7 +142,8 @@ fn render<P: FloatSource>(
 fn render_band<P: FloatSource>(
     rows: &mut [u8],
     stride: usize,
-    width: u32,
+    window: Window,
+    skip: u32,
     band_height: u32,
     strips: &Strips<'_>,
     paint: &P,
@@ -142,13 +153,14 @@ fn render_band<P: FloatSource>(
     let available = rows.len() / stride.max(1);
     for strip in strips.band_strips(band) {
         let alphas = strips.strip_alphas(strip);
-        let span_width = strip.width.min(width.saturating_sub(strip.x));
-        if span_width == 0 {
+        let Some((first, column, span_width)) = window.columns(strip.x, strip.width) else {
             continue;
-        }
-        for row in 0..(strip.rows as usize).min(available) {
-            let start = row * stride + strip.x as usize * PIXEL;
-            let end = start + span_width as usize * PIXEL;
+        };
+        let skipped = (first - strip.x) as usize;
+        let rows_here = (strip.rows as usize).min(available + skip as usize);
+        for row in skip as usize..rows_here {
+            let start = (row - skip as usize) * stride + column * PIXEL;
+            let end = start + span_width * PIXEL;
             let Some(span) = rows.get_mut(start..end) else {
                 continue;
             };
@@ -159,8 +171,8 @@ fn render_band<P: FloatSource>(
                     Some(alpha) => core::slice::from_ref(alpha),
                 },
                 StripKind::Alpha { .. } => {
-                    let row_start = row * strip.width as usize;
-                    match alphas.get(row_start..row_start + span_width as usize) {
+                    let row_start = row * strip.width as usize + skipped;
+                    match alphas.get(row_start..row_start + span_width) {
                         Some(coverage) => coverage,
                         None => continue,
                     }
@@ -172,7 +184,7 @@ fn render_band<P: FloatSource>(
                 } else {
                     row_alphas[column]
                 };
-                let x = strip.x + column as u32;
+                let x = first + column as u32;
                 let alpha = match mask {
                     Some(mask) => mul_coverage(alpha, mask.at(x, y)),
                     None => alpha,
@@ -225,7 +237,8 @@ fn blend(pixel: &mut [u8; PIXEL], color: [f32; 4], coverage: f32) {
 /// Composites a float layer's pixels down onto a float `target` with group
 /// opacity (T3.7's composite for the `f32` pipeline). `layer` holds
 /// `width × height` packed [`PixelFormat::Rgba32FPremul`] pixels landing at
-/// `(x, y)`. Returns the pixels blended.
+/// `(x, y)`, placed as [`super::composite_layer`] places them. Returns the
+/// pixels blended.
 #[allow(clippy::too_many_arguments)]
 pub fn composite_layer_f32(
     target: &mut TargetMut<'_>,
@@ -240,16 +253,23 @@ pub fn composite_layer_f32(
         return 0;
     }
     let alpha = alpha.min(1.0);
-    let columns = width.min(target.width().saturating_sub(x)) as usize;
+    let window = Window::of(target);
+    let Some((first, column, columns)) = window.columns(x, width) else {
+        return 0;
+    };
+    let skipped = (first - x) as usize;
     let mut blended = 0;
     for row in 0..height {
-        let Some(destination) = target.row_mut(y.saturating_add(row)) else {
+        let Some(at) = window.row(y as i64 + row as i64) else {
+            continue;
+        };
+        let Some(destination) = target.row_mut(at) else {
             break;
         };
-        let start = row as usize * width as usize * PIXEL;
+        let start = (row as usize * width as usize + skipped) * PIXEL;
         let (Some(source), Some(destination)) = (
             layer.get(start..start + columns * PIXEL),
-            destination.get_mut(x as usize * PIXEL..(x as usize + columns) * PIXEL),
+            destination.get_mut(column * PIXEL..(column + columns) * PIXEL),
         ) else {
             continue;
         };

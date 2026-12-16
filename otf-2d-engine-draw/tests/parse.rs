@@ -18,6 +18,8 @@ use proptest::prelude::*;
 
 #[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
 mod svg_round_trip;
+#[path = "../../otf-2d-engine-cpu/tests/support/tiles.rs"]
+mod tiles;
 #[path = "../../otf-2d-engine-cpu/tests/usvg_scene/mod.rs"]
 mod usvg_scene;
 
@@ -578,9 +580,11 @@ fn icons(_bypass_caches: bool) -> Result<Image, String> {
     )
     .map_err(|e| e.to_string())?;
     let mut pixmap = Pixmap::new(96, 96, PixelFormat::Rgba8Premul);
+    let params = RenderParams::new(96, 96);
     CpuRenderer::new()
-        .render(&scene, &mut pixmap.as_target(), &RenderParams::new(96, 96))
+        .render(&scene, &mut pixmap.as_target(), &params)
         .map_err(|e| e.to_string())?;
+    tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
     Image::from_rgba8(96, 96, pixmap.into_data()).map_err(|e| e.to_string())
 }
 

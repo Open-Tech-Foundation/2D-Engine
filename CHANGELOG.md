@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A render origin (D-98): `TargetMut::with_origin(x, y)` makes a target a
+  window onto a larger surface, its top-left at device pixel `(x, y)`, so a
+  caller renders any sub-rectangle without moving its coordinates.
+  `RenderParams::width` and `height` stay the surface's. A tile equals the
+  matching region of a whole render byte for byte, by construction: stages
+  3 to 5 run in the surface's pixels as before, and only stage 6 knows the
+  window. The origin may be negative and the window may reach past the
+  surface, where it holds the base colour. A window skips the draws and
+  layer pixels it cannot show. Targets without an origin render exactly as
+  before. Every golden scene in `-cpu` and `-draw` is now also checked in
+  tiles, and a new fuzz target (`tiles_fuzz`) checks random scenes, every
+  pipeline and format, threads and tile geometries.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
