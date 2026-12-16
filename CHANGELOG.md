@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to a width, cuts at `max_lines` with an optional ellipsis, aligns across
   and down its box, sets right-to-left and complex scripts such as Tamil,
   and falls back to other faces for characters its fonts lack. A box is
-  one `otf-fonts-layout` 0.6 `layout_spans` call with one span, so Typeset
+  one `otf-fonts-layout` 0.7 `layout_spans` call with one span, so Typeset
   and draw lay text out the same way. Fonts arrive as an `otf-fonts-core`
   `Collection` in `Resources::fonts`, like images. Glyph runs carry their
   source text with per-glyph clusters for vector writers; a stroke on text
@@ -59,8 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text is rendered or written with the same collection it was built with,
   so no list of fonts is built in between and none can be in another
   order; a face the collection lacks is a `MissingFont` error.
-- The workspace uses `otf-fonts-core` 0.6 (was 0.5), so the engine and
-  Typeset can share one Fonts release. No engine code changed, and every
+- The workspace uses `otf-fonts-core` 0.7 (was 0.5), with
+  `otf-fonts-shape` and `otf-fonts-layout` 0.7 for the drawing API's text,
+  so the engine and Typeset can share one Fonts release. 0.7 adds
+  `Font::fingerprint`. No engine code changed for either move, and every
   test passes unchanged, including the text golden corpus and the colour
   glyph tests.
 
