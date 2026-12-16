@@ -100,7 +100,14 @@ pub fn round_trip(scene: &Scene, width: u32, height: u32, lent: &Lent<'_>) -> Re
 
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
         .map_err(|e| format!("usvg: {e}"))?;
-    let converted = convert_with(&tree, Accept { images: true }, SceneUnit::Pixel)?;
+    let converted = convert_with(
+        &tree,
+        Accept {
+            images: true,
+            space: scene.blend_space(),
+        },
+        SceneUnit::Pixel,
+    )?;
     let tables = FineTables::new();
     let decoded: Vec<Vec<u8>> = converted
         .images
@@ -139,6 +146,21 @@ pub fn round_trip(scene: &Scene, width: u32, height: u32, lent: &Lent<'_>) -> Re
     let two =
         parity(&actual, &expected, width, height).map_err(|e| format!("scene render: {e}"))?;
     Ok(one.max(two))
+}
+
+/// `svg` drawn by resvg itself, over the same opaque white: what an SVG
+/// viewer shows, as RGBA8.
+pub fn viewer(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(|e| format!("usvg: {e}"))?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).ok_or("size")?;
+    pixmap.fill(resvg::tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap.take())
 }
 
 /// Renders onto the opaque white every golden case uses; RGBA8.

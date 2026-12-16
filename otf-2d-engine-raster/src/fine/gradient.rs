@@ -31,7 +31,7 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_color::{Color, ColorSpace, linear_to_srgb, srgb_to_linear};
+use otf_2d_engine_color::{BlendSpace, Color, ColorSpace, linear_to_srgb, srgb_to_linear};
 use otf_2d_engine_geom::{Affine, Point};
 use otf_2d_engine_scene::Extend;
 
@@ -149,9 +149,18 @@ pub struct GradientPaint<'a> {
     stops: &'a [GradientStop],
     /// Target byte position of each of R, G and B.
     order: [usize; 3],
+    /// Where the `f32` pipeline blends (D-100).
+    space: BlendSpace,
 }
 
 impl<'a> GradientPaint<'a> {
+    /// The same paint for an `f32` pipeline blending in `space` (D-100);
+    /// linear light unless set. Interpolation is the same in both (D-71);
+    /// the `u8` pipeline takes its space from its [`FineTables`].
+    pub fn with_space(self, space: BlendSpace) -> GradientPaint<'a> {
+        GradientPaint { space, ..self }
+    }
+
     /// Prepares a gradient drawn under `transform`.
     ///
     /// `None` when there is nothing to paint: no stops, or a transform that
@@ -210,6 +219,7 @@ impl<'a> GradientPaint<'a> {
             extend,
             stops,
             order: format.channel_order(),
+            space: BlendSpace::LinearLight,
         })
     }
 
@@ -284,8 +294,13 @@ impl<'a> GradientPaint<'a> {
         if alpha.is_nan() || alpha <= 0.0 {
             return None;
         }
-        // Interpolated encoded and premultiplied (D-71); to linear light by
-        // dividing alpha out, decoding, and multiplying it back.
+        // Interpolated encoded and premultiplied (D-71), which is what an
+        // sRGB blend wants as it is (D-100).
+        if self.space == BlendSpace::Srgb {
+            return Some(color);
+        }
+        // To linear light by dividing alpha out, decoding, and multiplying
+        // it back.
         Some([
             srgb_to_linear(color[0] / alpha) * alpha,
             srgb_to_linear(color[1] / alpha) * alpha,

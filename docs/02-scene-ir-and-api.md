@@ -93,6 +93,9 @@ pub struct Scene {
     shadows:    Vec<ShadowDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
+    /// Where colours mix: linear light, or sRGB as CSS, Canvas 2D and PDF
+    /// specify. Set once, before anything is drawn (D-100).
+    blend_space: BlendSpace,
 }
 
 /// What one coordinate unit means. Set once per scene, never per draw.
@@ -395,6 +398,15 @@ impl<'a> SceneBuilder<'a> {
     /// image the paint is transparent (D-85).
     pub fn intern_transform(&mut self, transform: Affine)
         -> Result<TransformRef, EncodeError>;
+
+    // ---- Blend space ----
+
+    /// Where the scene's colours mix (D-100): `BlendSpace::LinearLight`,
+    /// the default, or `BlendSpace::Srgb` for content whose specification
+    /// composites in gamma-encoded sRGB (CSS, Canvas 2D, PDF). Once per
+    /// scene, before anything is drawn: `EncodeError::BlendSpaceTooLate`
+    /// after. Header byte 21 of the byte format.
+    pub fn set_blend_space(&mut self, space: BlendSpace) -> Result<(), EncodeError>;
 
     // ---- Box shadows ----
 
@@ -770,6 +782,9 @@ The public, stable way for outside projects to read a scene (D-61). It lives in 
 ```rust
 impl<'a> ResolvedScene<'a> {
     pub fn unit(&self) -> SceneUnit;
+    /// Linear light or sRGB (D-100): a writer whose format composites in
+    /// sRGB maps an sRGB scene exactly.
+    pub fn blend_space(&self) -> BlendSpace;
     /// Errors with `UnitRequired` for `Logical`.
     pub fn physical_unit(&self) -> Result<SceneUnit, UnitRequired>;
     /// Draw items in paint order: draws, layer boundaries, content tags.

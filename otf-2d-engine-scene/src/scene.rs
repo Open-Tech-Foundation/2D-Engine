@@ -39,6 +39,7 @@ use crate::style::{
 };
 use crate::unit::SceneUnit;
 use crate::vector::{GlyphRunView, PathView, StrokeView};
+use otf_2d_engine_color::BlendSpace;
 
 /// How far back interning looks for an identical entry.
 ///
@@ -110,6 +111,8 @@ pub struct Scene {
     pub(crate) shadows: Vec<ShadowDesc>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
+    /// Where the scene's colours mix (D-100).
+    pub(crate) blend_space: BlendSpace,
 }
 
 /// Arena usage, for consumer budgeting (Doc 02 §2).
@@ -200,6 +203,21 @@ impl Scene {
         self.unit
     }
 
+    /// Where the scene's colours mix when they are composited (D-100):
+    /// linear light unless its producer declared otherwise with
+    /// [`SceneBuilder::set_blend_space`](crate::SceneBuilder::set_blend_space).
+    #[inline]
+    pub fn blend_space(&self) -> BlendSpace {
+        self.blend_space
+    }
+
+    /// Sets the blend space. The builder allows it only before anything is
+    /// drawn, so it holds for the whole scene.
+    #[inline]
+    pub(crate) fn set_blend_space(&mut self, space: BlendSpace) {
+        self.blend_space = space;
+    }
+
     /// Clears the contents, retaining every allocation.
     ///
     /// This is the steady-state frame boundary: one long-lived `Scene` per
@@ -231,7 +249,9 @@ impl Scene {
         self.spots.clear();
         self.content_tags.clear();
         // `unit` deliberately survives: it is a property of the surface, not
-        // of the frame.
+        // of the frame. The blend space is the content's, declared again by
+        // whoever builds the next frame.
+        self.blend_space = BlendSpace::default();
     }
 
     /// True when nothing has been encoded.
@@ -709,6 +729,7 @@ impl Scene {
     pub fn content_hash(&self) -> u64 {
         let mut hasher = FxHasher::default();
         hasher.write_u8(self.unit.to_u8());
+        hasher.write_u8(self.blend_space as u8);
         hash_buffer(&mut hasher, &self.tags);
         hash_buffer(&mut hasher, &self.path_data);
         hash_buffer(&mut hasher, &self.path_verbs);

@@ -46,12 +46,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The SVG writer writes a shadow as `feGaussianBlur` under a clip; resvg's
     render of it matches the engine's within the parity tolerance.
   - Fuzz coverage in the scene builder, SVG writer and tiles targets.
+- The blend space as scene data (D-100, amending D-31). Linear light stays
+  the engine's model and the default; `SceneBuilder::set_blend_space(
+  BlendSpace::Srgb)` declares, once for the whole scene, that its content
+  composites in gamma-encoded sRGB, as CSS, Canvas 2D and PDF specify. 60%
+  white over black is then 153, as in Chrome, where linear light gives 203.
+  - Covers fills, antialiasing coverage, layer opacity, images and shadows,
+    in both the `u8` and `f32` pipelines, extended values kept. Gradient
+    interpolation is unchanged (D-71).
+  - An 8-bit target of an sRGB scene holds the encoded value premultiplied,
+    as Canvas and tiny-skia store it; a float target stays linear light.
+  - Stored in the byte format (header byte 21) and readable by front-ends
+    through `Scene::blend_space` and `ResolvedScene::blend_space`. Scenes
+    that do not set it render, serialize and hash as before; no golden
+    changed.
+  - The SVG writer maps an sRGB scene exactly: an SVG viewer draws it as
+    the engine does, checked across the golden corpus away from edges. A
+    linear-light scene keeps its documented difference where it is
+    translucent.
+  - The resvg corpus now builds its scenes in sRGB, as SVG specifies: 42 of
+    its 44 `blend` files pass on colour too, and the two left differ only
+    by gradient interpolation (D-71). The tiny-skia reference test compares
+    sRGB scenes on bytes: every pixel away from an edge matches exactly.
+  - Fuzz coverage in the scene builder and tiles targets.
 
 ### Changed
 
 - **Breaking:** the scene byte format is version 6, with a new arena buffer
-  for box shadows (D-99). Scenes saved by version 5 are refused with
-  `UnsupportedVersion`; rebuild them.
+  for box shadows (D-99) and the blend space in header byte 21 (D-100).
+  Scenes saved by version 5 are refused with `UnsupportedVersion`; rebuild
+  them.
 
 ## [0.3.0] - 2026-12-16
 

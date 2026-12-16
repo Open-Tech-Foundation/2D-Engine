@@ -32,12 +32,12 @@ mod tables;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 
-use otf_2d_engine_color::{Color, ColorSpace};
+use otf_2d_engine_color::Color;
 
 pub use dispatch::Simd;
 pub use float::{
-    FloatSolid, composite_layer_f32, encode_f32, float_pixel_at, render_gradient_f32,
-    render_image_f32, render_shadow_f32, render_solid_f32,
+    FloatSolid, composite_layer_f32, encode_f32, encode_f32_in, float_pixel_at,
+    render_gradient_f32, render_image_f32, render_shadow_f32, render_solid_f32,
 };
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use image::{ImageEdge, ImagePaint};
@@ -71,7 +71,7 @@ impl SolidPaint {
     /// path, and a wide-gamut colour has to be brought into it before it can
     /// be written as sRGB bytes.
     pub fn new(color: Color, format: PixelFormat, tables: &FineTables) -> SolidPaint {
-        let premul = color.convert_to(ColorSpace::Srgb).to_premul();
+        let premul = tables.space().premul(color);
         let mut levels = [0u32; 4];
         for (channel, &slot) in format.channel_order().iter().enumerate() {
             levels[slot] = quantize(premul[channel]);
@@ -137,7 +137,7 @@ impl ShadowPaint<'static> {
             inverse,
             grid: None,
             levels: SolidPaint::new(color, format, tables).levels,
-            color: color.convert_to(ColorSpace::Srgb).to_premul(),
+            color: tables.space().premul(color),
         })
     }
 

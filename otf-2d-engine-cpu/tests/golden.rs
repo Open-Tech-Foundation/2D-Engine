@@ -800,3 +800,106 @@ fn a_focal_point_inside_its_circle_survives_svg() {
     });
     svg_round_trip::round_trip(&scene, SIZE, SIZE, &Default::default()).expect("round trip");
 }
+
+/// D-100: every golden scene declared in sRGB renders as tiles equal to
+/// the whole render, and its two pipelines agree as closely as they do in
+/// linear light.
+#[test]
+fn the_golden_corpus_in_srgb_tiles_and_agrees_across_pipelines() {
+    use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+    use otf_2d_engine_scene::BlendSpace;
+
+    let (_, cases) = corpus();
+    for (name, width, height, build) in cases {
+        let mut scene = otf_2d_engine_scene::Scene::new();
+        {
+            let mut sb = SceneBuilder::new(&mut scene);
+            sb.set_blend_space(BlendSpace::Srgb).unwrap();
+            build(&mut sb);
+            sb.finish().unwrap();
+        }
+        let mut params = RenderParams::new(width, height);
+        params.base_color = support::background();
+        let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        support::tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// D-100: a golden scene declared in sRGB is drawn by an SVG viewer, from
+/// the writer's SVG, as the engine draws it: resvg's render of the SVG
+/// against the engine's render of the scene, translucency and layers
+/// included. Bytes are compared away from edges, where only the blend
+/// could make them differ: on edges resvg samples coverage where the
+/// engine integrates it (D-40), which the reference and corpus tests bound.
+#[test]
+fn the_golden_corpus_in_srgb_draws_in_an_svg_viewer_as_here() {
+    use otf_2d_engine_scene::BlendSpace;
+
+    let (_, cases) = corpus();
+    let mut compared = 0;
+    for (name, width, height, build) in cases {
+        let scene = svg_round_trip::pixel_scene(|sb| {
+            sb.set_blend_space(BlendSpace::Srgb).unwrap();
+            build(sb);
+        });
+        let lent = Default::default();
+        let Ok(svg) = svg_round_trip::write(&scene, width, height, &lent) else {
+            assert_eq!(name, "gradient_focal", "{name} was refused");
+            continue;
+        };
+        svg_round_trip::round_trip(&scene, width, height, &lent)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let ours = svg_round_trip::render(&scene, width, height, None, None).unwrap();
+        let viewer = svg_round_trip::viewer(&svg, width, height).unwrap();
+        let interior = viewer_difference(&ours, &viewer, width, height);
+        // Two opaque strokes whose interiors are resvg's stroker, not the
+        // blend: a stroke wider than its circle's diameter, which turns
+        // inside out, and zero-length dashes whose square caps resvg turns
+        // otherwise.
+        if matches!(name, "stroke_tighter_than_its_width" | "dash_dots") {
+            continue;
+        }
+        assert!(
+            interior <= 1,
+            "{name}: away from edges the viewer differs by {interior} codes"
+        );
+        compared += 1;
+    }
+    assert!(compared >= 50, "only {compared} scenes compared");
+}
+
+/// The largest byte difference between `ours` and `viewer` away from
+/// edges: where the viewer's render is the same across the pixel's 3×3
+/// neighbourhood.
+fn viewer_difference(ours: &[u8], viewer: &[u8], width: u32, height: u32) -> u8 {
+    let (w, h) = (width as i64, height as i64);
+    let mut interior = 0u8;
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y * w + x) * 4) as usize;
+            let flat = (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let near = ((ny * w + nx) * 4) as usize;
+                    !(0..w).contains(&nx)
+                        || !(0..h).contains(&ny)
+                        || viewer[near..near + 4] == viewer[at..at + 4]
+                })
+            });
+            let worst = (0..4)
+                .map(|c| ours[at + c].abs_diff(viewer[at + c]))
+                .max()
+                .unwrap_or(0);
+            if flat {
+                interior = interior.max(worst);
+            }
+        }
+    }
+    interior
+}

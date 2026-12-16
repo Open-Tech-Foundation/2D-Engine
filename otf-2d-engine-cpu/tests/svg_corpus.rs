@@ -8,15 +8,17 @@
 //!
 //! # The comparison
 //!
-//! Both render onto a transparent target and are read back as straight
-//! alpha and straight sRGB colour, each in its own convention (D-32 here,
+//! The scenes declare [`BlendSpace::Srgb`], as SVG specifies (D-100), so
+//! the engine composites as resvg does. Both render onto a transparent
+//! target and are read back as straight alpha and straight sRGB colour, each
+//! in its own convention (D-32 or D-100 here, as the scene's space says;
 //! sRGB-byte premultiplication in resvg). Alpha is linear in both, so where a
 //! pixel's alpha differs, coverage or opacity differs. Colour is compared
 //! where the pixel is substantially opaque in both, weighted by alpha.
 //!
 //! A pixel is an *edge* pixel when the reference changes within its 3×3
-//! neighbourhood: antialiasing lands there, and the engine blends in linear
-//! light where resvg blends sRGB bytes (D-31), so edges legitimately differ.
+//! neighbourhood: antialiasing lands there, and the two rasterizers'
+//! coverage models differ (D-40), so edges legitimately differ.
 //! Away from edges the two must agree tightly; on edges a looser bound
 //! catches a misplaced edge without flagging the blend.
 //!
@@ -27,8 +29,7 @@
 //! - `pass`;
 //! - `unsupported: <feature>` — not drawn by the engine at M3, so not drawn;
 //! - `blend: <why>` — alpha is compared as usual, colour is not, because it
-//!   differs by design: translucent or partly covering paint composited in
-//!   linear light (D-31), gradient stops interpolated premultiplied (D-71);
+//!   differs by design: gradient stops interpolated premultiplied (D-71);
 //! - `differs: <why>` — rendered, not compared, because neither reference
 //!   models what the engine does; each one checked by hand and explained.
 //!
@@ -44,7 +45,7 @@ use std::path::{Path as FsPath, PathBuf};
 
 use otf_2d_engine_color::{Color, srgb8_to_linear};
 use otf_2d_engine_cpu::{CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
-use otf_2d_engine_scene::Scene;
+use otf_2d_engine_scene::{BlendSpace, Scene};
 use resvg::tiny_skia;
 use resvg::usvg;
 
@@ -143,11 +144,22 @@ fn ours(scene: &Scene, width: u32, height: u32, pipeline: Pipeline) -> Picture {
         let a = p[3];
         picture.alpha[i] = a;
         if a > 0 {
-            // D-32: each byte encodes the premultiplied linear value.
             let alpha = a as f32 / 255.0;
-            let s =
-                |c: u8| otf_2d_engine_color::linear_to_srgb((srgb8_to_linear(c) / alpha).min(1.0));
-            picture.color[i] = [s(p[0]), s(p[1]), s(p[2])];
+            picture.color[i] = match scene.blend_space() {
+                // D-32: each byte encodes the premultiplied linear value.
+                BlendSpace::LinearLight => {
+                    let s = |c: u8| {
+                        otf_2d_engine_color::linear_to_srgb((srgb8_to_linear(c) / alpha).min(1.0))
+                    };
+                    [s(p[0]), s(p[1]), s(p[2])]
+                }
+                // D-100: each byte is the encoded value premultiplied, as
+                // tiny-skia stores it.
+                BlendSpace::Srgb => {
+                    let s = |c: u8| (c as f32 / 255.0 / alpha).min(1.0);
+                    [s(p[0]), s(p[1]), s(p[2])]
+                }
+            };
         }
     }
     picture

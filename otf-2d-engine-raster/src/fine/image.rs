@@ -30,7 +30,7 @@
 //! One implementation serves every [`super::Simd`] choice, so I-5 holds by
 //! construction, as it does for gradients.
 
-use otf_2d_engine_color::{alpha8_to_f32, srgb8_to_linear};
+use otf_2d_engine_color::{BlendSpace, alpha8_to_f32, srgb8_to_linear};
 use otf_2d_engine_geom::{Affine, Point};
 use otf_2d_engine_scene::Sampling;
 
@@ -67,9 +67,18 @@ pub struct ImagePaint<'a> {
     source: [usize; 3],
     /// Target byte position of R, G and B.
     target: [usize; 3],
+    /// Where the `f32` pipeline blends (D-100).
+    space: BlendSpace,
 }
 
 impl<'a> ImagePaint<'a> {
+    /// The same paint for an `f32` pipeline blending in `space` (D-100);
+    /// linear light unless set. The `u8` pipeline takes its space from its
+    /// [`FineTables`].
+    pub fn with_space(self, space: BlendSpace) -> ImagePaint<'a> {
+        ImagePaint { space, ..self }
+    }
+
     /// Prepares `view`, placed by `transform` (image space to device space)
     /// and faded by `alpha`, for a target in `format`.
     ///
@@ -103,6 +112,7 @@ impl<'a> ImagePaint<'a> {
             opacity,
             source: view.format.channel_order(),
             target: format.channel_order(),
+            space: BlendSpace::LinearLight,
         })
     }
 
@@ -139,10 +149,14 @@ impl<'a> ImagePaint<'a> {
             return None;
         }
         let opacity = self.opacity.clamp(0.0, 1.0);
+        let decode = match self.space {
+            BlendSpace::LinearLight => srgb8_to_linear,
+            BlendSpace::Srgb => alpha8_to_f32,
+        };
         Some([
-            srgb8_to_linear(texel[self.source[0]]) * opacity,
-            srgb8_to_linear(texel[self.source[1]]) * opacity,
-            srgb8_to_linear(texel[self.source[2]]) * opacity,
+            decode(texel[self.source[0]]) * opacity,
+            decode(texel[self.source[1]]) * opacity,
+            decode(texel[self.source[2]]) * opacity,
             alpha8_to_f32(texel[3]) * opacity,
         ])
     }

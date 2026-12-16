@@ -122,7 +122,7 @@ paint-servers/radialGradient/gradientTransform.svg | pass
 paint-servers/radialGradient/gradientUnits=objectBoundingBox-with-percent.svg | pass
 paint-servers/radialGradient/gradientUnits=userSpaceOnUse-with-percent.svg | pass
 paint-servers/radialGradient/gradientUnits=userSpaceOnUse.svg | pass
-paint-servers/radialGradient/hsla-color.svg | blend: translucent stops interpolated premultiplied (D-71), composited in linear light (D-31)
+paint-servers/radialGradient/hsla-color.svg | blend: a translucent stop interpolated premultiplied (D-71), where resvg interpolates straight colour
 paint-servers/radialGradient/invalid-gradientTransform.svg | pass
 paint-servers/radialGradient/invalid-gradientUnits.svg | pass
 paint-servers/radialGradient/invalid-spreadMethod.svg | pass
@@ -141,14 +141,14 @@ paint-servers/radialGradient/stops-via-xlink-href-from-rect.svg | pass
 paint-servers/radialGradient/stops-via-xlink-href.svg | pass
 paint-servers/radialGradient/unresolved-xlink-href.svg | pass
 paint-servers/radialGradient/xlink-href-not-to-gradient.svg | pass
-paint-servers/radialGradient/zero-r-with-stop-opacity-1.svg | blend: translucent gradient over black, composited in linear light (D-31)
-paint-servers/radialGradient/zero-r-with-stop-opacity-2.svg | blend: translucent gradient over black, composited in linear light (D-31)
+paint-servers/radialGradient/zero-r-with-stop-opacity-1.svg | pass
+paint-servers/radialGradient/zero-r-with-stop-opacity-2.svg | pass
 paint-servers/radialGradient/zero-r.svg | pass
 paint-servers/stop-color/simple-case.svg | pass
 paint-servers/stop-opacity/50percent.svg | pass
 paint-servers/stop-opacity/simple-case.svg | pass
 paint-servers/stop/equal-stop-color.svg | pass
-paint-servers/stop/hsla-color.svg | blend: translucent stops interpolated premultiplied (D-71), composited in linear light (D-31)
+paint-servers/stop/hsla-color.svg | blend: a translucent stop interpolated premultiplied (D-71), where resvg interpolates straight colour
 paint-servers/stop/invalid-offset-1.svg | pass
 paint-servers/stop/invalid-offset-2.svg | pass
 paint-servers/stop/missing-offset-1.svg | pass
@@ -267,8 +267,8 @@ painting/fill/uppercase-rgb-color.svg | pass
 painting/fill/valid-FuncIRI-with-a-fallback-ICC-color.svg | pass
 painting/marker/default-clip.svg | pass
 painting/marker/empty.svg | pass
-painting/marker/inheritance-1.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/inheritance-2.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/inheritance-1.svg | pass
+painting/marker/inheritance-2.svg | pass
 painting/marker/invalid-child.svg | pass
 painting/marker/marker-on-circle.svg | pass
 painting/marker/marker-on-line.svg | pass
@@ -278,18 +278,18 @@ painting/marker/marker-on-rect.svg | pass
 painting/marker/marker-on-rounded-rect.svg | pass
 painting/marker/marker-with-a-negative-size.svg | pass
 painting/marker/nested-marker-with-reference-to-parent.svg | pass
-painting/marker/nested.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/nested.svg | pass
 painting/marker/no-stroke-on-target.svg | pass
 painting/marker/on-ArcTo.svg | pass
 painting/marker/only-marker-end.svg | pass
 painting/marker/only-marker-mid.svg | pass
-painting/marker/only-marker-start.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/orient=-45.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/orient=0.25turn.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/orient=1.5rad.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/only-marker-start.svg | pass
+painting/marker/orient=-45.svg | pass
+painting/marker/orient=0.25turn.svg | pass
+painting/marker/orient=1.5rad.svg | pass
 painting/marker/orient=30.svg | pass
 painting/marker/orient=40grad.svg | pass
-painting/marker/orient=9999.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/orient=9999.svg | pass
 painting/marker/orient=auto-on-M-C-C-1.svg | pass
 painting/marker/orient=auto-on-M-C-C-2.svg | pass
 painting/marker/orient=auto-on-M-C-C-3.svg | pass
@@ -312,21 +312,21 @@ painting/marker/orient=auto-on-M-L-M-C.svg | pass
 painting/marker/orient=auto-on-M-L-Z.svg | differs: the stroke runs out and back over itself; analytic coverage counts the shared antialiased edge twice (see D-89)
 painting/marker/orient=auto-on-M-L.svg | pass
 painting/marker/orient=auto-start-reverse.svg | pass
-painting/marker/percent-values.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-painting/marker/recursive-1.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/recursive-2.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/recursive-3.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/recursive-4.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/percent-values.svg | pass
+painting/marker/recursive-1.svg | pass
+painting/marker/recursive-2.svg | pass
+painting/marker/recursive-3.svg | pass
+painting/marker/recursive-4.svg | pass
 painting/marker/recursive-5.svg | pass
-painting/marker/target-with-subpaths-1.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/target-with-subpaths-2.svg | blend: translucent markers overlap, composited in linear light (D-31)
-painting/marker/the-marker-property-in-CSS.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/target-with-subpaths-1.svg | pass
+painting/marker/target-with-subpaths-2.svg | pass
+painting/marker/the-marker-property-in-CSS.svg | pass
 painting/marker/the-marker-property.svg | pass
 painting/marker/with-a-large-stroke.svg | pass
 painting/marker/with-invalid-markerUnits.svg | pass
 painting/marker/with-markerUnits=userSpaceOnUse.svg | pass
 painting/marker/with-viewBox-1.svg | pass
-painting/marker/with-viewBox-2.svg | blend: translucent markers overlap, composited in linear light (D-31)
+painting/marker/with-viewBox-2.svg | pass
 painting/marker/with-viewBox-and-preserveAspectRatio=slice.svg | pass
 painting/marker/zero-length-path-1.svg | pass
 painting/marker/zero-length-path-2.svg | pass
@@ -400,12 +400,12 @@ painting/stroke-miterlimit/invalid-value.svg | pass
 painting/stroke-miterlimit/valid-value.svg | pass
 painting/stroke-miterlimit/value-with-mm.svg | pass
 painting/stroke-miterlimit/value-with-percent.svg | pass
-painting/stroke-opacity/50percent.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
-painting/stroke-opacity/half-opacity.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
-painting/stroke-opacity/nested.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
-painting/stroke-opacity/on-parent.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
-painting/stroke-opacity/with-linearGradient.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
-painting/stroke-opacity/with-opacity.svg | blend: translucent stroke over its fill, composited in linear light (D-31)
+painting/stroke-opacity/50percent.svg | pass
+painting/stroke-opacity/half-opacity.svg | pass
+painting/stroke-opacity/nested.svg | pass
+painting/stroke-opacity/on-parent.svg | pass
+painting/stroke-opacity/with-linearGradient.svg | pass
+painting/stroke-opacity/with-opacity.svg | pass
 painting/stroke-width/bold.svg | pass
 painting/stroke-width/default.svg | pass
 painting/stroke-width/negative.svg | pass
@@ -429,15 +429,15 @@ painting/visibility/bbox-impact-1.svg | pass
 painting/visibility/bbox-impact-2.svg | pass
 painting/visibility/hidden-on-group.svg | pass
 painting/visibility/hidden-on-shape.svg | pass
-shapes/circle/missing-cx-and-cy-attributes.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-shapes/circle/missing-cx-attribute.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-shapes/circle/missing-cy-attribute.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+shapes/circle/missing-cx-and-cy-attributes.svg | pass
+shapes/circle/missing-cx-attribute.svg | pass
+shapes/circle/missing-cy-attribute.svg | pass
 shapes/circle/missing-r-attribute.svg | pass
 shapes/circle/negative-r-attribute.svg | pass
 shapes/circle/simple-case.svg | pass
-shapes/ellipse/missing-cx-and-cy-attributes.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-shapes/ellipse/missing-cx-attribute.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-shapes/ellipse/missing-cy-attribute.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+shapes/ellipse/missing-cx-and-cy-attributes.svg | pass
+shapes/ellipse/missing-cx-attribute.svg | pass
+shapes/ellipse/missing-cy-attribute.svg | pass
 shapes/ellipse/missing-rx-and-ry-attributes.svg | pass
 shapes/ellipse/missing-rx-attribute.svg | pass
 shapes/ellipse/missing-ry-attribute.svg | pass
@@ -529,7 +529,7 @@ shapes/rect/ch-values.svg | pass
 shapes/rect/em-values.svg | pass
 shapes/rect/ex-values.svg | pass
 shapes/rect/ic-values.svg | pass
-shapes/rect/invalid-coordinates.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+shapes/rect/invalid-coordinates.svg | pass
 shapes/rect/invalid-length.svg | pass
 shapes/rect/lh-values.svg | pass
 shapes/rect/missing-height-attribute-processing.svg | pass
@@ -596,8 +596,8 @@ structure/style/universal-selector.svg | pass
 structure/style/unresolved-class-selector.svg | pass
 structure/style/uppercase-type.svg | pass
 structure/svg/attribute-value-via-ENTITY-reference.svg | pass
-structure/svg/background-color-with-viewbox.svg | blend: half-transparent background under the frame, composited in linear light (D-31)
-structure/svg/background-color.svg | blend: half-transparent background under the frame, composited in linear light (D-31)
+structure/svg/background-color-with-viewbox.svg | pass
+structure/svg/background-color.svg | pass
 structure/svg/deeply-nested-svg.svg | pass
 structure/svg/elements-via-ENTITY-reference-1.svg | pass
 structure/svg/elements-via-ENTITY-reference-2.svg | pass
@@ -610,8 +610,8 @@ structure/svg/invalid-id-attribute-1.svg | pass
 structure/svg/invalid-id-attribute-2.svg | pass
 structure/svg/negative-size.svg | unsupported: usvg: SVG has an invalid size
 structure/svg/nested-svg-one-with-rect-and-one-with-viewBox.svg | pass
-structure/svg/nested-svg-with-overflow-auto.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-structure/svg/nested-svg-with-overflow-visible.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+structure/svg/nested-svg-with-overflow-auto.svg | pass
+structure/svg/nested-svg-with-overflow-visible.svg | pass
 structure/svg/nested-svg-with-rect-and-percent-values.svg | pass
 structure/svg/nested-svg-with-rect-and-viewBox-1.svg | pass
 structure/svg/nested-svg-with-rect-and-viewBox-2.svg | pass
@@ -664,9 +664,9 @@ structure/symbol/simple-case.svg | pass
 structure/symbol/unused-symbol.svg | pass
 structure/symbol/with-custom-use-size.svg | pass
 structure/symbol/with-overflow-visible.svg | pass
-structure/symbol/with-percent-size-on-use.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-structure/symbol/with-size-on-symbol-and-use.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
-structure/symbol/with-size-on-symbol.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+structure/symbol/with-percent-size-on-use.svg | pass
+structure/symbol/with-size-on-symbol-and-use.svg | pass
+structure/symbol/with-size-on-symbol.svg | pass
 structure/symbol/with-transform-on-use-no-size.svg | pass
 structure/symbol/with-transform-on-use.svg | pass
 structure/symbol/with-transform.svg | pass
@@ -685,7 +685,7 @@ structure/systemLanguage/ru-Ru.svg | pass
 structure/systemLanguage/ru-en.svg | pass
 structure/transform-origin/bottom.svg | pass
 structure/transform-origin/center.svg | pass
-structure/transform-origin/keyword-length.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+structure/transform-origin/keyword-length.svg | pass
 structure/transform-origin/left.svg | pass
 structure/transform-origin/length-percent.svg | pass
 structure/transform-origin/length-px.svg | pass
@@ -696,9 +696,9 @@ structure/transform-origin/on-gradient-object-bounding-box.svg | pass
 structure/transform-origin/on-gradient-user-space-on-use.svg | pass
 structure/transform-origin/on-group.svg | pass
 structure/transform-origin/on-shape.svg | pass
-structure/transform-origin/right-bottom.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+structure/transform-origin/right-bottom.svg | pass
 structure/transform-origin/right.svg | pass
-structure/transform-origin/top-left.svg | blend: the 1px frame half-covers coloured content, composited in linear light (D-31)
+structure/transform-origin/top-left.svg | pass
 structure/transform-origin/top.svg | pass
 structure/transform-origin/transform-on-parent.svg | pass
 structure/transform/default.svg | pass

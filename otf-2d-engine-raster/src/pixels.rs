@@ -214,7 +214,9 @@ impl<'a> TargetMut<'a> {
     /// Fills the whole target with one colour, encoded for its format.
     pub fn clear(&mut self, color: otf_2d_engine_color::Color, tables: &FineTables) {
         if self.format.is_float() {
-            let bytes = float_pixel(color);
+            // In the tables' space: a float target being drawn into holds
+            // the values the pipeline blends (D-100).
+            let bytes = float_bytes(tables.space().premul(color));
             for y in 0..self.height {
                 let Some(row) = self.row_mut(y) else { continue };
                 for pixel in row.as_chunks_mut::<16>().0 {
@@ -236,9 +238,15 @@ impl<'a> TargetMut<'a> {
 /// A colour as one [`PixelFormat::Rgba32FPremul`] pixel: converted to sRGB
 /// primaries without clamping, premultiplied, native-endian.
 pub fn float_pixel(color: otf_2d_engine_color::Color) -> [u8; 16] {
-    let premul = color
-        .convert_to(otf_2d_engine_color::ColorSpace::Srgb)
-        .to_premul();
+    float_bytes(
+        color
+            .convert_to(otf_2d_engine_color::ColorSpace::Srgb)
+            .to_premul(),
+    )
+}
+
+/// Premultiplied values as one [`PixelFormat::Rgba32FPremul`] pixel.
+fn float_bytes(premul: [f32; 4]) -> [u8; 16] {
     let mut bytes = [0u8; 16];
     for (channel, value) in premul.iter().enumerate() {
         bytes[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
@@ -253,8 +261,7 @@ pub fn encode_color(
     format: PixelFormat,
     tables: &FineTables,
 ) -> [u8; 4] {
-    let srgb = color.convert_to(otf_2d_engine_color::ColorSpace::Srgb);
-    let premul = srgb.to_premul();
+    let premul = tables.space().premul(color);
     let mut bytes = [0u8; 4];
     let order = format.channel_order();
     for (channel, &slot) in order.iter().enumerate() {

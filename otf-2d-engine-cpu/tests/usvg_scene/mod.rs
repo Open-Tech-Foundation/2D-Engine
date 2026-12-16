@@ -10,8 +10,8 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, Dash, DashPattern, Extend, FillRule, ImageRef, Join, Paint, Sampling, Scene,
-    SceneBuilder, SceneUnit, StrokeStyle,
+    BlendSpace, Cap, ColorStop, Dash, DashPattern, Extend, FillRule, ImageRef, Join, Paint,
+    Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
 };
 use resvg::tiny_skia;
 use resvg::usvg;
@@ -38,12 +38,18 @@ pub struct DecodedImage {
 pub struct Accept {
     /// PNG images, decoded into [`Converted::images`].
     pub images: bool,
+    /// The scene's blend space (D-100); linear light unless set.
+    pub space: BlendSpace,
 }
 
-/// Builds `tree` into a scene, or says which feature it needs that the
-/// engine does not draw.
+/// Builds `tree` into a scene blending in sRGB, as SVG specifies (D-100),
+/// or says which feature it needs that the engine does not draw.
 pub fn convert(tree: &usvg::Tree) -> Result<Scene, Unsupported> {
-    convert_with(tree, Accept::default(), SceneUnit::Logical).map(|c| c.scene)
+    let accept = Accept {
+        space: BlendSpace::Srgb,
+        ..Accept::default()
+    };
+    convert_with(tree, accept, SceneUnit::Logical).map(|c| c.scene)
 }
 
 /// [`convert`], accepting `accept` and writing a scene of `unit`.
@@ -56,6 +62,8 @@ pub fn convert_with(
     let mut images = Vec::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(accept.space)
+            .map_err(|e| format!("scene: {e}"))?;
         let mut cx = Cx {
             accept,
             images: &mut images,

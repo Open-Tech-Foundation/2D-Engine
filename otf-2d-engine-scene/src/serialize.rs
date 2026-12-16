@@ -47,7 +47,7 @@ const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 /// Number of buffers, and so the number of counts in the header.
 const BUFFER_COUNT: usize = 24;
 
-/// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | pad 3 | counts 8*N`.
+/// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
 
 /// Every buffer starts on an eight-byte boundary so that a future zero-copy
@@ -116,6 +116,9 @@ pub enum SceneDecodeError {
     },
     /// The unit byte is not a [`SceneUnit`] discriminant.
     UnknownUnit(u8),
+    /// The blend-space byte is not a
+    /// [`BlendSpace`](otf_2d_engine_color::BlendSpace) discriminant (D-100).
+    UnknownBlendSpace(u8),
     /// A declared element count does not fit in this machine's address space.
     CountOverflow,
     /// A record holds a discriminant that no enum variant claims.
@@ -163,6 +166,7 @@ impl fmt::Display for SceneDecodeError {
                 )
             }
             Self::UnknownUnit(v) => write!(f, "unknown scene unit {v}"),
+            Self::UnknownBlendSpace(v) => write!(f, "unknown blend space {v}"),
             Self::CountOverflow => write!(f, "scene declares more elements than can be addressed"),
             Self::UnknownDiscriminant { buffer, index } => {
                 write!(f, "unknown discriminant in {buffer}[{index}]")
@@ -218,7 +222,8 @@ impl Scene {
         out.extend_from_slice(&ENDIAN_SENTINEL.to_ne_bytes());
         out.extend_from_slice(&layout_id().to_ne_bytes());
         out.push(self.unit.to_u8());
-        out.extend_from_slice(&[0u8; 3]);
+        out.push(self.blend_space as u8);
+        out.extend_from_slice(&[0u8; 2]);
 
         let counts: [u64; BUFFER_COUNT] = [
             self.tags.len() as u64,
@@ -375,6 +380,8 @@ impl Scene {
             });
         }
         let unit = SceneUnit::from_u8(bytes[20]).ok_or(SceneDecodeError::UnknownUnit(bytes[20]))?;
+        let blend_space = otf_2d_engine_color::BlendSpace::from_u8(bytes[21])
+            .ok_or(SceneDecodeError::UnknownBlendSpace(bytes[21]))?;
 
         let mut counts = [0usize; BUFFER_COUNT];
         for (i, count) in counts.iter_mut().enumerate() {
@@ -413,6 +420,7 @@ impl Scene {
             fonts: reader.buffer(counts[22])?,
             shadows: reader.buffer(counts[23])?,
             unit,
+            blend_space,
         };
         scene.validate()?;
         Ok(scene)

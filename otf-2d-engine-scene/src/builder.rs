@@ -23,7 +23,7 @@
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
-use otf_2d_engine_color::{BlendMode, Color, ProcessColor};
+use otf_2d_engine_color::{BlendMode, BlendSpace, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path};
 
 use crate::handles::{
@@ -133,6 +133,9 @@ pub enum EncodeError {
     /// A [`BoxShadow`] with a non-finite value, an inverted box, or a
     /// negative radius or blur (D-99).
     InvalidShadow,
+    /// [`SceneBuilder::set_blend_space`] changed the space after something
+    /// was drawn (D-100).
+    BlendSpaceTooLate,
 }
 
 impl fmt::Display for EncodeError {
@@ -155,6 +158,9 @@ impl fmt::Display for EncodeError {
             }
             Self::FontConflict { font, .. } => {
                 write!(f, "font {font:?} was already added as another face")
+            }
+            Self::BlendSpaceTooLate => {
+                write!(f, "the blend space was changed after something was drawn")
             }
             Self::InvalidShadow => write!(
                 f,
@@ -227,6 +233,18 @@ impl<'a> SceneBuilder<'a> {
             tag_depth: 0,
             current_node: NO_REF,
         }
+    }
+
+    /// Declares where the scene's colours mix (D-100): linear light, the
+    /// default and the engine's model, or gamma-encoded sRGB, as CSS,
+    /// Canvas 2D and PDF specify. Set once for the whole scene, before
+    /// anything is drawn: afterwards it is [`EncodeError::BlendSpaceTooLate`].
+    pub fn set_blend_space(&mut self, space: BlendSpace) -> Result<(), EncodeError> {
+        if !self.scene.is_empty() && self.scene.blend_space() != space {
+            return Err(EncodeError::BlendSpaceTooLate);
+        }
+        self.scene.set_blend_space(space);
+        Ok(())
     }
 
     /// The scene being built, for inspection mid-encode.

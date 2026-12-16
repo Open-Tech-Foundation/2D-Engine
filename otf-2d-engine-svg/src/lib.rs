@@ -32,6 +32,11 @@
 //! CMYK and spot colours are written as their sRGB values: CMYK by the
 //! naive formula, a spot as the alternate its producer supplied.
 //!
+//! SVG composites in sRGB, so a scene that declares
+//! [`BlendSpace::Srgb`](otf_2d_engine_scene::BlendSpace::Srgb) (D-100) is
+//! drawn by a viewer as the engine draws it. A linear-light scene, the
+//! default, differs in a viewer wherever it is translucent.
+//!
 //! Anything SVG 1.1 cannot express is an [`SvgError`], never dropped: a
 //! blend mode, overprint, an image paint, different start and end caps, a
 //! focal point outside its circle, a colour glyph, a tag's structure role

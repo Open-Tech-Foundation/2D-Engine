@@ -721,6 +721,15 @@ impl<'a> ResolvedScene<'a> {
         self.scene().unit()
     }
 
+    /// Where the scene's colours mix (D-100). A writer whose format
+    /// composites in gamma-encoded sRGB, as SVG and PDF do, maps a
+    /// [`BlendSpace::Srgb`](crate::BlendSpace::Srgb) scene exactly; a
+    /// linear-light scene differs there wherever it is translucent.
+    #[inline]
+    pub fn blend_space(&self) -> crate::BlendSpace {
+        self.scene().blend_space()
+    }
+
     /// The unit, if it is a physical one. [`UnitRequired`] for
     /// [`SceneUnit::Logical`], which a vector writer cannot size.
     pub fn physical_unit(&self) -> Result<SceneUnit, UnitRequired> {

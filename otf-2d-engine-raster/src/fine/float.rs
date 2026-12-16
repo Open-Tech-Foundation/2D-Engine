@@ -15,7 +15,7 @@
 //! multiply-add, so neither the kernel choice nor the thread schedule can
 //! change a bit. A vectorised kernel is later work, measured against this one.
 
-use otf_2d_engine_color::{Color, ColorSpace, f32_to_alpha8, linear_to_srgb8};
+use otf_2d_engine_color::{BlendSpace, Color, f32_to_alpha8, linear_to_srgb8};
 
 use super::{
     FineStats, GradientPaint, ImagePaint, ShadowPaint, Simd, Window, count, dispatch_bands,
@@ -45,8 +45,13 @@ pub struct FloatSolid {
 impl FloatSolid {
     /// Converts `color` to sRGB primaries without clamping.
     pub fn new(color: Color) -> FloatSolid {
+        FloatSolid::in_space(color, BlendSpace::LinearLight)
+    }
+
+    /// The same, for a pipeline blending in `space` (D-100).
+    pub fn in_space(color: Color, space: BlendSpace) -> FloatSolid {
         FloatSolid {
-            color: color.convert_to(ColorSpace::Srgb).to_premul(),
+            color: space.premul(color),
         }
     }
 }
@@ -315,12 +320,47 @@ pub fn composite_layer_f32(
 /// pixel clamped into sRGB and premultiplied range, then written as the
 /// target's bytes (D-32) — the one rounding the `f32` pipeline makes on the
 /// way to an 8-bit target. `source` holds packed
-/// [`PixelFormat::Rgba32FPremul`] rows.
+/// [`PixelFormat::Rgba32FPremul`] rows in linear light.
 pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
+    encode_f32_in(source, target, BlendSpace::LinearLight);
+}
+
+/// [`encode_f32`] for a picture blended in `space` (D-100). Into an 8-bit
+/// target an sRGB picture's values are the bytes, scaled; into a float
+/// target, whose pixels are linear light whatever the scene's space, they
+/// are decoded, extended values kept.
+pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpace) {
     let format = target.format();
     if format.is_float() {
+        if space == BlendSpace::LinearLight {
+            return;
+        }
+        let width = target.width() as usize;
+        for y in 0..target.height() {
+            let start = y as usize * width * PIXEL;
+            let (Some(source), Some(row)) =
+                (source.get(start..start + width * PIXEL), target.row_mut(y))
+            else {
+                continue;
+            };
+            let pairs = source
+                .as_chunks::<PIXEL>()
+                .0
+                .iter()
+                .zip(row.as_chunks_mut::<PIXEL>().0);
+            for (source, out) in pairs {
+                let linear = space.to_linear_premul(load(source));
+                for (channel, value) in linear.iter().enumerate() {
+                    out[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+                }
+            }
+        }
         return;
     }
+    let encode: fn(f32) -> u8 = match space {
+        BlendSpace::LinearLight => linear_to_srgb8,
+        BlendSpace::Srgb => f32_to_alpha8,
+    };
     let order = format.channel_order();
     let width = target.width() as usize;
     for y in 0..target.height() {
@@ -341,7 +381,7 @@ pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
             let channel = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, a) };
             let rgb = [channel(r), channel(g), channel(b)];
             for (channel, &slot) in order.iter().enumerate() {
-                out[slot] = linear_to_srgb8(rgb[channel]);
+                out[slot] = encode(rgb[channel]);
             }
             out[3] = f32_to_alpha8(a);
         }

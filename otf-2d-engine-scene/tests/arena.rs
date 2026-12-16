@@ -411,6 +411,35 @@ fn a_foreign_header_is_rejected() {
         Scene::from_bytes(&wrong_unit),
         Err(SceneDecodeError::UnknownUnit(200))
     );
+
+    let mut wrong_space = good.clone();
+    wrong_space[21] = 2;
+    assert_eq!(
+        Scene::from_bytes(&wrong_space),
+        Err(SceneDecodeError::UnknownBlendSpace(2))
+    );
+}
+
+/// D-100: the blend space is header byte 21, zero for linear light, so a
+/// scene that does not declare one serializes as it did before.
+#[test]
+fn the_blend_space_is_one_header_byte() {
+    use otf_2d_engine_scene::{BlendSpace, SceneBuilder};
+
+    let linear = populated().to_bytes();
+    assert_eq!(linear[21], 0);
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(BlendSpace::Srgb).unwrap();
+        sb.finish().unwrap();
+    }
+    let bytes = scene.to_bytes();
+    assert_eq!(bytes[21], 1);
+    assert_eq!(&bytes[22..24], &[0, 0]);
+    let read = Scene::from_bytes(&bytes).unwrap();
+    assert_eq!(read.blend_space(), BlendSpace::Srgb);
+    assert_eq!(read, scene);
 }
 
 #[test]

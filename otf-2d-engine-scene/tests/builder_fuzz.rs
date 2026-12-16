@@ -14,10 +14,10 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend, FillRule,
-    FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId, OverprintMode,
-    Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene, SceneBuilder, ShadowRef,
-    SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
+    BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId,
+    OverprintMode, Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene, SceneBuilder,
+    ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -36,6 +36,8 @@ enum Op {
     },
     /// Interns one of a few spot names, so later spot paints can name it.
     Spot(u8),
+    /// D-100: declare sRGB (`true`) or linear light.
+    Space(bool),
     /// Adds one of three font handles as one of two faces: sometimes new,
     /// sometimes the same again, sometimes a conflict (D-97).
     Font {
@@ -194,6 +196,20 @@ fn stroke(spec: &StrokeSpec) -> StrokeStyle {
 /// on the generated input.
 fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
     let outcome: Result<(), EncodeError> = match op {
+        Op::Space(srgb) => {
+            let space = if *srgb {
+                BlendSpace::Srgb
+            } else {
+                BlendSpace::LinearLight
+            };
+            let allowed = sb.scene().is_empty() || sb.scene().blend_space() == space;
+            let result = sb.set_blend_space(space);
+            assert_eq!(result.is_ok(), allowed, "set_blend_space({space:?})");
+            if result.is_ok() {
+                assert_eq!(sb.scene().blend_space(), space);
+            }
+            result
+        }
         Op::Spot(name) => sb
             .spot(["Gold", "PANTONE 185 C", "Varnish", ""][*name as usize % 4])
             .map(|_| ()),
@@ -418,6 +434,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 overprint,
             }),
         any::<u8>().prop_map(Op::Spot),
+        any::<bool>().prop_map(Op::Space),
         (any::<u8>(), any::<u8>()).prop_map(|(font, face)| Op::Font { font, face }),
         (arb_stroke(), arb_affine(), arb_paint(), arb_path()).prop_map(
             |(style, transform, paint, path)| Op::Stroke {
@@ -498,6 +515,7 @@ fn assert_sound(scene: &Scene) {
     // `from_bytes` runs the full handle validation, so a round trip is the
     // strongest structural check available without stage 2 existing yet.
     let decoded = Scene::from_bytes(&scene.to_bytes()).expect("a built scene must validate");
+    assert_eq!(decoded.blend_space(), scene.blend_space());
     assert_eq!(decoded.content_hash(), scene.content_hash());
     for layer in scene.layers() {
         assert_ne!(layer.pop_tag, NO_REF, "a layer was left open");

@@ -28,6 +28,8 @@ pub use handles::{
     FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef,
     ShadowRef, SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
+/// Where a scene's colours mix (D-100), from `otf-2d-engine-color`.
+pub use otf_2d_engine_color::BlendSpace;
 pub use records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,

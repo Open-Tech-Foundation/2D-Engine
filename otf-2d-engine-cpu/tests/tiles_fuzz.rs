@@ -7,7 +7,8 @@
 //! gradients, images, glyph runs, box shadows, translucent layers with path
 //! clips — at
 //! fractional positions, some reaching off the surface. The render varies
-//! too: surface size, tile geometry, pipeline, target format and threads.
+//! too: surface size, tile geometry, pipeline, target format, threads, and
+//! the scene's blend space (D-100).
 //!
 //! The property: every window's pixels inside the surface are the whole
 //! render's bytes there, and its pixels outside are the base colour.
@@ -20,8 +21,8 @@ use otf_2d_engine_cpu::{CpuRenderer, ImageView, Pipeline, PixelFormat, RenderPar
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions,
-    ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -216,10 +217,11 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
 }
 
 /// Builds what the builder accepts of `ops`.
-fn scene(ops: &[Op]) -> Scene {
+fn scene(ops: &[Op], space: BlendSpace) -> Scene {
     let mut scene = Scene::with_unit(SceneUnit::Pixel);
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(space).expect("before any draw");
         let font = &fonts_used()[0];
         sb.add_font(
             FontRef::new(0),
@@ -388,8 +390,10 @@ proptest! {
         ]),
         threaded in any::<bool>(),
         shift in (0.0..1.0f64, 0.0..1.0f64),
+        srgb in any::<bool>(),
     ) {
-        let scene = scene(&ops);
+        let space = if srgb { BlendSpace::Srgb } else { BlendSpace::LinearLight };
+        let scene = scene(&ops, space);
         let pixels = picture();
         let views = [ImageView::new(&pixels, 6, 5, PixelFormat::Rgba8Premul)];
         let pool = ScopedPool::new(3);

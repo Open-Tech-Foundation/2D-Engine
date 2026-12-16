@@ -33,9 +33,9 @@ pub use binning::{BinStats, Binner, SurfaceSize, TileBins, TileEntry, TileGeomet
 pub use fine::{
     FineStats, FineTables, FloatSolid, GradientGeometry, GradientPaint, GradientStop, ImageEdge,
     ImagePaint, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT, ShadowPaint, Simd, SolidPaint,
-    composite_layer, composite_layer_f32, encode_f32, float_pixel_at, render_gradient,
-    render_gradient_f32, render_image, render_image_f32, render_shadow, render_shadow_f32,
-    render_solid, render_solid_f32, render_solid_masked, render_solid_paint,
+    composite_layer, composite_layer_f32, encode_f32, encode_f32_in, float_pixel_at,
+    render_gradient, render_gradient_f32, render_image, render_image_f32, render_shadow,
+    render_shadow_f32, render_solid, render_solid_f32, render_solid_masked, render_solid_paint,
 };
 pub use flatten::{DEFAULT_TOLERANCE, Flattener, clip_segment, clip_segments};
 pub use glyph::{FontRegistry, GlyphError, GlyphOutlines, OutlineSink, RawPath};

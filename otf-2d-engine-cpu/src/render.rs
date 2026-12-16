@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_cache::{CacheBudgets, CacheStats};
-use otf_2d_engine_color::{CmykConversion, Color, ColorSpace, linear_to_srgb8};
+use otf_2d_engine_color::{BlendSpace, CmykConversion, Color, ColorSpace, linear_to_srgb8};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
@@ -12,7 +12,7 @@ use otf_2d_engine_raster::{
     GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
     PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment,
     ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize,
-    TargetMut, clip_segments, composite_layer, composite_layer_f32, encode_f32, render_gradient,
+    TargetMut, clip_segments, composite_layer, composite_layer_f32, encode_f32_in, render_gradient,
     render_gradient_f32, render_image, render_image_f32, render_shadow, render_shadow_f32,
     render_solid_f32, render_solid_masked, render_solid_paint,
 };
@@ -38,7 +38,11 @@ pub struct CpuBackend {
     clipped: Vec<Segment>,
     binner: Binner,
     striper: Striper,
+    /// The tables for the scene being drawn, and the other space's, kept
+    /// so a change of space between frames swaps rather than rebuilds them
+    /// (D-100).
     tables: FineTables,
+    other_tables: alloc::boxed::Box<FineTables>,
     /// The current gradient's stops, prepared. Reused across draws, so a
     /// gradient costs no allocation once it has grown (I-9).
     stops: Vec<GradientStop>,
@@ -76,6 +80,7 @@ impl CpuBackend {
             binner: Binner::default(),
             striper: Striper::default(),
             tables: FineTables::new(),
+            other_tables: alloc::boxed::Box::new(FineTables::for_space(BlendSpace::Srgb)),
             stops: Vec::new(),
             shadows: alloc::boxed::Box::default(),
             mask: alloc::boxed::Box::default(),
@@ -119,9 +124,16 @@ impl CpuBackend {
     }
 
     /// The transfer-function tables, for encoding colours the same way the
-    /// renderer does.
+    /// renderer does: those of the last scene's blend space.
     pub fn tables(&self) -> &FineTables {
         &self.tables
+    }
+
+    /// Makes [`CpuBackend::tables`] the tables for `space`.
+    fn use_space(&mut self, space: BlendSpace) {
+        if self.tables.space() != space {
+            core::mem::swap(&mut self.tables, &mut *self.other_tables);
+        }
     }
 
     /// Bytes held across frames by the workspaces of stages 3 to 6.
@@ -480,6 +492,7 @@ impl CpuBackend {
             ) else {
                 continue;
             };
+            let image = image.with_space(self.tables.space());
             let fine = if float {
                 render_image_f32(target, &strips, &image, mask, simd, params.threads)
             } else {
@@ -718,10 +731,16 @@ impl RasterBackend for CpuBackend {
 
         stats.pipeline = choose_pipeline(params, target.format(), resolved.scene())?;
         stats.draws_culled = resolved.stats().culled;
-        if stats.pipeline == Pipeline::F32 && !target.format().is_float() {
+        let space = resolved.scene().blend_space();
+        self.use_space(space);
+        if stats.pipeline == Pipeline::F32
+            && (!target.format().is_float() || space != BlendSpace::LinearLight)
+        {
             // An 8-bit target under the f32 pipeline: draw into a float
             // working buffer, kept across frames, and encode it once at the
-            // end (D-87).
+            // end (D-87). So too a float target when the scene blends in
+            // sRGB: its pixels are linear light, so the picture is decoded
+            // into it at the end (D-100).
             let mut work = core::mem::take(&mut self.layers.float_work);
             let len = target.width() as usize
                 * target.height() as usize
@@ -739,7 +758,7 @@ impl RasterBackend for CpuBackend {
                 };
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
-            encode_f32(&work, target);
+            encode_f32_in(&work, target, space);
             self.layers.float_work = work;
         } else {
             self.draw_all(resolved, target, params, simd, &mut stats);
@@ -1279,7 +1298,7 @@ fn paint_strips(
         DrawPaint::Solid(color) if float => render_solid_f32(
             target,
             strips,
-            &FloatSolid::new(color),
+            &FloatSolid::in_space(color, tables.space()),
             mask,
             simd,
             params.threads,
@@ -1319,7 +1338,8 @@ fn paint_strips(
                 }),
                 stops,
             );
-            match GradientPaint::new(geometry, extend, transform, stops, target.format()) {
+            let gradient = GradientPaint::new(geometry, extend, transform, stops, target.format());
+            match gradient.map(|gradient| gradient.with_space(tables.space())) {
                 Some(gradient) if float => {
                     render_gradient_f32(target, strips, &gradient, mask, simd, params.threads)
                 }
@@ -1359,7 +1379,8 @@ fn paint_strips(
                 .and_then(|images| images.image(image))
                 .and_then(|view| {
                     ImagePaint::new(view, transform, sampling, alpha, edge, target.format())
-                });
+                })
+                .map(|paint| paint.with_space(tables.space()));
             match paint {
                 Some(paint) if float => {
                     render_image_f32(target, strips, &paint, mask, simd, params.threads)
