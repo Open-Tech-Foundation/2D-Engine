@@ -85,6 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- cpu's and draw's dev-dependencies on sibling crates are path-only again.
+  The release bump had given them a version, which keeps a dev-dependency
+  in the published manifest, so draw's first 0.3.0 publish needed cpu 0.3.0
+  on crates.io before cpu was released, and stopped there. The release
+  tool's bump now leaves a path-only dev-dependency alone.
+
 - The CPU renderer panicked (`i64` overflow) on a glyph whose origin was
   finite but far off the surface, such as a text box at `x = 1e30`. A glyph
   more than 2^53 pixels from the origin is now off the surface and draws
