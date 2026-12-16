@@ -411,6 +411,9 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
     let mut hand = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut hand);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         sb.add_font(FontRef::new(0), identity(&font)).expect("font");
         let variations = sb.intern_variations(&[400.0, 100.0]).expect("intern");
         for run in layout.lines.iter().flat_map(|line| &line.runs) {

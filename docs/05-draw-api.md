@@ -181,6 +181,13 @@ How steps map onto `SceneBuilder`:
 | `Ink::Cmyk`, `Ink::Spot`, `overprint` | `PaintColor::Process(Cmyk)`, `PaintColor::Spot` with the name interned, `fill_with` / `stroke_with` and `DrawOptions::overprint` |
 | `Group` | `push_layer` with its transform and clip |
 
+**Compositing** is Canvas 2D's and CSS's: `build` declares
+`BlendSpace::Srgb` on the scene (D-100), so translucent paint, layer
+opacity and antialiased edges blend in gamma-encoded sRGB, as a browser
+draws them. A scene that already holds content blending in linear light is
+refused before anything is added (`EncodeError::BlendSpaceTooLate`); a
+fresh scene, or one another drawing built, takes it as it is.
+
 **Errors** carry the path to the bad field, so a JS caller sees
 `steps[3].font.size: must be greater than 0`.
 
@@ -372,6 +379,25 @@ revisited before the crate is published.
   sizes, `small-caps`, system fonts and CSS-wide keywords are errors.
 - **Limits:** `Limits::text`, 10,000 characters per box, counts
   characters, not bytes.
+
+### Settled after DA.4: sRGB compositing (2026-12-17)
+
+- **A drawing composites in sRGB** (D-100): the API is a Canvas
+  alternative, and Canvas 2D and CSS specify gamma-encoded compositing.
+  60% white over black is 153, as in a browser, not linear light's 203;
+  dark text on a light background has a browser's weight.
+- **Appending keeps one space per scene.** The space is the scene's, set
+  before anything is drawn, so `build` into a scene that already holds
+  linear-light content is an error and adds nothing, as a font conflict
+  is. Two drawings built into one scene share it.
+- **Goldens regenerated** when this landed: `draw_ellipse_and_line`,
+  `draw_group_clip_opacity`, `draw_image_radius_opacity`,
+  `draw_opacity_and_rotation`, `draw_path_gradients`, `draw_rect_radius`,
+  `draw_svg_paths_and_css_colours`, and every text golden
+  (`text_alignment`, `text_fallback`, `text_max_lines_ellipsis`,
+  `text_rtl`, `text_style`, `text_tamil`, `text_wrapping`). Each differs
+  on antialiased edges and translucent paint only; `draw_background_gradient`
+  and `draw_image_fits`, opaque with axis-aligned edges, are unchanged.
 
 ## 7. Tests
 

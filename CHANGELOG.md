@@ -72,6 +72,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `otf-2d-engine-draw` composites as Canvas 2D and CSS do: `build`
+  declares `BlendSpace::Srgb` on the scene (D-100), so translucent paint,
+  layer opacity and antialiased edges match a browser, and text has a
+  browser's weight. Building into a scene that already holds linear-light
+  content is refused with `EncodeError::BlendSpaceTooLate`, adding nothing.
+  Regenerated goldens: `draw_ellipse_and_line`, `draw_group_clip_opacity`,
+  `draw_image_radius_opacity`, `draw_opacity_and_rotation`,
+  `draw_path_gradients`, `draw_rect_radius`,
+  `draw_svg_paths_and_css_colours`, `text_alignment`, `text_fallback`,
+  `text_max_lines_ellipsis`, `text_rtl`, `text_style`, `text_tamil` and
+  `text_wrapping`; `draw_background_gradient` and `draw_image_fits` are
+  unchanged.
+
 - **Breaking:** the scene byte format is version 6, with a new arena buffer
   for box shadows (D-99) and the blend space in header byte 21 (D-100).
   Scenes saved by version 5 are refused with `UnsupportedVersion`; rebuild
