@@ -594,7 +594,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "otf-2d-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-cache",
  "otf-2d-engine-color",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-bench"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "otf-2d-engine-color",
@@ -619,11 +619,11 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-cache"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "otf-2d-engine-color"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "static_assertions",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-cpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-cache",
  "otf-2d-engine-color",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-draw"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-cpu",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-geom"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "static_assertions",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-raster"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-geom",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-scene"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-geom",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-svg"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-geom",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "otf-2d-engine-testing"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-raster",
  "png 0.18.1",
