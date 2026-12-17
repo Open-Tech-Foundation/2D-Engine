@@ -113,6 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again, so cargo kept them in the published manifest and draw needed cpu
   0.4.0 on crates.io first. They are path-only again, which cargo drops on
   publish.
+- The release workflow runs release tool v0.46.0, whose version bump leaves
+  path-only dev-dependencies without a version, so the next release bump
+  does not undo the fix above.
 
 ## [0.3.0] - 2026-12-16
 
