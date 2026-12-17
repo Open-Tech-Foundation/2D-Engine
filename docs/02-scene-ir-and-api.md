@@ -89,8 +89,13 @@ pub struct Scene {
     /// Content tags: role, ID, alt and lang as runs of `text` (§5, D-65).
     /// Opened and closed by `BeginTag`/`EndTag` entries in `tags` (D-80).
     content_tags: Vec<ContentTagDesc>,
+    /// Box shadows: box, corner radii, offset, blur, spread, inset (D-99).
+    shadows:    Vec<ShadowDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
+    /// Where colours mix: linear light, or sRGB as CSS, Canvas 2D and PDF
+    /// specify. Set once, before anything is drawn (D-100).
+    blend_space: BlendSpace,
 }
 
 /// What one coordinate unit means. Set once per scene, never per draw.
@@ -394,6 +399,30 @@ impl<'a> SceneBuilder<'a> {
     pub fn intern_transform(&mut self, transform: Affine)
         -> Result<TransformRef, EncodeError>;
 
+    // ---- Blend space ----
+
+    /// Where the scene's colours mix (D-100): `BlendSpace::LinearLight`,
+    /// the default, or `BlendSpace::Srgb` for content whose specification
+    /// composites in gamma-encoded sRGB (CSS, Canvas 2D, PDF). Once per
+    /// scene, before anything is drawn: `EncodeError::BlendSpaceTooLate`
+    /// after. Header byte 21 of the byte format.
+    pub fn set_blend_space(&mut self, space: BlendSpace) -> Result<(), EncodeError>;
+
+    // ---- Box shadows ----
+
+    /// One shadow of a CSS `box-shadow` list, in a solid colour (D-99):
+    /// the box blurred with σ = blur / 2, seen only outside the box (or,
+    /// inset, only inside it). A list draws each shadow as its own item,
+    /// the last first. A non-finite value, an inverted box, or a negative
+    /// radius or blur is `EncodeError::InvalidShadow`; a zero-size box is
+    /// allowed.
+    pub fn box_shadow(
+        &mut self,
+        shadow:    &BoxShadow,
+        transform: Affine,
+        color:     PaintColor,
+    ) -> Result<(), EncodeError>;
+
     // ---- Layers ----
 
     pub fn push_layer(
@@ -633,6 +662,9 @@ impl<B: RasterBackend> Renderer<B> {
 }
 
 pub struct RenderParams {
+    /// The surface. The target is all of it, or a window onto it: a
+    /// target with an origin (`TargetMut::with_origin`) shows the device
+    /// pixels from there, byte for byte as a whole render would (D-98).
     pub width:      u32,
     pub height:     u32,
     pub base_color: Color,
@@ -750,6 +782,9 @@ The public, stable way for outside projects to read a scene (D-61). It lives in 
 ```rust
 impl<'a> ResolvedScene<'a> {
     pub fn unit(&self) -> SceneUnit;
+    /// Linear light or sRGB (D-100): a writer whose format composites in
+    /// sRGB maps an sRGB scene exactly.
+    pub fn blend_space(&self) -> BlendSpace;
     /// Errors with `UnitRequired` for `Logical`.
     pub fn physical_unit(&self) -> Result<SceneUnit, UnitRequired>;
     /// Draw items in paint order: draws, layer boundaries, content tags.
@@ -771,6 +806,8 @@ pub enum DrawItem<'a> {
     Stroke { style: StrokeView<'a>, path: PathView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
     Glyphs { run: GlyphRunView<'a>, transform: Affine, paint: Paint, clip: ClipView<'a>, overprint: Option<OverprintMode> },
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
+    /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
+    Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
     BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
@@ -822,6 +859,8 @@ pub struct RegionParams<'p> {
 ```
 
 The image covers exactly `region`, so the writer places it with one transform. Output is premultiplied and transparent where nothing was drawn.
+
+A box shadow needs no region: `otf_2d_engine_raster::shadow_mask(&shadow, scale, max_pixels)` renders the one shadow's density, before the box clips it, as an 8-bit mask over its extent at `scale` pixels per unit (D-99). A writer embeds it as an image's soft mask, in the shadow's colour, under its own clip (outside the box, or inside it for an inset shadow), so the box's edge stays a vector path: what Chrome does when it prints a shadow. The mask is the function the renderer evaluates, so the two agree.
 
 ### CPU target
 

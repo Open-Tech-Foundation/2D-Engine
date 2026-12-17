@@ -85,6 +85,9 @@ fn everything() -> ResolveParams {
     ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 1e4, 1e4)).without_culling()
 }
 
+#[path = "../../otf-2d-engine-cpu/tests/support/tiles.rs"]
+mod tiles;
+
 fn render(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
     let mut pixmap = Pixmap::new(width, height, PixelFormat::Rgba8Premul);
     let mut params = RenderParams::new(width, height);
@@ -102,6 +105,9 @@ fn golden(width: u32, height: u32, steps: Vec<Step>) -> Result<Image, String> {
     drawing.background = Some(Color::WHITE.into());
     drawing.steps = steps;
     let scene = built(&drawing).map_err(|e| e.to_string())?;
+    let mut params = RenderParams::new(width, height);
+    params.fonts = Some(collection());
+    tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)?;
     Image::from_rgba8(width, height, render(&scene, width, height)).map_err(|e| e.to_string())
 }
 
@@ -405,6 +411,9 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
     let mut hand = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut hand);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         sb.add_font(FontRef::new(0), identity(&font)).expect("font");
         let variations = sb.intern_variations(&[400.0, 100.0]).expect("intern");
         for run in layout.lines.iter().flat_map(|line| &line.runs) {

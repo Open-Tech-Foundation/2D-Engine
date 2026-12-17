@@ -13,10 +13,10 @@
 //! and links only to its own IDs and to `data:` images.
 
 use otf_2d_engine_color::{BlendMode, Color};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Size};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions,
-    ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
@@ -67,6 +67,14 @@ enum Op {
         skew: f32,
         variations: Vec<f32>,
         transform: [f64; 6],
+    },
+    /// A box shadow (D-99): box, radii, offset, blur, spread, any of them
+    /// out of range.
+    Shadow {
+        values: [f64; 12],
+        inset: bool,
+        transform: [f64; 6],
+        alpha: u8,
     },
 }
 
@@ -143,6 +151,24 @@ fn text() -> impl Strategy<Value = Option<String>> {
     ])
 }
 
+/// Boxed: in a debug build the nested strategy would otherwise sit whole on
+/// the test thread's stack, and twelve values tip it over.
+fn shadow() -> BoxedStrategy<Op> {
+    (
+        prop::collection::vec(prop_oneof![12 => -40.0f64..240.0, 1 => any::<f64>()], 12),
+        any::<bool>(),
+        transform(),
+        any::<u8>(),
+    )
+        .prop_map(|(values, inset, transform, alpha)| Op::Shadow {
+            values: values.try_into().expect("twelve"),
+            inset,
+            transform,
+            alpha,
+        })
+        .boxed()
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (any::<bool>(), transform(), paint(), path())
@@ -171,6 +197,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(ids, size, bold, skew, variations, transform)| Op::Glyphs {
                 ids, size, bold, skew, variations, transform,
             }),
+        2 => shadow(),
     ]
 }
 
@@ -407,6 +434,27 @@ fn scene(ops: &[Op]) -> Scene {
                         options,
                         None,
                     );
+                }
+                Op::Shadow {
+                    values,
+                    inset,
+                    transform,
+                    alpha,
+                } => {
+                    let [x0, y0, w, h, tl, tr, br, bl, dx, dy, blur, spread] = *values;
+                    let shadow = BoxShadow {
+                        offset: Vec2::new(dx / 4.0, dy / 4.0),
+                        // Radii and blur mostly small, sometimes negative.
+                        blur: blur / 4.0,
+                        spread: spread / 8.0,
+                        inset: *inset,
+                        ..BoxShadow::new(
+                            Rect::new(x0, y0, x0 + w, y0 + h),
+                            RectRadii::new(tl / 4.0, tr / 4.0, br / 4.0, bl / 4.0),
+                        )
+                    };
+                    let color = Color::from_srgb8(0, 0, 0, *alpha);
+                    let _ = sb.box_shadow(&shadow, Affine::new(*transform), color.into());
                 }
             }
         }

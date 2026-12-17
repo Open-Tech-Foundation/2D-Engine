@@ -5,6 +5,9 @@
 //! vector writer. There is no current colour, transform or path: every step
 //! carries its own style, and groups are the only nesting.
 //!
+//! A drawing composites as Canvas 2D and CSS do, in gamma-encoded sRGB:
+//! [`build`] declares `BlendSpace::Srgb` on the scene (D-100).
+//!
 //! ```
 //! use otf_2d_engine_draw::{build, Color, Drawing, Limits, Radius, Resources, Step, Stroke, Style};
 //! use otf_2d_engine_scene::Scene;

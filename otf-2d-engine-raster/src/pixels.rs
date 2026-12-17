@@ -84,6 +84,10 @@ impl core::fmt::Display for TargetError {
 impl core::error::Error for TargetError {}
 
 /// A borrowed, strided pixel buffer.
+///
+/// By default the buffer is the whole surface: its pixel `(0, 0)` is device
+/// pixel `(0, 0)`. [`TargetMut::with_origin`] makes it a window onto a
+/// larger surface instead (D-98).
 #[derive(Debug)]
 pub struct TargetMut<'a> {
     data: &'a mut [u8],
@@ -91,6 +95,7 @@ pub struct TargetMut<'a> {
     height: u32,
     stride: usize,
     format: PixelFormat,
+    origin: Option<(i32, i32)>,
 }
 
 impl<'a> TargetMut<'a> {
@@ -138,7 +143,30 @@ impl<'a> TargetMut<'a> {
             height,
             stride,
             format,
+            origin: None,
         })
+    }
+
+    /// Makes the target a window onto a larger surface: its top-left pixel
+    /// is device pixel `(x, y)`, and it shows the `width × height` device
+    /// pixels from there (D-98).
+    ///
+    /// Everything is still computed in device space, so a window renders
+    /// exactly the bytes of the same region of a render of the whole
+    /// surface. The origin may be negative, and the window may reach past
+    /// the surface's edges; what lies outside the surface is the base
+    /// colour.
+    #[must_use]
+    pub fn with_origin(mut self, x: i32, y: i32) -> TargetMut<'a> {
+        self.origin = Some((x, y));
+        self
+    }
+
+    /// The device pixel at the target's top-left, when it is a window onto
+    /// a larger surface; `None` when it is the whole surface.
+    #[inline]
+    pub fn origin(&self) -> Option<(i32, i32)> {
+        self.origin
     }
 
     #[inline]
@@ -186,7 +214,9 @@ impl<'a> TargetMut<'a> {
     /// Fills the whole target with one colour, encoded for its format.
     pub fn clear(&mut self, color: otf_2d_engine_color::Color, tables: &FineTables) {
         if self.format.is_float() {
-            let bytes = float_pixel(color);
+            // In the tables' space: a float target being drawn into holds
+            // the values the pipeline blends (D-100).
+            let bytes = float_bytes(tables.space().premul(color));
             for y in 0..self.height {
                 let Some(row) = self.row_mut(y) else { continue };
                 for pixel in row.as_chunks_mut::<16>().0 {
@@ -208,9 +238,15 @@ impl<'a> TargetMut<'a> {
 /// A colour as one [`PixelFormat::Rgba32FPremul`] pixel: converted to sRGB
 /// primaries without clamping, premultiplied, native-endian.
 pub fn float_pixel(color: otf_2d_engine_color::Color) -> [u8; 16] {
-    let premul = color
-        .convert_to(otf_2d_engine_color::ColorSpace::Srgb)
-        .to_premul();
+    float_bytes(
+        color
+            .convert_to(otf_2d_engine_color::ColorSpace::Srgb)
+            .to_premul(),
+    )
+}
+
+/// Premultiplied values as one [`PixelFormat::Rgba32FPremul`] pixel.
+fn float_bytes(premul: [f32; 4]) -> [u8; 16] {
     let mut bytes = [0u8; 16];
     for (channel, value) in premul.iter().enumerate() {
         bytes[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
@@ -225,8 +261,7 @@ pub fn encode_color(
     format: PixelFormat,
     tables: &FineTables,
 ) -> [u8; 4] {
-    let srgb = color.convert_to(otf_2d_engine_color::ColorSpace::Srgb);
-    let premul = srgb.to_premul();
+    let premul = tables.space().premul(color);
     let mut bytes = [0u8; 4];
     let order = format.channel_order();
     for (channel, &slot) in order.iter().enumerate() {

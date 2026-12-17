@@ -1,0 +1,445 @@
+//! The render origin's fuzz target (D-98): random scenes, rendered whole and
+//! through random windows, must agree byte for byte.
+//!
+//! Proptest, as the other fuzz targets are (`otf-2d-engine-scene/tests/
+//! builder_fuzz.rs`, `otf-2d-engine-svg/tests/fuzz.rs`). The scenes mix
+//! every draw kind — fills either rule, strokes with joins, caps and dashes,
+//! gradients, images, glyph runs, box shadows, translucent layers with path
+//! clips — at
+//! fractional positions, some reaching off the surface. The render varies
+//! too: surface size, tile geometry, pipeline, target format, threads, and
+//! the scene's blend space (D-100).
+//!
+//! The property: every window's pixels inside the surface are the whole
+//! render's bytes there, and its pixels outside are the base colour.
+
+mod support;
+
+use otf_2d_engine_color::{BlendMode, Color};
+use otf_2d_engine_cpu::otf_fonts_core::Font;
+use otf_2d_engine_cpu::{CpuRenderer, ImageView, Pipeline, PixelFormat, RenderParams};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_raster::TileGeometry;
+use otf_2d_engine_scene::{
+    BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+};
+use otf_2d_engine_testing::fonts;
+use otf_2d_engine_testing::pool::ScopedPool;
+use proptest::prelude::*;
+
+use support::tiles;
+
+#[derive(Debug, Clone)]
+enum Op {
+    Fill {
+        even_odd: bool,
+        transform: [f64; 6],
+        paint: PaintSpec,
+        path: Vec<(u8, f64, f64)>,
+    },
+    Stroke {
+        width: f32,
+        join: u8,
+        caps: u8,
+        dash: Option<Vec<f32>>,
+        transform: [f64; 6],
+        paint: PaintSpec,
+        path: Vec<(u8, f64, f64)>,
+    },
+    Push {
+        alpha: f32,
+        clip: Option<Vec<(u8, f64, f64)>>,
+    },
+    Pop,
+    Image {
+        transform: [f64; 6],
+        nearest: bool,
+        alpha: f32,
+    },
+    Glyphs {
+        ids: Vec<u32>,
+        size: f32,
+        transform: [f64; 6],
+    },
+    /// A box shadow (D-99): box, radii, offset, blur and spread.
+    Shadow {
+        rect: (f64, f64, f64, f64),
+        radii: [f64; 4],
+        shape: (f64, f64, f64, f64),
+        inset: bool,
+        transform: [f64; 6],
+        color: [u8; 4],
+    },
+}
+
+#[derive(Debug, Clone)]
+enum PaintSpec {
+    Solid([u8; 4]),
+    Linear((f64, f64), (f64, f64), [u8; 4], u8),
+    Radial((f64, f64), f64, [u8; 4], u8),
+}
+
+/// Coordinates mostly on the surface, at any fraction of a pixel, and now
+/// and then well off it.
+fn coordinate() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        8 => -8.0..72.0f64,
+        1 => -500.0..500.0f64,
+    ]
+}
+
+fn transform() -> impl Strategy<Value = [f64; 6]> {
+    prop_oneof![
+        3 => Just([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        2 => (-20.0..20.0f64, -20.0..20.0f64).prop_map(|(x, y)| [1.0, 0.0, 0.0, 1.0, x, y]),
+        2 => (0.2..3.0f64, -3.2..3.2f64, -30.0..30.0f64, -30.0..30.0f64)
+            .prop_map(|(s, r, x, y)| [s * r.cos(), s * r.sin(), -s * r.sin(), s * r.cos(), x, y]),
+    ]
+}
+
+fn path() -> impl Strategy<Value = Vec<(u8, f64, f64)>> {
+    prop::collection::vec((0u8..5, coordinate(), coordinate()), 1..10)
+}
+
+fn paint() -> impl Strategy<Value = PaintSpec> {
+    let point = || (coordinate(), coordinate());
+    prop_oneof![
+        3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
+        1 => (point(), point(), any::<[u8; 4]>(), 0u8..3)
+            .prop_map(|(a, b, c, e)| PaintSpec::Linear(a, b, c, e)),
+        1 => (point(), 1.0..60.0f64, any::<[u8; 4]>(), 0u8..3)
+            .prop_map(|(c, r, k, e)| PaintSpec::Radial(c, r, k, e)),
+    ]
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => (any::<bool>(), transform(), paint(), path())
+            .prop_map(|(even_odd, transform, paint, path)| Op::Fill { even_odd, transform, paint, path }),
+        3 => (
+            0.1f32..9.0, 0u8..3, 0u8..3,
+            prop::option::of(prop::collection::vec(0.5f32..9.0, 1..4)),
+            transform(), paint(), path(),
+        )
+            .prop_map(|(width, join, caps, dash, transform, paint, path)| Op::Stroke {
+                width, join, caps, dash, transform, paint, path,
+            }),
+        2 => (0.05f32..1.0, prop::option::of(path()))
+            .prop_map(|(alpha, clip)| Op::Push { alpha, clip }),
+        2 => Just(Op::Pop),
+        1 => (transform(), any::<bool>(), 0.1f32..1.0)
+            .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
+        1 => (prop::collection::vec(0u32..300, 1..6), 4.0f32..40.0, transform())
+            .prop_map(|(ids, size, transform)| Op::Glyphs { ids, size, transform }),
+        2 => shadow(),
+    ]
+}
+
+/// Boxed, so the nested strategy stays off a debug build's stack.
+fn shadow() -> BoxedStrategy<Op> {
+    (
+        (coordinate(), coordinate(), 0.0..48.0f64, 0.0..48.0f64),
+        prop::array::uniform4(0.0..20.0f64),
+        (-12.0..12.0f64, -12.0..12.0f64, 0.0..40.0f64, -10.0..10.0f64),
+        any::<bool>(),
+        transform(),
+        any::<[u8; 4]>(),
+    )
+        .prop_map(|(rect, radii, shape, inset, transform, color)| Op::Shadow {
+            rect,
+            radii,
+            shape,
+            inset,
+            transform,
+            color,
+        })
+        .boxed()
+}
+
+fn build_path(spec: &[(u8, f64, f64)]) -> Path {
+    let mut b = PathBuilder::new();
+    let mut started = false;
+    for &(verb, x, y) in spec {
+        let p = Point::new(x, y);
+        match (verb, started) {
+            (0, _) | (_, false) => {
+                b.move_to(p);
+                started = true;
+            }
+            (1, _) => {
+                b.line_to(p);
+            }
+            (2, _) => {
+                b.quad_to(Point::new(y, x), p);
+            }
+            (3, _) => {
+                b.curve_to(Point::new(x, y + 9.0), Point::new(x + 9.0, y), p);
+            }
+            _ => {
+                b.close();
+            }
+        }
+    }
+    b.build()
+}
+
+fn rgba(c: [u8; 4]) -> Color {
+    Color::from_srgb8(c[0], c[1], c[2], c[3])
+}
+
+fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
+    let extend = |e: u8| [Extend::Pad, Extend::Repeat, Extend::Reflect][e as usize % 3];
+    let mut stops = |c: [u8; 4]| {
+        sb.intern_stops(&[
+            ColorStop::new(0.0, rgba(c)),
+            ColorStop::new(0.5, Color::from_srgb8(250, 220, 90, 128)),
+            ColorStop::new(1.0, Color::from_srgb8(c[2], c[0], c[1], 255)),
+        ])
+        .ok()
+    };
+    Some(match *spec {
+        PaintSpec::Solid(c) => Paint::Solid(rgba(c).into()),
+        PaintSpec::Linear(a, b, c, e) => Paint::LinearGradient {
+            start: Point::new(a.0, a.1),
+            end: Point::new(b.0, b.1),
+            stops: stops(c)?,
+            extend: extend(e),
+        },
+        PaintSpec::Radial(center, radius, c, e) => Paint::RadialGradient {
+            center: Point::new(center.0, center.1),
+            radius,
+            focal: None,
+            stops: stops(c)?,
+            extend: extend(e),
+        },
+    })
+}
+
+/// Builds what the builder accepts of `ops`.
+fn scene(ops: &[Op], space: BlendSpace) -> Scene {
+    let mut scene = Scene::with_unit(SceneUnit::Pixel);
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(space).expect("before any draw");
+        let font = &fonts_used()[0];
+        sb.add_font(
+            FontRef::new(0),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .expect("a font");
+        let mut layers = 0;
+        for op in ops {
+            match op {
+                Op::Fill {
+                    even_odd,
+                    transform,
+                    paint,
+                    path,
+                } => {
+                    if let Some(paint) = make_paint(&mut sb, paint) {
+                        let rule = if *even_odd {
+                            FillRule::EvenOdd
+                        } else {
+                            FillRule::NonZero
+                        };
+                        let _ = sb.fill(rule, Affine::new(*transform), &paint, &build_path(path));
+                    }
+                }
+                Op::Stroke {
+                    width,
+                    join,
+                    caps,
+                    dash,
+                    transform,
+                    paint,
+                    path,
+                } => {
+                    if let Some(paint) = make_paint(&mut sb, paint) {
+                        let cap = [Cap::Butt, Cap::Round, Cap::Square][*caps as usize % 3];
+                        let style = StrokeStyle {
+                            width: *width,
+                            join: [Join::Miter { limit: 4.0 }, Join::Round, Join::Bevel]
+                                [*join as usize % 3],
+                            start_cap: cap,
+                            end_cap: cap,
+                            dash: dash.as_ref().map(|p| Dash::new(p, 0.5)),
+                        };
+                        let _ =
+                            sb.stroke(&style, Affine::new(*transform), &paint, &build_path(path));
+                    }
+                }
+                Op::Push { alpha, clip } => {
+                    let clip = clip.as_ref().map(|c| build_path(c));
+                    if sb
+                        .push_layer(BlendMode::SrcOver, *alpha, Affine::IDENTITY, clip.as_ref())
+                        .is_ok()
+                    {
+                        layers += 1;
+                    }
+                }
+                Op::Pop => {
+                    if layers > 0 && sb.pop_layer().is_ok() {
+                        layers -= 1;
+                    }
+                }
+                Op::Shadow {
+                    rect: (x, y, w, h),
+                    radii: [tl, tr, br, bl],
+                    shape: (dx, dy, blur, spread),
+                    inset,
+                    transform,
+                    color,
+                } => {
+                    let shadow = BoxShadow {
+                        offset: Vec2::new(*dx, *dy),
+                        blur: *blur,
+                        spread: *spread,
+                        inset: *inset,
+                        ..BoxShadow::new(
+                            Rect::new(*x, *y, x + w, y + h),
+                            RectRadii::new(*tl, *tr, *br, *bl),
+                        )
+                    };
+                    let _ = sb.box_shadow(&shadow, Affine::new(*transform), rgba(*color).into());
+                }
+                Op::Image {
+                    transform,
+                    nearest,
+                    alpha,
+                } => {
+                    let sampling = if *nearest {
+                        Sampling::Nearest
+                    } else {
+                        Sampling::Bilinear
+                    };
+                    let _ =
+                        sb.draw_image(ImageRef::new(0), Affine::new(*transform), sampling, *alpha);
+                }
+                Op::Glyphs {
+                    ids,
+                    size,
+                    transform,
+                } => {
+                    let glyphs: Vec<Glyph> = ids
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &id)| Glyph {
+                            id,
+                            x: i as f32 * size * 0.6,
+                            y: 30.0,
+                        })
+                        .collect();
+                    let paint = Paint::Solid(Color::from_srgb8(20, 30, 90, 255).into());
+                    let _ = sb.draw_glyphs(
+                        FontRef::new(0),
+                        *size,
+                        Affine::new(*transform),
+                        &paint,
+                        &glyphs,
+                        GlyphOptions::default(),
+                        None,
+                    );
+                }
+            }
+        }
+        while layers > 0 && sb.pop_layer().is_ok() {
+            layers -= 1;
+        }
+        let _ = sb.finish();
+    }
+    scene
+}
+
+fn fonts_used() -> &'static Vec<Font> {
+    static FONTS: std::sync::OnceLock<Vec<Font>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| vec![Font::from_bytes(fonts::bytes(fonts::TRUETYPE_VARIABLE), 0).unwrap()])
+}
+
+/// A 6 × 5 picture with translucent texels.
+fn picture() -> Vec<u8> {
+    (0..30u32)
+        .flat_map(|i| {
+            let a = if i % 4 == 0 { 128 } else { 255 };
+            let c = |v: u32| ((v * a) / 255) as u8;
+            [c(i * 8 % 256), c(255 - i * 8), c(i * 40 % 256), a as u8]
+        })
+        .collect()
+}
+
+/// A window: its origin and size.
+fn window() -> impl Strategy<Value = (i32, i32, u32, u32)> {
+    (-10i32..70, -10i32..70, 1u32..40, 1u32..40)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Every window of a random scene is the whole render's bytes.
+    #[test]
+    fn a_window_is_exactly_the_whole_render_there(
+        ops in prop::collection::vec(op(), 1..10),
+        size in (1u32..64, 1u32..64),
+        windows in prop::collection::vec(window(), 1..5),
+        tile in prop::sample::select(vec![(256u16, 4u16), (16, 2), (7, 3), (64, 8)]),
+        render in prop::sample::select(vec![
+            (Pipeline::Auto, PixelFormat::Rgba8Premul),
+            (Pipeline::Auto, PixelFormat::Bgra8Premul),
+            (Pipeline::F32, PixelFormat::Rgba8Premul),
+            (Pipeline::Auto, PixelFormat::Rgba32FPremul),
+        ]),
+        threaded in any::<bool>(),
+        shift in (0.0..1.0f64, 0.0..1.0f64),
+        srgb in any::<bool>(),
+    ) {
+        let space = if srgb { BlendSpace::Srgb } else { BlendSpace::LinearLight };
+        let scene = scene(&ops, space);
+        let pixels = picture();
+        let views = [ImageView::new(&pixels, 6, 5, PixelFormat::Rgba8Premul)];
+        let pool = ScopedPool::new(3);
+        let mut params = RenderParams::new(size.0, size.1);
+        params.base_color = Color::from_srgb8(250, 248, 240, 255);
+        params.transform = Affine::translate((shift.0, shift.1).into());
+        params.tile = TileGeometry::new(tile.0, tile.1);
+        params.pipeline = render.0;
+        params.images = Some(&views);
+        params.fonts = Some(fonts_used());
+        if threaded {
+            params.threads = Some(&pool);
+        }
+        let format = render.1;
+        let bytes = format.bytes_per_pixel();
+        let mut renderer = CpuRenderer::new();
+        let whole = tiles::render(&mut renderer, &scene, &params, format, None, size.0, size.1)
+            .expect("the whole render");
+        let base = tiles::render(
+            &mut renderer, &scene, &params, format, Some((-100_000, -100_000)), 1, 1,
+        )
+        .expect("the clear");
+
+        for (x, y, width, height) in windows {
+            let tile = tiles::render(
+                &mut renderer, &scene, &params, format, Some((x, y)), width, height,
+            )
+            .expect("the window");
+            for row in 0..height {
+                for column in 0..width {
+                    let (dx, dy) = (x + column as i32, y + row as i32);
+                    let at = (row * width + column) as usize * bytes;
+                    let inside = (0..size.0 as i32).contains(&dx) && (0..size.1 as i32).contains(&dy);
+                    let want = if inside {
+                        let at = (dy as usize * size.0 as usize + dx as usize) * bytes;
+                        &whole[at..at + bytes]
+                    } else {
+                        &base[..]
+                    };
+                    prop_assert_eq!(
+                        &tile[at..at + bytes], want,
+                        "window {}×{} at ({}, {}), device pixel ({}, {})",
+                        width, height, x, y, dx, dy
+                    );
+                }
+            }
+        }
+    }
+}

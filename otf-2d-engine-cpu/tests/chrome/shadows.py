@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Renders the box-shadow references with headless Chrome (D-99).
+
+Each case is one box with no background on a transparent page, so the
+screenshot's alpha channel is the shadow alone. `tests/shadow.rs` draws the
+same cases and compares alpha with these; alpha composites identically in
+any blend space, so the comparison is fair to both.
+
+Run from this directory: `python3 shadows.py [path-to-chrome]`. The cases
+here and in `tests/shadow.rs` must be kept the same.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+# name: (canvas w, h, box x, y, w, h, border-radius, box-shadow)
+CASES = {
+    # Tailwind v4's shadow-sm to shadow-2xl and inset-shadow-sm.
+    "shadow_sm": (256, 224, 80, 56, 96, 64, "12px",
+                  "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)"),
+    "shadow_md": (256, 224, 80, 56, 96, 64, "12px",
+                  "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"),
+    "shadow_lg": (256, 224, 80, 56, 96, 64, "12px",
+                  "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"),
+    "shadow_xl": (256, 224, 80, 56, 96, 64, "12px",
+                  "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)"),
+    "shadow_2xl": (256, 224, 80, 56, 96, 64, "12px", "0 25px 50px -12px rgb(0 0 0 / 0.25)"),
+    "inset_shadow_sm": (256, 224, 80, 56, 96, 64, "12px", "inset 0 2px 4px rgb(0 0 0 / 0.05)"),
+    # Strong enough that the shape, not just the tint, is compared.
+    "inset_strong": (256, 224, 80, 56, 96, 64, "16px",
+                     "inset 0 6px 16px 4px rgb(0 0 0 / 0.7)"),
+    "spread": (256, 224, 80, 56, 96, 64, "4px 24px 40px 0",
+               "0 4px 10px 8px rgb(30 60 200 / 0.8)"),
+    "large_blur": (400, 360, 140, 120, 120, 80, "20px", "0 12px 80px 0 rgb(0 0 0 / 0.9)"),
+    "zero_size": (256, 224, 128, 112, 0, 0, "0", "0 0 12px 10px rgb(0 0 0 / 0.8)"),
+}
+
+PAGE = """<!doctype html><html><head><style>
+html, body {{ margin: 0; background: transparent; }}
+div {{ position: absolute; left: {x}px; top: {y}px; width: {w}px; height: {h}px;
+       border-radius: {radius}; box-shadow: {shadow}; }}
+</style></head><body><div></div></body></html>
+"""
+
+
+def main():
+    chrome = sys.argv[1] if len(sys.argv) > 1 else "google-chrome"
+    here = os.path.dirname(os.path.abspath(__file__))
+    with tempfile.TemporaryDirectory() as work:
+        for name, (cw, ch, x, y, w, h, radius, shadow) in CASES.items():
+            page = os.path.join(work, name + ".html")
+            with open(page, "w") as f:
+                f.write(PAGE.format(x=x, y=y, w=w, h=h, radius=radius, shadow=shadow))
+            out = os.path.join(here, name + ".png")
+            subprocess.run([
+                chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                "--force-device-scale-factor=1", "--default-background-color=00000000",
+                f"--user-data-dir={os.path.join(work, 'profile')}",
+                f"--window-size={cw},{ch}", f"--screenshot={out}", "file://" + page,
+            ], check=True, capture_output=True)
+            print(name)
+
+
+if __name__ == "__main__":
+    main()

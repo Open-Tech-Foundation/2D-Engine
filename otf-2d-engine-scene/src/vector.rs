@@ -25,8 +25,8 @@ use crate::records::{GlyphRec, GlyphRunDesc, PathDesc, StrokeDesc}; // ci-allow:
 use crate::resolve::{ResolvedDraw, ResolvedKind, ResolvedScene};
 use crate::scene::Scene;
 use crate::style::{
-    Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, OverprintMode, Paint,
-    Sampling, SourceText, StrokeStyle,
+    BoxShadow, Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, OverprintMode,
+    Paint, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 
@@ -521,6 +521,19 @@ pub enum DrawItem<'a> {
         /// The clips in effect.
         clip: ClipView<'a>,
     },
+    /// A box shadow (D-99): blurred, and seen only outside its box (or,
+    /// inset, only inside it). [`BoxShadow::shadow_shape`] and
+    /// [`BoxShadow::box_shape`] give the shapes CSS defines.
+    Shadow {
+        /// The shadow, in the space `transform` maps to the device.
+        shadow: BoxShadow,
+        /// Absolute transform, the resolve transform included.
+        transform: Affine,
+        /// Its colour: always [`Paint::Solid`].
+        paint: Paint,
+        /// The clips in effect.
+        clip: ClipView<'a>,
+    },
     /// Opens a layer: everything until the matching `EndLayer` is
     /// composited as one group.
     BeginLayer {
@@ -647,6 +660,12 @@ impl<'a> Items<'a> {
                 alpha,
                 clip: self.clip(),
             },
+            ResolvedKind::Shadow { shadow } => DrawItem::Shadow {
+                shadow: scene.shadow(shadow)?,
+                transform: draw.transform,
+                paint: paint()?,
+                clip: self.clip(),
+            },
             ResolvedKind::BeginLayer { layer } => {
                 let resolved = self.resolved.layers().get(layer as usize)?;
                 self.layer = layer;
@@ -700,6 +719,15 @@ impl<'a> ResolvedScene<'a> {
     #[inline]
     pub fn unit(&self) -> SceneUnit {
         self.scene().unit()
+    }
+
+    /// Where the scene's colours mix (D-100). A writer whose format
+    /// composites in gamma-encoded sRGB, as SVG and PDF do, maps a
+    /// [`BlendSpace::Srgb`](crate::BlendSpace::Srgb) scene exactly; a
+    /// linear-light scene differs there wherever it is translucent.
+    #[inline]
+    pub fn blend_space(&self) -> crate::BlendSpace {
+        self.scene().blend_space()
     }
 
     /// The unit, if it is a physical one. [`UnitRequired`] for

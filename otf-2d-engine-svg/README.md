@@ -56,11 +56,14 @@ Glyph runs need the fonts the scene names, lent with
 - Paths with their fill rule; strokes with dashes, caps, joins and miter
   limits
 - Solid colours; CMYK and spot inks as their sRGB values
+- Compositing: SVG composites in sRGB, so a scene that declares `BlendSpace::Srgb` (D-100) is drawn by a viewer as the engine draws it. A linear-light scene, the engine's default, differs in a viewer wherever it is translucent: a layer's opacity, a translucent colour, an antialiased edge
 - Linear and radial gradients, with pad, repeat and reflect
 - Clips, layers with opacity, and transforms
 - Images as `data:` URIs, their PNG or JPEG bytes passed through
 - Glyph runs as outline paths read from `otf-fonts-core`, synthetic bold
   and skew included
+- Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
+  clip to outside the box, or inside it for an inset shadow
 - Content tags as groups with an ID, a language and a `<title>`
 
 Refused with an error: blend modes, overprint, image paints, different

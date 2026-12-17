@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use criterion::Criterion;
 use otf_2d_engine_bench::{
-    Registry, baseline_path, fill, image, repo_root, results_path, stroke, text,
+    Registry, baseline_path, fill, image, repo_root, results_path, shadow, stroke, text,
 };
 use otf_2d_engine_testing::bench::{BenchResults, threshold_from_env};
 
@@ -23,6 +23,7 @@ fn register_all(criterion: &mut Criterion, registry: &mut Registry) {
     stroke::register(criterion, registry);
     image::register(criterion, registry);
     text::register(criterion, registry);
+    shadow::register(criterion, registry);
 }
 
 fn main() -> ExitCode {

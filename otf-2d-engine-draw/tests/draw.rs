@@ -23,6 +23,8 @@ use proptest::prelude::*;
 
 #[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
 mod svg_round_trip;
+#[path = "../../otf-2d-engine-cpu/tests/support/tiles.rs"]
+mod tiles;
 #[path = "../../otf-2d-engine-cpu/tests/usvg_scene/mod.rs"]
 mod usvg_scene;
 
@@ -70,6 +72,9 @@ fn by_hand(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         sb.fill(
             FillRule::NonZero,
             Affine::IDENTITY,
@@ -123,6 +128,7 @@ fn render_sized(scene: &Scene, size: u32) -> Vec<u8> {
     CpuRenderer::new()
         .render(scene, &mut pixmap.as_target(), &params)
         .expect("render");
+    tiles::tiles_match(scene, &params, PixelFormat::Rgba8Premul).expect("tiles match the whole");
     pixmap.into_data()
 }
 
@@ -436,6 +442,9 @@ fn print_colours_and_overprint_reach_the_scene_as_given() {
     let mut hand = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut hand);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let path = PathBuilder::new()
             .rect(Rect::new(8.0, 8.0, 48.0, 38.0))
             .build();
@@ -514,6 +523,9 @@ fn a_tagged_group_wraps_its_layer_in_the_tag() {
     let mut hand = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut hand);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let square = |x: f64| {
             PathBuilder::new()
                 .rect(Rect::new(x, 0.0, x + 10.0, 10.0))

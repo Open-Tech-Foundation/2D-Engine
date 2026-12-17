@@ -325,6 +325,9 @@ fn hand(case: Case) -> Scene {
     let mut scene = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut scene);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let background = PathBuilder::new()
             .rect(Rect::new(0.0, 0.0, 128.0, 128.0))
             .build();
@@ -596,6 +599,9 @@ fn ellipses_lines_and_paths_compose_like_rects() {
     let hand = {
         let mut scene = Scene::new();
         let mut sb = SceneBuilder::new(&mut scene);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let background = PathBuilder::new()
             .rect(Rect::new(0.0, 0.0, 128.0, 128.0))
             .build();
@@ -737,6 +743,9 @@ fn an_image_inside_a_clipped_faded_group_is_placed_and_clipped_in_group_space() 
     let mut expected = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut expected);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let background = PathBuilder::new()
             .rect(Rect::new(0.0, 0.0, 128.0, 128.0))
             .build();
@@ -846,6 +855,9 @@ fn every_ink_kind_keeps_its_own_paint() {
     let mut expected = Scene::new();
     {
         let mut sb = SceneBuilder::new(&mut expected);
+        // As `build` declares it (D-100).
+        sb.set_blend_space(otf_2d_engine_scene::BlendSpace::Srgb)
+            .unwrap();
         let clip = PathBuilder::new()
             .ellipse(CENTER, Vec2::new(48.0, 44.0))
             .build();

@@ -319,6 +319,43 @@ fn a_refused_build_changes_nothing_in_an_existing_scene() {
     assert_eq!(scene, before, "a refused build touched the scene");
 }
 
+/// D-100: a drawing composites in sRGB, so `build` declares it on the
+/// scene, and refuses, adding nothing, a scene already holding content that
+/// blends in linear light.
+#[test]
+fn a_drawing_declares_srgb_and_refuses_a_linear_scene_with_content() {
+    use otf_2d_engine_scene::{BlendSpace, EncodeError, FillRule, SceneBuilder};
+
+    let drawing = drawing(vec![rect(4.0, 4.0, 20.0, 18.0)]);
+    let mut scene = Scene::new();
+    build(&drawing, &mut scene, &Resources::NONE, &Limits::default()).expect("fresh");
+    assert_eq!(scene.blend_space(), BlendSpace::Srgb);
+
+    let mut linear = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut linear);
+        let square = PathBuilder::new()
+            .rect(Rect::new(0.0, 0.0, 4.0, 4.0))
+            .build();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &otf_2d_engine_scene::Paint::Solid(Color::BLACK.into()),
+            &square,
+        )
+        .unwrap();
+        sb.finish().unwrap();
+    }
+    let before = linear.clone();
+    let error = build(&drawing, &mut linear, &Resources::NONE, &Limits::default())
+        .expect_err("a linear scene with content");
+    assert_eq!(
+        error.problem,
+        Problem::Encode(EncodeError::BlendSpaceTooLate)
+    );
+    assert_eq!(linear, before, "a refused build touched the scene");
+}
+
 #[test]
 fn resetting_and_rebuilding_reuses_the_arenas_and_the_picture() {
     let drawing = drawing(vec![

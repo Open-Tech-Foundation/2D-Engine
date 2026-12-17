@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Rect};
 
-use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, StrokeRef};
+use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, ShadowRef, StrokeRef};
 use crate::records::{DrawKind, FLAG_EVEN_ODD};
 use crate::scene::Scene;
 use crate::style::{Cap, FillRule, Sampling};
@@ -60,6 +60,10 @@ pub enum ResolvedKind {
         image: ImageRef,
         sampling: Sampling,
         alpha: f32,
+    },
+    /// A box shadow (D-99), painted in the draw's solid colour.
+    Shadow {
+        shadow: ShadowRef,
     },
     /// Opens the layer at this index in [`ResolvedScene::layers`].
     BeginLayer {
@@ -402,9 +406,11 @@ impl Resolver {
                 DrawKind::PopLayer => self.close_layer(),
                 DrawKind::BeginTag => self.begin_tag(scene, tag.payload),
                 DrawKind::EndTag => self.end_tag(tag.payload),
-                DrawKind::Fill | DrawKind::Stroke | DrawKind::Glyphs | DrawKind::Image => {
-                    self.draw(scene, params, index, kind)
-                }
+                DrawKind::Fill
+                | DrawKind::Stroke
+                | DrawKind::Glyphs
+                | DrawKind::Image
+                | DrawKind::Shadow => self.draw(scene, params, index, kind),
             }
         }
 
@@ -633,6 +639,20 @@ impl Resolver {
                     },
                     Rect::EVERYTHING,
                 )
+            }
+            DrawKind::Shadow => {
+                let shadow = ShadowRef::new(tag.payload);
+                let Some(desc) = scene.shadow(shadow) else {
+                    self.stats.dangling += 1;
+                    return;
+                };
+                // Where a renderer draws it: the blur at its smallest, and
+                // a pixel for the antialiased rim.
+                let bounds = match desc.render_sigma(transform) {
+                    Some(sigma) => device_bounds(transform, desc.extent(sigma)).inflate(1.0),
+                    None => Rect::EVERYTHING,
+                };
+                (ResolvedKind::Shadow { shadow }, bounds)
             }
             DrawKind::PushLayer | DrawKind::PopLayer | DrawKind::BeginTag | DrawKind::EndTag => {
                 return;

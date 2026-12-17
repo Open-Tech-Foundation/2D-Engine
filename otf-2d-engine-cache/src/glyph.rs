@@ -53,6 +53,10 @@ pub struct GlyphKey {
     /// For a colour glyph, the text colour its foreground entries take, as
     /// packed sRGB8 RGBA (T4.4); zero otherwise.
     pub foreground: u32,
+    /// For a colour glyph, the blend space its layers composite in, as
+    /// `BlendSpace as u8` (D-100): the same glyph paints differently in
+    /// each. Zero otherwise.
+    pub blend_space: u8,
 }
 
 /// Where a cached glyph's coverage lies, relative to the pixel its origin

@@ -23,7 +23,7 @@
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
-use otf_2d_engine_color::{BlendMode, Color, ProcessColor};
+use otf_2d_engine_color::{BlendMode, BlendSpace, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path};
 
 use crate::handles::{
@@ -31,8 +31,8 @@ use crate::handles::{
 };
 use crate::scene::Scene;
 use crate::style::{
-    ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph, GlyphOptions, Join,
-    Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
+    GlyphOptions, Join, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -130,6 +130,12 @@ pub enum EncodeError {
         /// The face the scene already records for it.
         recorded: FontIdentity,
     },
+    /// A [`BoxShadow`] with a non-finite value, an inverted box, or a
+    /// negative radius or blur (D-99).
+    InvalidShadow,
+    /// [`SceneBuilder::set_blend_space`] changed the space after something
+    /// was drawn (D-100).
+    BlendSpaceTooLate,
 }
 
 impl fmt::Display for EncodeError {
@@ -153,6 +159,13 @@ impl fmt::Display for EncodeError {
             Self::FontConflict { font, .. } => {
                 write!(f, "font {font:?} was already added as another face")
             }
+            Self::BlendSpaceTooLate => {
+                write!(f, "the blend space was changed after something was drawn")
+            }
+            Self::InvalidShadow => write!(
+                f,
+                "box shadow has a non-finite value, an inverted box, or a negative radius or blur"
+            ),
         }
     }
 }
@@ -220,6 +233,18 @@ impl<'a> SceneBuilder<'a> {
             tag_depth: 0,
             current_node: NO_REF,
         }
+    }
+
+    /// Declares where the scene's colours mix (D-100): linear light, the
+    /// default and the engine's model, or gamma-encoded sRGB, as CSS,
+    /// Canvas 2D and PDF specify. Set once for the whole scene, before
+    /// anything is drawn: afterwards it is [`EncodeError::BlendSpaceTooLate`].
+    pub fn set_blend_space(&mut self, space: BlendSpace) -> Result<(), EncodeError> {
+        if !self.scene.is_empty() && self.scene.blend_space() != space {
+            return Err(EncodeError::BlendSpaceTooLate);
+        }
+        self.scene.set_blend_space(space);
+        Ok(())
     }
 
     /// The scene being built, for inspection mid-encode.
@@ -512,6 +537,30 @@ impl<'a> SceneBuilder<'a> {
             .encode_glyph_run(font, size, glyphs, &options, text);
         self.scene.encode_glyphs(run, transform, paint);
         self.scene.mark_overprint(draw.overprint);
+        Ok(())
+    }
+
+    /// Draws a box shadow in `color` (D-99): one shadow of a CSS
+    /// `box-shadow` list, under `transform`. A box with several shadows
+    /// draws each as its own item, the last in CSS's list first.
+    ///
+    /// [`EncodeError::InvalidShadow`] for a value no shadow can have; a
+    /// zero-size box is allowed.
+    pub fn box_shadow(
+        &mut self,
+        shadow: &BoxShadow,
+        transform: Affine,
+        color: PaintColor,
+    ) -> Result<(), EncodeError> {
+        check_transform(transform)?;
+        if !shadow.is_valid() {
+            return Err(EncodeError::InvalidShadow);
+        }
+        let paint = Paint::Solid(color);
+        self.check_paint(&paint)?;
+        let transform = self.scene.encode_transform(transform);
+        let paint = self.scene.encode_paint(&paint);
+        self.scene.encode_shadow(shadow, transform, paint);
         Ok(())
     }
 

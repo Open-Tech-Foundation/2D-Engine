@@ -76,6 +76,10 @@ handle! {
     StrokeRef
 }
 handle! {
+    /// A box shadow in the scene's shadow arena (D-99).
+    ShadowRef
+}
+handle! {
     /// A run of variable-font axis coordinates in the scene's arena.
     VariationsRef
 }

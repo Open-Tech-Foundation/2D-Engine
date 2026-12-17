@@ -7,8 +7,8 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join, MAX_LAYER_DEPTH,
-    MAX_TAG_DEPTH, Paint, PaintColor, Scene, SceneBuilder, StopsRef, StrokeStyle,
+    BlendSpace, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
+    MAX_LAYER_DEPTH, MAX_TAG_DEPTH, Paint, PaintColor, Scene, SceneBuilder, StopsRef, StrokeStyle,
 };
 
 use std::borrow::Cow;
@@ -72,10 +72,15 @@ impl Default for Limits {
 
 /// Checks `drawing` and appends it to `scene`.
 ///
+/// A drawing composites in gamma-encoded sRGB, as Canvas 2D and CSS do:
+/// `build` declares `BlendSpace::Srgb` on the scene (D-100).
+///
 /// Every field is checked first; on a validation error nothing is added to
 /// the scene. A scene that already records another face under a font
 /// handle the drawing's text uses is refused the same way, with
-/// [`Problem::Encode`] holding `EncodeError::FontConflict` (D-97). The only
+/// [`Problem::Encode`] holding `EncodeError::FontConflict` (D-97); so is a
+/// scene that already holds content blending in linear light, with
+/// `EncodeError::BlendSpaceTooLate`. The only
 /// error that can follow a successful check is [`Problem::Encode`], when
 /// the scene runs out of room, and then the scene holds the steps before
 /// the one named.
@@ -90,6 +95,11 @@ pub fn build(
         return Err(Trail::ROOT.error(Problem::Encode(error)));
     }
     let mut sb = SceneBuilder::new(scene);
+    // A drawing composites as Canvas 2D and CSS do (D-100). Refused before
+    // anything is added when the scene already holds content in another
+    // space.
+    sb.set_blend_space(BlendSpace::Srgb)
+        .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))?;
     encode(drawing, resources, &laid, &mut sb)?;
     sb.finish()
         .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))

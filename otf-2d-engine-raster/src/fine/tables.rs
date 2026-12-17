@@ -12,7 +12,7 @@
 
 use alloc::boxed::Box;
 
-use otf_2d_engine_color::{SRGB8_TO_LINEAR, linear_to_srgb8};
+use otf_2d_engine_color::{BlendSpace, SRGB8_TO_LINEAR, linear_to_srgb8};
 
 /// Bits of fractional precision in a linear level.
 pub const LINEAR_SHIFT: u32 = 12;
@@ -42,25 +42,41 @@ pub struct FineTables {
     /// it. Packed it is 4 KiB and stays resident, which on a Skylake-class
     /// core is the difference between a gather costing five cycles and twenty.
     encode: Box<[u32; ENCODE_WORDS]>,
+    /// Where these tables blend (D-100). In [`BlendSpace::Srgb`] a level is
+    /// the encoded value itself: decode and encode scale, as alpha does.
+    space: BlendSpace,
 }
 
 /// Words needed to hold [`LINEAR_LEVELS`] packed bytes.
 pub(crate) const ENCODE_WORDS: usize = LINEAR_LEVELS.div_ceil(4);
 
 impl FineTables {
-    /// Builds the tables.
+    /// Builds the tables for blending in linear light.
     pub fn new() -> FineTables {
+        FineTables::for_space(BlendSpace::LinearLight)
+    }
+
+    /// Builds the tables for blending in `space` (D-100). The pipeline's
+    /// arithmetic is the same in both: only what a level means changes.
+    pub fn for_space(space: BlendSpace) -> FineTables {
         let mut decode = Box::new([0u32; 256]);
         let mut alpha = Box::new([0u32; 256]);
         for byte in 0..256usize {
-            let linear = SRGB8_TO_LINEAR[byte];
-            decode[byte] = round_to_level(linear);
             alpha[byte] = ((byte as u32 * LINEAR_SCALE) + 127) / 255;
+            decode[byte] = match space {
+                BlendSpace::LinearLight => round_to_level(SRGB8_TO_LINEAR[byte]),
+                BlendSpace::Srgb => alpha[byte],
+            };
         }
 
         let mut encode = Box::new([0u32; ENCODE_WORDS]);
         for level in 0..LINEAR_LEVELS {
-            let byte = linear_to_srgb8(level as f32 / LINEAR_SCALE as f32) as u32;
+            let byte = match space {
+                BlendSpace::LinearLight => {
+                    linear_to_srgb8(level as f32 / LINEAR_SCALE as f32) as u32
+                }
+                BlendSpace::Srgb => ((level as u32 * 255) + (LINEAR_SCALE / 2)) >> LINEAR_SHIFT,
+            };
             encode[level / 4] |= byte << ((level % 4) * 8);
         }
 
@@ -68,7 +84,14 @@ impl FineTables {
             decode,
             alpha,
             encode,
+            space,
         }
+    }
+
+    /// Where these tables blend.
+    #[inline]
+    pub fn space(&self) -> BlendSpace {
+        self.space
     }
 
     /// sRGB byte to linear level.
@@ -129,5 +152,32 @@ fn round_to_level(value: f32) -> u32 {
         LINEAR_SCALE
     } else {
         scaled as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn srgb_tables_are_proportional_and_round_trip_every_byte() {
+        let tables = FineTables::for_space(BlendSpace::Srgb);
+        assert_eq!(tables.space(), BlendSpace::Srgb);
+        for byte in 0..=255u8 {
+            let level = tables.decode(byte);
+            assert_eq!(level, tables.decode_alpha(byte), "byte {byte}");
+            assert_eq!(tables.encode(level), byte, "byte {byte}");
+        }
+        // 60% white over black: Chrome's 153.
+        let level = (LINEAR_SCALE as f32 * 0.6).round() as u32;
+        assert_eq!(tables.encode(level), 153);
+    }
+
+    #[test]
+    fn the_default_tables_are_linear_light() {
+        let tables = FineTables::new();
+        assert_eq!(tables.space(), BlendSpace::LinearLight);
+        let level = (LINEAR_SCALE as f32 * 0.6).round() as u32;
+        assert_eq!(tables.encode(level), 203);
     }
 }

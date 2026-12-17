@@ -15,9 +15,11 @@
 //! multiply-add, so neither the kernel choice nor the thread schedule can
 //! change a bit. A vectorised kernel is later work, measured against this one.
 
-use otf_2d_engine_color::{Color, ColorSpace, f32_to_alpha8, linear_to_srgb8};
+use otf_2d_engine_color::{BlendSpace, Color, f32_to_alpha8, linear_to_srgb8};
 
-use super::{FineStats, GradientPaint, ImagePaint, Simd, count, dispatch_bands};
+use super::{
+    FineStats, GradientPaint, ImagePaint, ShadowPaint, Simd, Window, count, dispatch_bands,
+};
 use crate::mask::{CoverageMask, mul_coverage};
 #[cfg(any(doc, test))]
 use crate::pixels::PixelFormat;
@@ -43,8 +45,13 @@ pub struct FloatSolid {
 impl FloatSolid {
     /// Converts `color` to sRGB primaries without clamping.
     pub fn new(color: Color) -> FloatSolid {
+        FloatSolid::in_space(color, BlendSpace::LinearLight)
+    }
+
+    /// The same, for a pipeline blending in `space` (D-100).
+    pub fn in_space(color: Color, space: BlendSpace) -> FloatSolid {
         FloatSolid {
-            color: color.convert_to(ColorSpace::Srgb).to_premul(),
+            color: space.premul(color),
         }
     }
 }
@@ -68,6 +75,25 @@ impl FloatSource for ImagePaint<'_> {
     fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
         self.color_f32_at(x, y)
     }
+}
+
+impl FloatSource for ShadowPaint<'_> {
+    #[inline]
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        self.color_f32_at(x, y)
+    }
+}
+
+/// Composites a box shadow into a float `target` (D-99).
+pub fn render_shadow_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &ShadowPaint<'_>,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    render(target, strips, paint, mask, simd, pool)
 }
 
 /// Composites a solid colour through `strips` into a float `target`, under
@@ -119,11 +145,21 @@ fn render<P: FloatSource>(
         return FineStats::default();
     }
     let simd = simd.resolve();
-    let width = target.width();
-    let stats = count(strips, width, false, simd);
+    let window = Window::of(target);
+    let stats = count(strips, window, false, simd);
     let band_height = strips.geometry().height as u32;
-    dispatch_bands(target, strips, pool, &move |rows, stride, band| {
-        render_band(rows, stride, width, band_height, strips, paint, mask, band);
+    dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
+        render_band(
+            rows,
+            stride,
+            window,
+            skip,
+            band_height,
+            strips,
+            paint,
+            mask,
+            band,
+        );
     });
     stats
 }
@@ -132,7 +168,8 @@ fn render<P: FloatSource>(
 fn render_band<P: FloatSource>(
     rows: &mut [u8],
     stride: usize,
-    width: u32,
+    window: Window,
+    skip: u32,
     band_height: u32,
     strips: &Strips<'_>,
     paint: &P,
@@ -142,13 +179,14 @@ fn render_band<P: FloatSource>(
     let available = rows.len() / stride.max(1);
     for strip in strips.band_strips(band) {
         let alphas = strips.strip_alphas(strip);
-        let span_width = strip.width.min(width.saturating_sub(strip.x));
-        if span_width == 0 {
+        let Some((first, column, span_width)) = window.columns(strip.x, strip.width) else {
             continue;
-        }
-        for row in 0..(strip.rows as usize).min(available) {
-            let start = row * stride + strip.x as usize * PIXEL;
-            let end = start + span_width as usize * PIXEL;
+        };
+        let skipped = (first - strip.x) as usize;
+        let rows_here = (strip.rows as usize).min(available + skip as usize);
+        for row in skip as usize..rows_here {
+            let start = (row - skip as usize) * stride + column * PIXEL;
+            let end = start + span_width * PIXEL;
             let Some(span) = rows.get_mut(start..end) else {
                 continue;
             };
@@ -159,8 +197,8 @@ fn render_band<P: FloatSource>(
                     Some(alpha) => core::slice::from_ref(alpha),
                 },
                 StripKind::Alpha { .. } => {
-                    let row_start = row * strip.width as usize;
-                    match alphas.get(row_start..row_start + span_width as usize) {
+                    let row_start = row * strip.width as usize + skipped;
+                    match alphas.get(row_start..row_start + span_width) {
                         Some(coverage) => coverage,
                         None => continue,
                     }
@@ -172,7 +210,7 @@ fn render_band<P: FloatSource>(
                 } else {
                     row_alphas[column]
                 };
-                let x = strip.x + column as u32;
+                let x = first + column as u32;
                 let alpha = match mask {
                     Some(mask) => mul_coverage(alpha, mask.at(x, y)),
                     None => alpha,
@@ -225,7 +263,8 @@ fn blend(pixel: &mut [u8; PIXEL], color: [f32; 4], coverage: f32) {
 /// Composites a float layer's pixels down onto a float `target` with group
 /// opacity (T3.7's composite for the `f32` pipeline). `layer` holds
 /// `width × height` packed [`PixelFormat::Rgba32FPremul`] pixels landing at
-/// `(x, y)`. Returns the pixels blended.
+/// `(x, y)`, placed as [`super::composite_layer`] places them. Returns the
+/// pixels blended.
 #[allow(clippy::too_many_arguments)]
 pub fn composite_layer_f32(
     target: &mut TargetMut<'_>,
@@ -240,16 +279,23 @@ pub fn composite_layer_f32(
         return 0;
     }
     let alpha = alpha.min(1.0);
-    let columns = width.min(target.width().saturating_sub(x)) as usize;
+    let window = Window::of(target);
+    let Some((first, column, columns)) = window.columns(x, width) else {
+        return 0;
+    };
+    let skipped = (first - x) as usize;
     let mut blended = 0;
     for row in 0..height {
-        let Some(destination) = target.row_mut(y.saturating_add(row)) else {
+        let Some(at) = window.row(y as i64 + row as i64) else {
+            continue;
+        };
+        let Some(destination) = target.row_mut(at) else {
             break;
         };
-        let start = row as usize * width as usize * PIXEL;
+        let start = (row as usize * width as usize + skipped) * PIXEL;
         let (Some(source), Some(destination)) = (
             layer.get(start..start + columns * PIXEL),
-            destination.get_mut(x as usize * PIXEL..(x as usize + columns) * PIXEL),
+            destination.get_mut(column * PIXEL..(column + columns) * PIXEL),
         ) else {
             continue;
         };
@@ -274,12 +320,47 @@ pub fn composite_layer_f32(
 /// pixel clamped into sRGB and premultiplied range, then written as the
 /// target's bytes (D-32) — the one rounding the `f32` pipeline makes on the
 /// way to an 8-bit target. `source` holds packed
-/// [`PixelFormat::Rgba32FPremul`] rows.
+/// [`PixelFormat::Rgba32FPremul`] rows in linear light.
 pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
+    encode_f32_in(source, target, BlendSpace::LinearLight);
+}
+
+/// [`encode_f32`] for a picture blended in `space` (D-100). Into an 8-bit
+/// target an sRGB picture's values are the bytes, scaled; into a float
+/// target, whose pixels are linear light whatever the scene's space, they
+/// are decoded, extended values kept.
+pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpace) {
     let format = target.format();
     if format.is_float() {
+        if space == BlendSpace::LinearLight {
+            return;
+        }
+        let width = target.width() as usize;
+        for y in 0..target.height() {
+            let start = y as usize * width * PIXEL;
+            let (Some(source), Some(row)) =
+                (source.get(start..start + width * PIXEL), target.row_mut(y))
+            else {
+                continue;
+            };
+            let pairs = source
+                .as_chunks::<PIXEL>()
+                .0
+                .iter()
+                .zip(row.as_chunks_mut::<PIXEL>().0);
+            for (source, out) in pairs {
+                let linear = space.to_linear_premul(load(source));
+                for (channel, value) in linear.iter().enumerate() {
+                    out[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+                }
+            }
+        }
         return;
     }
+    let encode: fn(f32) -> u8 = match space {
+        BlendSpace::LinearLight => linear_to_srgb8,
+        BlendSpace::Srgb => f32_to_alpha8,
+    };
     let order = format.channel_order();
     let width = target.width() as usize;
     for y in 0..target.height() {
@@ -300,7 +381,7 @@ pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
             let channel = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, a) };
             let rgb = [channel(r), channel(g), channel(b)];
             for (channel, &slot) in order.iter().enumerate() {
-                out[slot] = linear_to_srgb8(rgb[channel]);
+                out[slot] = encode(rgb[channel]);
             }
             out[3] = f32_to_alpha8(a);
         }

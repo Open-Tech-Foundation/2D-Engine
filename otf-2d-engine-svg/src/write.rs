@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use otf_2d_engine_color::BlendMode;
-use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, Size};
+use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join, Paint,
-    PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneUnit,
-    StrokeView, VectorBackend, VectorParams,
+    BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join,
+    Paint, PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene,
+    SceneUnit, StrokeView, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -377,6 +377,12 @@ impl Document<'_, '_> {
                 }
                 let _ = writeln!(self.body, "<g{attrs}>");
             }
+            DrawItem::Shadow {
+                shadow,
+                transform,
+                paint,
+                ..
+            } => self.shadow(&shadow, transform, &paint)?,
             DrawItem::EndLayer { .. } | DrawItem::EndTag => self.body.push_str("</g>\n"),
             DrawItem::BeginTag {
                 role,
@@ -655,6 +661,83 @@ impl Document<'_, '_> {
     /// Defines the clip a layer adds itself, if any, and returns its ID.
     /// Clips in a clip path are in the root's space: the writer never puts a
     /// transform on a group.
+    /// A box shadow (D-99): its shape, blurred by `feGaussianBlur` at CSS's
+    /// σ, under a clip to outside the box (outer) or inside it (inset).
+    ///
+    /// An inset shadow blurs a frame around its hole, a rectangle 4σ past
+    /// the box less the hole: inside the box, that blur is one less the
+    /// blurred hole, which is what the shadow is.
+    fn shadow(
+        &mut self,
+        shadow: &BoxShadow,
+        transform: Affine,
+        paint: &Paint,
+    ) -> Result<(), SvgError> {
+        if !shadow.is_valid() {
+            return Err(self.refuse(Unsupported::NonFinite));
+        }
+        let sigma = shadow.sigma();
+        let (rect, radii) = shadow.box_shape();
+        let boxed = rect.width() > 0.0 && rect.height() > 0.0;
+        let (region, shape, clip) = if shadow.inset {
+            if !boxed {
+                return Ok(());
+            }
+            let hole = shadow.shadow_shape();
+            let around = hole.map_or(rect, |(hole, _)| rect.union(hole));
+            let region = around.inflate(4.0 * sigma + 1.0);
+            let mut shape = rect_data(region);
+            if let Some((hole, radii)) = hole {
+                shape.push_str(&rounded_rect_data(hole, radii));
+            }
+            (region, shape, rounded_rect_data(rect, radii))
+        } else {
+            let Some((spread, spread_radii)) = shadow.shadow_shape() else {
+                return Ok(());
+            };
+            let region = shadow.extent(sigma);
+            let mut clip = rect_data(region);
+            if boxed {
+                clip.push_str(&rounded_rect_data(rect, radii));
+            }
+            (region, rounded_rect_data(spread, spread_radii), clip)
+        };
+
+        let clip_id = self.fresh("c");
+        let _ = writeln!(
+            self.defs,
+            "<clipPath id=\"{clip_id}\" clipPathUnits=\"userSpaceOnUse\">\
+             <path d=\"{clip}\" clip-rule=\"evenodd\"/></clipPath>"
+        );
+        let mut attrs = String::new();
+        self.paint(&mut attrs, "fill", paint)?;
+        if shadow.inset {
+            attrs.push_str(" fill-rule=\"evenodd\"");
+        }
+        if sigma > 0.0 {
+            let filter = self.fresh("f");
+            let _ = writeln!(
+                self.defs,
+                "<filter id=\"{filter}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+                 width=\"{}\" height=\"{}\" color-interpolation-filters=\"sRGB\">\
+                 <feGaussianBlur stdDeviation=\"{}\"/></filter>",
+                num(region.x0, COORD_PLACES),
+                num(region.y0, COORD_PLACES),
+                num(region.width(), COORD_PLACES),
+                num(region.height(), COORD_PLACES),
+                num(sigma, COORD_PLACES),
+            );
+            let _ = write!(attrs, " filter=\"url(#{filter})\"");
+        }
+        let mut group = String::new();
+        self.transform(&mut group, transform)?;
+        let _ = writeln!(
+            self.body,
+            "<g{group} clip-path=\"url(#{clip_id})\"><path d=\"{shape}\"{attrs}/></g>"
+        );
+        Ok(())
+    }
+
     fn clip(&mut self, clip: &ClipView<'_>) -> Result<Option<String>, SvgError> {
         let Some(own) = clip.own() else {
             return Ok(None);
@@ -796,6 +879,51 @@ fn premultiplied_lerp(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
         channel(mix[2]),
         mix[3].round().clamp(0.0, 255.0) as u8,
     ]
+}
+
+/// A rectangle as path data.
+fn rect_data(r: Rect) -> String {
+    format!(
+        "M{} {}H{}V{}H{}Z",
+        num(r.x0, COORD_PLACES),
+        num(r.y0, COORD_PLACES),
+        num(r.x1, COORD_PLACES),
+        num(r.y1, COORD_PLACES),
+        num(r.x0, COORD_PLACES),
+    )
+}
+
+/// A rounded rectangle as path data, its corners exact arcs, clockwise.
+/// Nothing for an empty one.
+fn rounded_rect_data(r: Rect, radii: RectRadii) -> String {
+    if !(r.width() > 0.0 && r.height() > 0.0) {
+        return String::new();
+    }
+    let n = |v: f64| num(v, COORD_PLACES);
+    let mut d = String::new();
+    let arc = |d: &mut String, radius: f64, x: f64, y: f64| {
+        if radius > 0.0 {
+            let _ = write!(d, "A{} {} 0 0 1 {} {}", n(radius), n(radius), n(x), n(y));
+        } else {
+            let _ = write!(d, "L{} {}", n(x), n(y));
+        }
+    };
+    let RectRadii {
+        top_left: tl,
+        top_right: tr,
+        bottom_right: br,
+        bottom_left: bl,
+    } = radii;
+    let _ = write!(d, "M{} {}H{}", n(r.x0 + tl), n(r.y0), n(r.x1 - tr));
+    arc(&mut d, tr, r.x1, r.y0 + tr);
+    let _ = write!(d, "V{}", n(r.y1 - br));
+    arc(&mut d, br, r.x1 - br, r.y1);
+    let _ = write!(d, "H{}", n(r.x0 + bl));
+    arc(&mut d, bl, r.x0, r.y1 - bl);
+    let _ = write!(d, "V{}", n(r.y0 + tl));
+    arc(&mut d, tl, r.x0 + tl, r.y0);
+    d.push('Z');
+    d
 }
 
 #[cfg(test)]

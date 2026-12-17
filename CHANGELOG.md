@@ -7,6 +7,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- A render origin (D-98): `TargetMut::with_origin(x, y)` makes a target a
+  window onto a larger surface, its top-left at device pixel `(x, y)`, so a
+  caller renders any sub-rectangle without moving its coordinates.
+  `RenderParams::width` and `height` stay the surface's. A tile equals the
+  matching region of a whole render byte for byte, by construction: stages
+  3 to 5 run in the surface's pixels as before, and only stage 6 knows the
+  window. The origin may be negative and the window may reach past the
+  surface, where it holds the base colour. A window skips the draws and
+  layer pixels it cannot show. Targets without an origin render exactly as
+  before. Every golden scene in `-cpu` and `-draw` is now also checked in
+  tiles, and a new fuzz target (`tiles_fuzz`) checks random scenes, every
+  pipeline and format, threads and tile geometries.
+- Box shadows, for Tailwind's `shadow-*` and `inset-shadow-*` (D-99).
+  `SceneBuilder::box_shadow` draws one shadow of a CSS `box-shadow` list in
+  a solid colour: a `BoxShadow` is a box with per-corner radii, an offset, a
+  blur radius with CSS's meaning (σ = blur / 2), a spread and an inset flag.
+  An outer shadow is clipped to outside its box, an inset one to inside it;
+  a list draws each shadow as its own item. Invalid values are
+  `EncodeError::InvalidShadow`. Vector front-ends read it as
+  `DrawItem::Shadow`.
+  - The CPU backend evaluates the Gaussian analytically, so each pixel
+    depends on its position alone and tiles equal the whole render. Under an
+    axis-aligned transform the shadow is tabulated per draw: a 1080p page
+    of 24 Tailwind cards and a panel renders in about 50 ms (new
+    `shadow/cards_1080p` benchmark).
+  - Against headless Chrome, Tailwind's `shadow-sm` to `shadow-2xl` and
+    `inset-shadow-sm` agree within 3 alpha codes away from the box's edge
+    and 6 on it. Chrome blurs with three box filters, narrower than CSS's
+    σ, so denser shadows differ more; each case's bound is in
+    `-cpu/tests/shadow.rs`, with the Chrome references and the script that
+    makes them in `tests/chrome/`.
+  - `otf_2d_engine_raster::shadow_mask` renders one shadow as an 8-bit mask
+    at any resolution, for a vector writer to embed as a soft mask, as
+    Chrome prints shadows. It is the function the renderer evaluates.
+  - The SVG writer writes a shadow as `feGaussianBlur` under a clip; resvg's
+    render of it matches the engine's within the parity tolerance.
+  - Fuzz coverage in the scene builder, SVG writer and tiles targets.
+- The blend space as scene data (D-100, amending D-31). Linear light stays
+  the engine's model and the default; `SceneBuilder::set_blend_space(
+  BlendSpace::Srgb)` declares, once for the whole scene, that its content
+  composites in gamma-encoded sRGB, as CSS, Canvas 2D and PDF specify. 60%
+  white over black is then 153, as in Chrome, where linear light gives 203.
+  - Covers fills, antialiasing coverage, layer opacity, images and shadows,
+    in both the `u8` and `f32` pipelines, extended values kept. Gradient
+    interpolation is unchanged (D-71).
+  - An 8-bit target of an sRGB scene holds the encoded value premultiplied,
+    as Canvas and tiny-skia store it; a float target stays linear light.
+  - Stored in the byte format (header byte 21) and readable by front-ends
+    through `Scene::blend_space` and `ResolvedScene::blend_space`. Scenes
+    that do not set it render, serialize and hash as before; no golden
+    changed.
+  - The SVG writer maps an sRGB scene exactly: an SVG viewer draws it as
+    the engine does, checked across the golden corpus away from edges. A
+    linear-light scene keeps its documented difference where it is
+    translucent.
+  - The resvg corpus now builds its scenes in sRGB, as SVG specifies: 42 of
+    its 44 `blend` files pass on colour too, and the two left differ only
+    by gradient interpolation (D-71). The tiny-skia reference test compares
+    sRGB scenes on bytes: every pixel away from an edge matches exactly.
+  - Colour glyphs: a `COLR` glyph's layers composite in the scene's blend
+    space, as browsers composite them, and the colour glyph cache keys a
+    glyph by it (`GlyphKey::blend_space`). Linear-light scenes draw colour
+    glyphs as before. New goldens `color_glyph_translucent_linear` and
+    `color_glyph_translucent_srgb` show translucent layers in each space.
+  - Fuzz coverage in the scene builder and tiles targets.
+
+### Changed
+
+- `otf-2d-engine-draw` composites as Canvas 2D and CSS do: `build`
+  declares `BlendSpace::Srgb` on the scene (D-100), so translucent paint,
+  layer opacity and antialiased edges match a browser, and text has a
+  browser's weight. Building into a scene that already holds linear-light
+  content is refused with `EncodeError::BlendSpaceTooLate`, adding nothing.
+  Regenerated goldens: `draw_ellipse_and_line`, `draw_group_clip_opacity`,
+  `draw_image_radius_opacity`, `draw_opacity_and_rotation`,
+  `draw_path_gradients`, `draw_rect_radius`,
+  `draw_svg_paths_and_css_colours`, `text_alignment`, `text_fallback`,
+  `text_max_lines_ellipsis`, `text_rtl`, `text_style`, `text_tamil` and
+  `text_wrapping`; `draw_background_gradient` and `draw_image_fits` are
+  unchanged.
+
+- `otf-2d-engine-cache` no longer depends on `-geom`, `-color`, `-scene`
+  or `-raster`, none of which it used: it now has no dependencies. The
+  bench no longer depends on the `otf-2d-engine` facade, and the workspace
+  no longer lists `otf-2d-engine-draw` or the facade as shared
+  dependencies, since no crate named them. The build has no
+  unused-dependency warnings.
+- **Breaking:** `otf_2d_engine_cache::GlyphKey` has a new public field,
+  `blend_space` (D-100); code that builds a key names it, zero for a
+  coverage glyph.
+- **Breaking:** the scene byte format is version 6, with a new arena buffer
+  for box shadows (D-99) and the blend space in header byte 21 (D-100).
+  Scenes saved by version 5 are refused with `UnsupportedVersion`; rebuild
+  them.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

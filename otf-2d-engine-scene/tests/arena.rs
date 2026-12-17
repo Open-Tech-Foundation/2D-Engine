@@ -23,7 +23,7 @@ static_assertions::assert_impl_all!(Scene: Send, Sync);
 /// Header length, mirrored from `serialize.rs`. Duplicated on purpose: the
 /// tests patch fixed offsets, so a header change should break them loudly
 /// rather than silently relocate what they are patching.
-const HEADER_LEN: usize = 24 + 23 * 8;
+const HEADER_LEN: usize = 24 + 24 * 8;
 
 // ---------------------------------------------------------------- fixtures
 
@@ -282,7 +282,7 @@ fn the_arena_layout_is_frozen() {
     };
 
     let memory = scene.memory_usage();
-    assert_eq!(HEADER_LEN, 208, "23 buffers, 24-byte prologue");
+    assert_eq!(HEADER_LEN, 216, "24 buffers, 24-byte prologue");
     assert_eq!(count(0), scene.tags().len(), "0: tags");
     assert_eq!(count(1), scene.path_data().len(), "1: path_data");
     assert_eq!(count(2), scene.path_verbs().len(), "2: path_verbs");
@@ -411,6 +411,35 @@ fn a_foreign_header_is_rejected() {
         Scene::from_bytes(&wrong_unit),
         Err(SceneDecodeError::UnknownUnit(200))
     );
+
+    let mut wrong_space = good.clone();
+    wrong_space[21] = 2;
+    assert_eq!(
+        Scene::from_bytes(&wrong_space),
+        Err(SceneDecodeError::UnknownBlendSpace(2))
+    );
+}
+
+/// D-100: the blend space is header byte 21, zero for linear light, so a
+/// scene that does not declare one serializes as it did before.
+#[test]
+fn the_blend_space_is_one_header_byte() {
+    use otf_2d_engine_scene::{BlendSpace, SceneBuilder};
+
+    let linear = populated().to_bytes();
+    assert_eq!(linear[21], 0);
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(BlendSpace::Srgb).unwrap();
+        sb.finish().unwrap();
+    }
+    let bytes = scene.to_bytes();
+    assert_eq!(bytes[21], 1);
+    assert_eq!(&bytes[22..24], &[0, 0]);
+    let read = Scene::from_bytes(&bytes).unwrap();
+    assert_eq!(read.blend_space(), BlendSpace::Srgb);
+    assert_eq!(read, scene);
 }
 
 #[test]
@@ -471,4 +500,41 @@ fn decode_errors_describe_themselves() {
     assert!(text.contains("tags[3]"), "{text}");
     let text = format!("{}", SceneDecodeError::BadMagic);
     assert!(text.contains("magic"), "{text}");
+}
+
+/// A shadow the builder would refuse is refused when decoded too (D-99).
+#[test]
+fn an_invalid_shadow_is_rejected() {
+    use otf_2d_engine_scene::{BoxShadow, SceneBuilder};
+    const BLUR: f64 = 7.123_456_789;
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        let shadow = BoxShadow {
+            blur: BLUR,
+            ..BoxShadow::new(Rect::new(0.0, 0.0, 10.0, 8.0), RectRadii::uniform(2.0))
+        };
+        sb.box_shadow(&shadow, Affine::IDENTITY, Color::BLACK.into())
+            .unwrap();
+        sb.finish().unwrap();
+    }
+    let bytes = scene.to_bytes();
+    assert!(Scene::from_bytes(&bytes).is_ok());
+    let pattern = BLUR.to_ne_bytes();
+    let at = bytes
+        .windows(8)
+        .position(|w| w == pattern)
+        .expect("the blur is in the bytes");
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        let mut corrupt = bytes.clone();
+        corrupt[at..at + 8].copy_from_slice(&f64::to_ne_bytes(bad));
+        assert_eq!(
+            Scene::from_bytes(&corrupt),
+            Err(SceneDecodeError::InvalidValue {
+                buffer: "shadows",
+                index: 0
+            }),
+            "blur {bad}"
+        );
+    }
 }

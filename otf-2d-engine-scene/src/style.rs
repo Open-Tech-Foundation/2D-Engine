@@ -3,7 +3,7 @@
 //! they encode into are not.
 
 use otf_2d_engine_color::{Cmyk, CmykConversion, Color, ProcessColor};
-use otf_2d_engine_geom::Point;
+use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
 
 use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
 
@@ -577,6 +577,181 @@ impl Default for GlyphOptions {
             synthetic_bold: 0.0,
             synthetic_skew: 0.0,
             variations: VariationsRef::NONE,
+        }
+    }
+}
+
+/// A CSS box shadow (D-99): `box-shadow`, one shadow of the list.
+///
+/// The shadow of a box with rounded corners: the box is moved by `offset`,
+/// grown by `spread`, blurred by a Gaussian of standard deviation
+/// `blur / 2` (CSS's blur radius), and painted in the draw's colour. An
+/// outer shadow shows only outside the box and an inset one only inside
+/// it, as CSS specifies. Several shadows on one box are drawn as separate
+/// items, the last one in CSS's list first.
+///
+/// Every length is in the item's local space, which its transform maps to
+/// the device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxShadow {
+    /// The box: its border box for an outer shadow, its padding box for an
+    /// inset one. May be empty (a zero-size box still casts a spread
+    /// shadow); may not be inverted.
+    pub rect: Rect,
+    /// The box's corner radii, clamped as CSS clamps them when they
+    /// overlap. Not negative.
+    pub radii: RectRadii,
+    /// How far the shadow is moved.
+    pub offset: Vec2,
+    /// CSS's blur radius: the Gaussian's standard deviation is half of it.
+    /// Not negative.
+    pub blur: f64,
+    /// How far the shadow's shape grows (or, negative, shrinks) before it
+    /// is blurred.
+    pub spread: f64,
+    /// An inset shadow, cast inside the box, rather than an outer one.
+    pub inset: bool,
+}
+
+impl BoxShadow {
+    /// The smallest blur a renderer draws, as a standard deviation in device
+    /// pixels: about a box filter one pixel wide, which is what drawing an
+    /// unblurred shadow's edge antialiased amounts to.
+    pub const MIN_DEVICE_SIGMA: f64 = 0.29;
+
+    /// An outer shadow of `rect` with `radii`, not moved, blurred or spread.
+    pub const fn new(rect: Rect, radii: RectRadii) -> BoxShadow {
+        BoxShadow {
+            rect,
+            radii,
+            offset: Vec2::new(0.0, 0.0),
+            blur: 0.0,
+            spread: 0.0,
+            inset: false,
+        }
+    }
+
+    /// Whether every value is one a shadow can have: all finite, the box
+    /// not inverted, the radii and the blur not negative.
+    pub fn is_valid(&self) -> bool {
+        let r = self.rect;
+        let radii = [
+            self.radii.top_left,
+            self.radii.top_right,
+            self.radii.bottom_right,
+            self.radii.bottom_left,
+        ];
+        [
+            r.x0,
+            r.y0,
+            r.x1,
+            r.y1,
+            self.offset.x,
+            self.offset.y,
+            self.spread,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            && r.x1 >= r.x0
+            && r.y1 >= r.y0
+            && radii.iter().all(|v| v.is_finite() && *v >= 0.0)
+            && self.blur.is_finite()
+            && self.blur >= 0.0
+    }
+
+    /// The Gaussian's standard deviation: half the blur radius.
+    #[inline]
+    pub fn sigma(&self) -> f64 {
+        self.blur * 0.5
+    }
+
+    /// The standard deviation a renderer blurs with under `transform`, in
+    /// local units: [`BoxShadow::sigma`], but never under
+    /// [`BoxShadow::MIN_DEVICE_SIGMA`] device pixels, measured at the
+    /// transform's mean scale. `None` when the transform has no inverse.
+    pub fn render_sigma(&self, transform: Affine) -> Option<f64> {
+        let scale = transform.determinant().abs().sqrt();
+        (scale.is_finite() && scale > 0.0).then(|| self.sigma().max(Self::MIN_DEVICE_SIGMA / scale))
+    }
+
+    /// The box, with its radii clamped as CSS clamps overlapping corners.
+    pub fn box_shape(&self) -> (Rect, RectRadii) {
+        (self.rect, self.radii.clamped_to(self.rect))
+    }
+
+    /// The shape that is blurred, before blurring: for an outer shadow the
+    /// box moved and spread, for an inset one the hole the shadow falls
+    /// around. `None` when spreading leaves nothing.
+    ///
+    /// Corners follow CSS: a radius grows by the spread, but where it is
+    /// smaller than the spread it grows by less — the spread times
+    /// `1 + (r/spread - 1)³` — so a square corner stays square; and it
+    /// shrinks by the spread, to no less than zero.
+    pub fn shadow_shape(&self) -> Option<(Rect, RectRadii)> {
+        let (rect, radii) = self.box_shape();
+        // How far the shape grows: the spread for an outer shadow, its
+        // opposite for the hole of an inset one.
+        let grow = if self.inset {
+            -self.spread
+        } else {
+            self.spread
+        };
+        let shape = Rect::new(
+            rect.x0 - grow + self.offset.x,
+            rect.y0 - grow + self.offset.y,
+            rect.x1 + grow + self.offset.x,
+            rect.y1 + grow + self.offset.y,
+        );
+        if shape.x1 < shape.x0 || shape.y1 < shape.y0 {
+            return None;
+        }
+        let corner = |r: f64| {
+            if grow >= 0.0 {
+                let ratio = if grow > 0.0 { r / grow } else { 1.0 };
+                let factor = if ratio < 1.0 {
+                    1.0 + (ratio - 1.0).powi(3)
+                } else {
+                    1.0
+                };
+                if r > 0.0 { r + grow * factor } else { 0.0 }
+            } else {
+                (r + grow).max(0.0)
+            }
+        };
+        let radii = RectRadii::new(
+            corner(radii.top_left),
+            corner(radii.top_right),
+            corner(radii.bottom_right),
+            corner(radii.bottom_left),
+        );
+        Some((shape, radii.clamped_to(shape)))
+    }
+
+    /// Where the shadow, blurred with `sigma`, can be seen, in local space:
+    /// the box for an inset shadow; for an outer one the shadow's shape
+    /// grown by four standard deviations, where the Gaussian's tail has
+    /// fallen below a hundredth of an 8-bit step, and the box with it.
+    pub fn extent(&self, sigma: f64) -> Rect {
+        if self.inset {
+            return self.rect;
+        }
+        match self.shadow_shape() {
+            Some((shape, _)) => {
+                let reach = 4.0 * sigma.max(0.0);
+                let grown = Rect::new(
+                    shape.x0 - reach,
+                    shape.y0 - reach,
+                    shape.x1 + reach,
+                    shape.y1 + reach,
+                );
+                Rect::new(
+                    grown.x0.min(self.rect.x0),
+                    grown.y0.min(self.rect.y0),
+                    grown.x1.max(self.rect.x1),
+                    grown.y1.max(self.rect.y1),
+                )
+            }
+            None => self.rect,
         }
     }
 }

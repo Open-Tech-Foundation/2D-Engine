@@ -10,7 +10,9 @@
 //! geometry.
 //!
 //! So both renders are converted back to **coverage** — each through its own
-//! compositing model — and the coverages are compared. That is the thing the
+//! compositing model — and the coverages are compared. A scene that
+//! declares sRGB compositing (D-100) composites as tiny-skia does, and for
+//! it the bytes themselves are compared, at the end of this file. That is the thing the
 //! two rasterizers should agree on: where the edges are and how much of each
 //! pixel a shape covers.
 //!
@@ -297,5 +299,230 @@ fn both_fill_rules_agree_with_tiny_skia_on_a_star() {
             theirs_rule,
         );
         assert_agrees(label, &our_coverage(&ours), &their_coverage(&theirs));
+    }
+}
+
+// ------------------------------------------------------------- D-100 bytes
+
+/// A scene declared in sRGB (D-100) composites as tiny-skia does, so for it
+/// the comparison needs no conversion to coverage: the bytes themselves are
+/// compared, every channel, through both pipelines. The bounds are the
+/// coverage bounds above read as bytes — mean within 0.01 of full scale,
+/// no more than 0.5% of channels off by more than a tenth — since what is
+/// left between the two renders is the antialiasing model (D-40).
+fn assert_bytes_agree(
+    label: &str,
+    tolerance: f64,
+    fill: impl Fn(&mut SceneBuilder<'_>),
+    theirs: &tiny_skia::Pixmap,
+) {
+    use otf_2d_engine_cpu::{CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
+    use otf_2d_engine_scene::{BlendSpace, Scene};
+
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.set_blend_space(BlendSpace::Srgb).expect("first");
+        fill(&mut sb);
+        sb.finish().expect("balanced");
+    }
+    for pipeline in [Pipeline::U8, Pipeline::F32] {
+        let mut pixmap = Pixmap::new(SIZE, SIZE, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(SIZE, SIZE);
+        params.base_color = support::background();
+        params.tolerance = tolerance;
+        params.pipeline = pipeline;
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .expect("render");
+        let (mut total, mut outliers, mut interior_worst) = (0.0, 0usize, 0u8);
+        let ours = pixmap.data();
+        let theirs = theirs.data();
+        for (i, (a, b)) in ours.iter().zip(theirs).enumerate() {
+            let difference = a.abs_diff(*b);
+            total += difference as f64 / 255.0;
+            if difference as f64 > 25.5 {
+                outliers += 1;
+            }
+            // A pixel whose whole 3×3 neighbourhood agrees in tiny-skia's
+            // render is interior: no edge reaches it, so only the blend
+            // could move it, and there the bytes must match.
+            let (pixel, channel) = (i / 4, i % 4);
+            let (x, y) = ((pixel as u32 % SIZE) as i64, (pixel as u32 / SIZE) as i64);
+            let flat = (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let inside = (0..SIZE as i64).contains(&nx) && (0..SIZE as i64).contains(&ny);
+                    !inside || theirs[((ny * SIZE as i64 + nx) * 4) as usize + channel] == *b
+                })
+            });
+            if flat {
+                interior_worst = interior_worst.max(difference);
+            }
+        }
+        let mean = total / ours.len() as f64;
+        let outliers = outliers as f64 / ours.len() as f64;
+        println!(
+            "{label} {pipeline:?}: mean {mean:.5}, outliers {:.4}%, interior worst {interior_worst}",
+            outliers * 100.0
+        );
+        assert!(
+            mean <= 0.01,
+            "{label} {pipeline:?}: mean byte difference {mean:.5}"
+        );
+        assert!(
+            outliers <= 0.005,
+            "{label} {pipeline:?}: {:.3}% of channels differ by more than a tenth",
+            outliers * 100.0
+        );
+        assert!(
+            interior_worst <= 1,
+            "{label} {pipeline:?}: an interior byte differs by {interior_worst}"
+        );
+    }
+}
+
+/// tiny-skia's render of `build` filled with `color` over white.
+fn skia_fill(
+    build: impl FnOnce(&mut tiny_skia::PathBuilder),
+    rule: tiny_skia::FillRule,
+    color: tiny_skia::Color,
+) -> tiny_skia::Pixmap {
+    let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE).expect("pixmap");
+    pixmap.fill(tiny_skia::Color::WHITE);
+    let mut builder = tiny_skia::PathBuilder::new();
+    build(&mut builder);
+    let path = builder.finish().expect("path");
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(color);
+    paint.anti_alias = true;
+    pixmap.fill_path(&path, &paint, rule, tiny_skia::Transform::identity(), None);
+    pixmap
+}
+
+#[test]
+fn an_srgb_scene_matches_tiny_skia_on_bytes() {
+    let opaque = tiny_skia::Color::BLACK;
+    // 60% of a saturated colour, so the blend, not only the edge, is on show.
+    let (r, g, b, a) = (206u8, 68u8, 44u8, 153u8);
+    let translucent = tiny_skia::Color::from_rgba8(r, g, b, a);
+    let ours_translucent = Paint::Solid(Color::from_srgb8(r, g, b, a).into());
+
+    let triangle = [(14.0, 18.0), (112.0, 40.0), (52.0, 110.0)];
+    let skia_triangle = |p: &mut tiny_skia::PathBuilder| {
+        p.move_to(triangle[0].0 as f32, triangle[0].1 as f32);
+        p.line_to(triangle[1].0 as f32, triangle[1].1 as f32);
+        p.line_to(triangle[2].0 as f32, triangle[2].1 as f32);
+        p.close();
+    };
+    let skia_rect = |p: &mut tiny_skia::PathBuilder| {
+        p.push_rect(tiny_skia::Rect::from_ltrb(20.25, 16.5, 100.75, 90.5).expect("rect"));
+    };
+    let winding = tiny_skia::FillRule::Winding;
+
+    assert_bytes_agree(
+        "rect",
+        otf_2d_engine_raster::DEFAULT_TOLERANCE,
+        |sb| {
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &black(),
+                &rect(20.25, 16.5, 100.75, 90.5),
+            )
+            .expect("fill");
+        },
+        &skia_fill(skia_rect, winding, opaque),
+    );
+    assert_bytes_agree(
+        "translucent rect",
+        otf_2d_engine_raster::DEFAULT_TOLERANCE,
+        |sb| {
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &ours_translucent,
+                &rect(20.25, 16.5, 100.75, 90.5),
+            )
+            .expect("fill");
+        },
+        &skia_fill(skia_rect, winding, translucent),
+    );
+    assert_bytes_agree(
+        "triangle",
+        otf_2d_engine_raster::DEFAULT_TOLERANCE,
+        |sb| {
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &black(),
+                &polygon(&triangle),
+            )
+            .expect("fill");
+        },
+        &skia_fill(skia_triangle, winding, opaque),
+    );
+    assert_bytes_agree(
+        "translucent triangle",
+        otf_2d_engine_raster::DEFAULT_TOLERANCE,
+        |sb| {
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &ours_translucent,
+                &polygon(&triangle),
+            )
+            .expect("fill");
+        },
+        &skia_fill(skia_triangle, winding, translucent),
+    );
+    assert_bytes_agree(
+        "circle",
+        CURVE_TOLERANCE,
+        |sb| {
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &black(),
+                &otf_2d_engine_geom::PathBuilder::new()
+                    .circle(Point::new(64.0, 64.0), 50.0)
+                    .build(),
+            )
+            .expect("fill");
+        },
+        &skia_fill(|p| p.push_circle(64.0, 64.0, 50.0), winding, opaque),
+    );
+    for (rule, theirs_rule, label) in [
+        (FillRule::NonZero, winding, "star non-zero"),
+        (
+            FillRule::EvenOdd,
+            tiny_skia::FillRule::EvenOdd,
+            "star even-odd",
+        ),
+    ] {
+        let path = star((64.0, 64.0), 56.0, 5);
+        let theirs = skia_fill(
+            |p| {
+                for (index, point) in path.points().iter().enumerate() {
+                    if index == 0 {
+                        p.move_to(point.x as f32, point.y as f32);
+                    } else {
+                        p.line_to(point.x as f32, point.y as f32);
+                    }
+                }
+                p.close();
+            },
+            theirs_rule,
+            translucent,
+        );
+        assert_bytes_agree(
+            label,
+            otf_2d_engine_raster::DEFAULT_TOLERANCE,
+            |sb| {
+                sb.fill(rule, Affine::IDENTITY, &ours_translucent, &path)
+                    .expect("fill");
+            },
+            &theirs,
+        );
     }
 }

@@ -344,6 +344,7 @@ impl Text {
     ) -> Option<RunCoverage> {
         self.color_placed.clear();
         self.color_scratch.clear();
+        let space = scene.blend_space();
         let desc = scene.glyph_runs().get(run)?;
         let face = *self.run_faces.get(run)? as usize;
         let glyphs = scene
@@ -407,6 +408,7 @@ impl Text {
                 subpixel,
                 embolden,
                 foreground: 0,
+                blend_space: 0,
             };
             let shape = Affine::new([linear[0], linear[1], linear[2], linear[3], fx, 0.0]);
 
@@ -441,6 +443,7 @@ impl Text {
                         } else {
                             0
                         },
+                        blend_space: space as u8,
                     };
                     let job = ColorJob {
                         key,
@@ -450,6 +453,7 @@ impl Text {
                         colors: crate::color_glyph::Colors {
                             palette,
                             foreground,
+                            space,
                         },
                     };
                     paint_color_glyph(

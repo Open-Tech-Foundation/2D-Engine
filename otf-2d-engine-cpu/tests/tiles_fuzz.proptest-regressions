@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 72ffdfad9a9d355c3c702aafaf4a97170d1164b8368f2d1bf1ac79e245799714 # shrinks to ops = [Fill { even_odd: false, transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], paint: Solid([0, 0, 0, 2]), path: [(0, 0.0, 46.314241438179785), (4, 0.0, 0.0), (1, -4.9613467600020975, 0.0)] }], size = (23, 26), windows = [(3, 1, 1, 1)], tile = (256, 4), render = (Auto, Rgba8Premul), threaded = false, shift = (0.9271129977491719, 0.0)

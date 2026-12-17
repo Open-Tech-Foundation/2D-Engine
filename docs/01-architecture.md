@@ -296,6 +296,7 @@ Neither trait abstracts over device or file creation — a GPU backend needs a `
 
 - **Internal model:** linear-light, premultiplied alpha, `f32` per channel.
 - **Colour space is data**, carried on the scene and on paints. Not a global.
+- **Blend space is scene data too (D-100).** A scene composites in linear light unless it declares `BlendSpace::Srgb`, as content from CSS, Canvas 2D or PDF is specified to: then fills, coverage, layer opacity, images and shadows blend in gamma-encoded values. Linear light stays the model; the declaration records where the content's own specification says otherwise.
 - **u8 sRGB fast path** is an optimisation applied when the whole render is provably sRGB, opaque-dominant, and within gamut. It must produce results within tolerance of the f32 path — asserted in CI.
 - **Print colours are carried, not modelled.** CMYK and spot (named separation) colours are scene data (D-64). The raster path converts them to the internal model when it evaluates a paint — CMYK by the naive formula or a caller-supplied table (D-67), a spot through the alternate colour its producer supplies — and the vector interface hands the originals to `otf-pdf` and `otf-svg` unchanged. Overprint is open (Q-11).
 - **Display P3 and HDR** fall out of this design rather than requiring a rewrite. This is the single highest-leverage "get it right by construction" decision in the spec.

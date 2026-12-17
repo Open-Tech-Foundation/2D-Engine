@@ -25,14 +25,17 @@ pub use builder::{
     SceneBuilder,
 };
 pub use handles::{
-    FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef, SpotRef,
-    StopsRef, StrokeRef, TransformRef, VariationsRef,
+    FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef,
+    ShadowRef, SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
+/// Where a scene's colours mix (D-100), from `otf-2d-engine-color`.
+pub use otf_2d_engine_color::BlendSpace;
 pub use records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
     JOIN_MITER, JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT,
-    PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, ShapeKind, StrokeDesc, TransformRec,
+    PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind,
+    StrokeDesc, TransformRec,
 };
 pub use resolve::{
     ClipMask, ResolveParams, ResolveStats, ResolvedClip, ResolvedDraw, ResolvedKind, ResolvedLayer,
@@ -41,9 +44,9 @@ pub use resolve::{
 pub use scene::{Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
-    Cap, ColorStop, ContentTag, Dash, DashPattern, DrawOptions, Extend, FillRule, FontIdentity,
-    Glyph, GlyphOptions, Hinting, Join, OverprintMode, Paint, PaintColor, Sampling, SourceText,
-    StrokeStyle,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, DashPattern, DrawOptions, Extend, FillRule,
+    FontIdentity, Glyph, GlyphOptions, Hinting, Join, OverprintMode, Paint, PaintColor, Sampling,
+    SourceText, StrokeStyle,
 };
 pub use unit::SceneUnit;
 pub use vector::{
