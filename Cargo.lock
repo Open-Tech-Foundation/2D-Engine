@@ -609,7 +609,6 @@ name = "otf-2d-engine-bench"
 version = "0.3.0"
 dependencies = [
  "criterion",
- "otf-2d-engine",
  "otf-2d-engine-color",
  "otf-2d-engine-cpu",
  "otf-2d-engine-geom",
@@ -621,12 +620,6 @@ dependencies = [
 [[package]]
 name = "otf-2d-engine-cache"
 version = "0.3.0"
-dependencies = [
- "otf-2d-engine-color",
- "otf-2d-engine-geom",
- "otf-2d-engine-raster",
- "otf-2d-engine-scene",
-]
 
 [[package]]
 name = "otf-2d-engine-color"

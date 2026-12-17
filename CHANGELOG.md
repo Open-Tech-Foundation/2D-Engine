@@ -90,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `text_wrapping`; `draw_background_gradient` and `draw_image_fits` are
   unchanged.
 
+- `otf-2d-engine-cache` no longer depends on `-geom`, `-color`, `-scene`
+  or `-raster`, none of which it used: it now has no dependencies. The
+  bench no longer depends on the `otf-2d-engine` facade, and the workspace
+  no longer lists `otf-2d-engine-draw` or the facade as shared
+  dependencies, since no crate named them. The build has no
+  unused-dependency warnings.
 - **Breaking:** `otf_2d_engine_cache::GlyphKey` has a new public field,
   `blend_space` (D-100); code that builds a key names it, zero for a
   coverage glyph.

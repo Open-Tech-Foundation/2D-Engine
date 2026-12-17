@@ -56,8 +56,9 @@ otf-2d-engine-svg = [
 ]
 
 # In dependency order: geom, then color, then scene, which needs both; then
-# raster, cache, cpu and draw (D-78, amended); then svg, which needs only
-# geom, color and scene (D-96). The testing and bench crates
+# raster; cache, which needs no sibling; cpu, which needs raster and cache;
+# and draw (D-78, amended); then svg, which needs only geom, color and scene
+# (D-96). The testing and bench crates
 # and the `otf-2d-engine` facade are `publish = false`.
 [[package]]
 name = "otf-2d-engine-geom"
