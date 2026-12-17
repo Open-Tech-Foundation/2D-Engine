@@ -24,11 +24,11 @@ otf-fonts-layout.workspace = true
 [dev-dependencies]
 # Path only, no version: cargo then drops it from the published manifest, so
 # draw publishes as soon as scene is out, before cpu is (as -testing is).
-otf-2d-engine-cpu = { path = "../otf-2d-engine-cpu" , version = "0.4.0" }
+otf-2d-engine-cpu = { path = "../otf-2d-engine-cpu" }
 # The SVG round trip of draw's goldens, path only for the same reason. It
 # shares cpu's harness (`tests/svg_round_trip`, `tests/usvg_scene`).
-otf-2d-engine-svg = { path = "../otf-2d-engine-svg" , version = "0.4.0" }
-otf-2d-engine-raster = { path = "../otf-2d-engine-raster" , version = "0.4.0" }
+otf-2d-engine-svg = { path = "../otf-2d-engine-svg" }
+otf-2d-engine-raster = { path = "../otf-2d-engine-raster" }
 png.workspace = true
 resvg.workspace = true
 roxmltree.workspace = true

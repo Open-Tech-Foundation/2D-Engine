@@ -106,6 +106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Scenes saved by version 5 are refused with `UnsupportedVersion`; rebuild
   them.
 
+### Fixed
+
+- The first 0.4.0 publish stopped at draw: the release bump gave draw's
+  dev-dependencies on cpu, svg and raster, and cpu's on svg, a version
+  again, so cargo kept them in the published manifest and draw needed cpu
+  0.4.0 on crates.io first. They are path-only again, which cargo drops on
+  publish.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

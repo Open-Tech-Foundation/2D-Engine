@@ -24,7 +24,7 @@ otf-2d-engine-raster.workspace = true
 # Path only, no version: cargo drops it from the published manifest, so cpu
 # never waits on svg to publish. The SVG round trip of the golden corpus
 # lives here, beside the corpus.
-otf-2d-engine-svg = { path = "../otf-2d-engine-svg" , version = "0.4.0" }
+otf-2d-engine-svg = { path = "../otf-2d-engine-svg" }
 otf-2d-engine-raster.workspace = true
 otf-2d-engine-testing.workspace = true
 tiny-skia.workspace = true
