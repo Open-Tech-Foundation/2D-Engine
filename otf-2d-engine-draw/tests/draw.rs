@@ -10,7 +10,7 @@ use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParam
 use otf_2d_engine_draw::{
     Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef,
     Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor,
-    Radius, Resources, Sampling, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
+    Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -1153,6 +1153,7 @@ fn limits_hold() {
         path_commands: 4,
         stops: 2,
         text: 8,
+        shadows: 1,
     };
     let refused = |drawing: Drawing| {
         let mut scene = Scene::new();
@@ -1230,6 +1231,7 @@ fn the_default_limits_are_doc_05s() {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            shadows: 64,
         }
     );
 }
@@ -1297,14 +1299,41 @@ fn any_fill() -> BoxedStrategy<Fill> {
     .boxed()
 }
 
+/// Usually none: on most steps a shadow is an error.
+fn any_shadows(length: BoxedStrategy<f32>, blur: BoxedStrategy<f32>) -> BoxedStrategy<Vec<Shadow>> {
+    let shadow = (
+        length.clone(),
+        length.clone(),
+        blur,
+        length,
+        any_ink(),
+        prop::bool::ANY,
+    )
+        .prop_map(|(offset_x, offset_y, blur, spread, color, inset)| Shadow {
+            offset_x,
+            offset_y,
+            blur,
+            spread,
+            color,
+            inset,
+        });
+    prop_oneof![
+        3 => Just(Vec::new()),
+        1 => prop::collection::vec(shadow, 1..3),
+    ]
+    .boxed()
+}
+
 fn any_style() -> BoxedStrategy<Style> {
     (
         prop::option::of(any_fill()),
         prop::option::of((any_fill(), any_f32())),
         any_f32(),
         any_f32(),
+        any_shadows(any_f32().boxed(), any_f32().boxed()),
     )
-        .prop_map(|(fill, stroke, opacity, turn)| Style {
+        .prop_map(|(fill, stroke, opacity, turn, shadows)| Style {
+            shadows,
             fill,
             stroke: stroke.map(|(fill, width)| Stroke::new(fill, width)),
             opacity,
@@ -1620,15 +1649,16 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
             any_side(),
             any_side(),
             any_renderable_radius(),
-            any_renderable_style()
+            any_renderable_style(),
+            any_shadows((-60.0f32..60.0).boxed(), any_side().boxed())
         )
-            .prop_map(|(x, y, width, height, radius, style)| Step::Rect {
+            .prop_map(|(x, y, width, height, radius, style, shadows)| Step::Rect {
                 x,
                 y,
                 width,
                 height,
                 radius,
-                style,
+                style: Style { shadows, ..style },
             }),
         (
             any_sane_f32(),

@@ -8,7 +8,7 @@
 
 use core::ops::Range;
 
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii};
 use otf_2d_engine_scene::{
     DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Scene,
     SceneBuilder, SourceText, StrokeStyle, VariationsRef,
@@ -17,7 +17,7 @@ use otf_fonts_core::{Font, Pen, Query, Variations};
 use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 
-use crate::build::{Limits, finite, non_negative, paint, positive};
+use crate::build::{Limits, finite, non_negative, paint, positive, shadows};
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{Direction, FontSpec, FontStyle, TextBox, VAlign};
 use crate::resources::Resources;
@@ -344,7 +344,7 @@ pub(crate) fn lay_out(
     })
 }
 
-/// Encodes a laid-out text box: its background, then its text filled as
+/// Encodes a laid-out text box: its shadows and background, then its text filled as
 /// glyph runs and stroked as outlines, faded as one when its style has
 /// opacity, and tagged outside that.
 pub(crate) fn encode_text(
@@ -355,7 +355,8 @@ pub(crate) fn encode_text(
 ) -> Result<(), EncodeError> {
     let style = &text.style;
     let draws_text = style.fill.is_some() || style.stroke.is_some();
-    if style.opacity <= 0.0 || (!draws_text && text.background.is_none()) {
+    let draws_box = text.background.is_some() || !style.shadows.is_empty();
+    if style.opacity <= 0.0 || (!draws_text && !draws_box) {
         return Ok(());
     }
     let transform = style.transform.then(outer);
@@ -369,11 +370,14 @@ pub(crate) fn encode_text(
     let options = style
         .overprint
         .map_or_else(DrawOptions::default, DrawOptions::overprint);
+    let boxed = (laid.outer, RectRadii::ZERO);
+    shadows(sb, &style.shadows, false, boxed, transform)?;
     if let Some(background) = &text.background {
         let area = PathBuilder::new().rect(laid.outer).build();
         let paint = paint(sb, background)?;
         sb.fill_with(FillRule::NonZero, transform, &paint, &area, &options)?;
     }
+    shadows(sb, &style.shadows, true, boxed, transform)?;
     if let Some(fill) = &style.fill {
         let paint = paint(sb, fill)?;
         draw_runs(sb, text, laid, transform, &paint, &options)?;

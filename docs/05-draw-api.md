@@ -96,7 +96,14 @@ pub struct Style {
     pub opacity: f32,                  // 1.0 = opaque
     pub blend: BlendMode,              // default source-over
     pub transform: Transform,          // rotate / scale / translate about an origin
+    pub shadows: Vec<Shadow>,          // CSS box-shadow; Rect and Text only (D-102)
     pub overprint: Option<OverprintMode>, // print only (D-76); rendering ignores it
+}
+
+pub struct Shadow {                    // one shadow of a box-shadow list, CSS's meanings
+    pub offset_x: f32, pub offset_y: f32,
+    pub blur: f32, pub spread: f32,
+    pub color: Ink, pub inset: bool,
 }
 
 pub enum Fill {
@@ -174,6 +181,7 @@ How steps map onto `SceneBuilder`:
 |---|---|
 | `Rect`, `Ellipse`, `Path` | `fill` and/or `stroke` with a `geom` path |
 | `Line` | `stroke` |
+| `shadows` on a `Rect` or `Text` | `box_shadow` per shadow, last first: outer ones before the fill or background, inset ones after it and before the stroke or text |
 | `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
 | `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
 | `Text` | One `otf-fonts-layout` `layout_spans` call with one span → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines |
@@ -192,7 +200,8 @@ fresh scene, or one another drawing built, takes it as it is.
 `steps[3].font.size: must be greater than 0`.
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
-(10,000 characters), path commands per path (100,000), stops per gradient (256).
+(10,000 characters), path commands per path (100,000), stops per gradient (256),
+shadows per box (64).
 Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
 each group opens at most one layer and one tag, and the step inside may open
 one more of each, so a drawing within the cap always fits the scene's
@@ -250,7 +259,7 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
 | **DA.3** | Blend modes beyond source-over | T6.3 | Later |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
-| **DA.5** | Shadows | T6.4 (blur) | Later |
+| **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.

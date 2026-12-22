@@ -8,8 +8,8 @@ use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
     Affine, Align, BuildError, Collection, Color, Direction, Drawing, FaceId, Family, Fill,
-    FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Step, Stop, Stroke,
-    Style, Tag, TextBox, VAlign, build, check, measure_text,
+    FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Shadow, Step, Stop,
+    Stroke, Style, Tag, TextBox, VAlign, build, check, measure_text,
 };
 use otf_2d_engine_scene::{
     DrawItem, EncodeError, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, ResolveParams,
@@ -1067,6 +1067,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
             prop_oneof![3 => Just(0.0f32), 2 => mostly(0.0..6.0)],
             prop_oneof![4 => Just(1.0f32), 2 => 0.0f32..1.0, 1 => 1.0f32..1.5],
             prop::bool::ANY,
+            prop_oneof![2 => Just(None), 1 => (mostly(0.0..30.0), mostly(-10.0..10.0), prop::bool::ANY).prop_map(Some)],
             prop_oneof![4 => Just(Affine::IDENTITY), 1 => (-3.0f64..3.0).prop_map(|t| Affine::rotate_about(t, Point::new(32.0, 32.0)))],
         ),
     )
@@ -1075,11 +1076,14 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                 (text, x, y, width, height),
                 (families, size, weight, italic),
                 (line_height, max_lines, ellipsis, direction, align),
-                (padding, opacity, stroke, transform),
+                (padding, opacity, stroke, shadow, transform),
             )| {
                 let mut style = Style::fill(ink());
                 style.opacity = opacity;
                 style.transform = transform;
+                if let Some((blur, spread, inset)) = shadow {
+                    style.shadows.push(Shadow { spread, inset, ..Shadow::new(2.0, 3.0, blur, ink()) });
+                }
                 if stroke {
                     style.stroke = Some(Stroke::new(accent(), 1.0));
                 }

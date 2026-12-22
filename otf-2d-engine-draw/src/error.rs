@@ -38,6 +38,12 @@ pub enum Problem {
     TooFewPoints,
     /// A line is stroked only.
     FillOnLine,
+    /// A box shadow on a step that is not a box: only a rect and a text
+    /// box have one.
+    ShadowOnStep {
+        /// The kind of step, as `Step` names it, in lower case.
+        step: &'static str,
+    },
     /// A gradient needs at least one stop.
     NoStops,
     /// A name that must not be empty, such as a spot colour's.
@@ -83,6 +89,12 @@ impl fmt::Display for Problem {
             Problem::NotAFraction => f.write_str("must be between 0 and 1"),
             Problem::TooFewPoints => f.write_str("needs at least 2 points"),
             Problem::FillOnLine => f.write_str("a line has no fill; use a stroke"),
+            Problem::ShadowOnStep { step } => {
+                write!(
+                    f,
+                    "a step of kind `{step}` has no box shadow; only `rect` and `text` do"
+                )
+            }
             Problem::NoStops => f.write_str("needs at least 1 stop"),
             Problem::Empty => f.write_str("must not be empty"),
             Problem::EmptyTag => f.write_str("a tag needs a role or an id"),

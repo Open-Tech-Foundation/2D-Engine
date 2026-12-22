@@ -37,7 +37,7 @@ impl Drawing {
 
 /// One thing to draw.
 ///
-/// Non-exhaustive: shadows and other later phases join this list.
+/// Non-exhaustive: later phases join this list.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -153,6 +153,11 @@ pub struct Style {
     /// Applied to the shape and to its paint: a gradient turns with the
     /// shape it fills.
     pub transform: Affine,
+    /// Box shadows, as CSS `box-shadow` lists them: the first is on top.
+    /// Only a [`Step::Rect`] and a [`TextBox`] are boxes; on any other step
+    /// a shadow is an error. Outer shadows go under the box's fill and
+    /// background, inset ones over it and under the stroke and the text.
+    pub shadows: Vec<Shadow>,
     /// How the fill and stroke overprint in print (D-76). Carried to vector
     /// writers; rendering ignores it.
     pub overprint: Option<OverprintMode>,
@@ -166,6 +171,7 @@ impl Default for Style {
             opacity: 1.0,
             blend: BlendMode::SrcOver,
             transform: Affine::IDENTITY,
+            shadows: Vec::new(),
             overprint: None,
         }
     }
@@ -185,6 +191,43 @@ impl Style {
         Style {
             stroke: Some(stroke),
             ..Style::default()
+        }
+    }
+}
+
+/// One shadow of a CSS `box-shadow` list, with CSS's meanings.
+///
+/// It is cast by the box itself — a rect with its corner radii, or a text
+/// box's outer rectangle — whether or not the box is filled. An outer
+/// shadow shows only outside the box, an inset one only inside it. A stroke
+/// does not widen the box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shadow {
+    /// How far right the shadow is moved; negative is left.
+    pub offset_x: f32,
+    /// How far down the shadow is moved; negative is up.
+    pub offset_y: f32,
+    /// CSS's blur radius, twice the Gaussian's standard deviation. Zero is
+    /// a sharp edge; negative is an error.
+    pub blur: f32,
+    /// How far the shadow grows on every side before it is blurred;
+    /// negative shrinks it.
+    pub spread: f32,
+    pub color: Ink,
+    /// Cast inside the box instead of outside it.
+    pub inset: bool,
+}
+
+impl Shadow {
+    /// An outer shadow with no spread: CSS `offset_x offset_y blur color`.
+    pub fn new(offset_x: f32, offset_y: f32, blur: f32, color: impl Into<Ink>) -> Shadow {
+        Shadow {
+            offset_x,
+            offset_y,
+            blur,
+            spread: 0.0,
+            color: color.into(),
+            inset: false,
         }
     }
 }
@@ -399,7 +442,8 @@ pub struct TextBox {
     /// Space between the box's edges and the text, on every side.
     pub padding: f32,
     /// The text's fill and stroke (outlined text), opacity, blend and
-    /// transform. The transform applies to the box, background included.
+    /// transform, and the box's shadows. The transform applies to the box,
+    /// background included.
     pub style: Style,
     /// Marks the text for accessibility and vector writers, as on a group.
     pub tag: Option<Tag>,

@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `-draw`: box shadows (D-102). `Style::shadows` is a CSS `box-shadow`
+  list of `Shadow { offset_x, offset_y, blur, spread, color, inset }`, on
+  `Rect` steps and text boxes, painted in CSS's order. On any other step a
+  shadow is a build error naming the step (`Problem::ShadowOnStep`).
+
 ### Changed
+
+- **Breaking:** `-draw`'s `Style` has a `shadows` field and `Limits` a
+  `shadows` limit (64 per box); struct literals need them or
+  `..Default::default()`.
 
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` move from 0.7 to
   0.8 (D-101). Their types are part of the public API here, so a consumer

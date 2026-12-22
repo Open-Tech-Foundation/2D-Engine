@@ -7,7 +7,7 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    BlendSpace, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
+    BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
     MAX_LAYER_DEPTH, MAX_TAG_DEPTH, Paint, PaintColor, Scene, SceneBuilder, StopsRef, StrokeStyle,
 };
 
@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Step, Stop, Stroke, Style, Tag, TextBox,
+    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Shadow, Step, Stop, Stroke, Style, Tag,
+    TextBox,
 };
 use crate::resources::Resources;
 use crate::svg::{PathError, parse_path, parse_path_limited};
@@ -40,6 +41,8 @@ pub struct Limits {
     pub stops: usize,
     /// Characters in one text box.
     pub text: usize,
+    /// Shadows on one box.
+    pub shadows: usize,
 }
 
 impl Limits {
@@ -66,6 +69,7 @@ impl Default for Limits {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            shadows: 64,
         }
     }
 }
@@ -307,6 +311,7 @@ fn check_step(
             style,
         } => {
             check_ellipse(*cx, *cy, *rx, *ry, at)?;
+            no_shadows(style, "ellipse", at)?;
             check_style(style, &at.field("style"), limits)
         }
         Step::Line { points, style } => {
@@ -325,10 +330,12 @@ fn check_step(
             if style.fill.is_some() {
                 return Err(at.field("style").field("fill").error(Problem::FillOnLine));
             }
+            no_shadows(style, "line", at)?;
             check_style(style, &at.field("style"), limits)
         }
         Step::Path { data, style } => {
             check_path_data(data, &at.field("data"), limits)?;
+            no_shadows(style, "path", at)?;
             check_style(style, &at.field("style"), limits)
         }
         Step::Text(text) => {
@@ -487,7 +494,34 @@ fn check_style(style: &Style, at: &Trail<'_>, limits: &Limits) -> Result<(), Bui
         check_stroke(stroke, &at.field("stroke"), limits)?;
     }
     fraction(style.opacity, &at.field("opacity"))?;
-    transform(style.transform, &at.field("transform"))
+    transform(style.transform, &at.field("transform"))?;
+    let at = at.field("shadows");
+    if style.shadows.len() > limits.shadows {
+        return Err(at.error(Problem::TooMany {
+            limit: limits.shadows,
+        }));
+    }
+    for (index, shadow) in style.shadows.iter().enumerate() {
+        let at = at.index(index);
+        finite(shadow.offset_x, &at.field("offset_x"))?;
+        finite(shadow.offset_y, &at.field("offset_y"))?;
+        non_negative(shadow.blur, &at.field("blur"))?;
+        finite(shadow.spread, &at.field("spread"))?;
+        ink(&shadow.color, &at.field("color"))?;
+    }
+    Ok(())
+}
+
+/// Refuses box shadows on a step that is not a box.
+fn no_shadows(style: &Style, step: &'static str, at: &Trail<'_>) -> Result<(), BuildError> {
+    if style.shadows.is_empty() {
+        Ok(())
+    } else {
+        Err(at
+            .field("style")
+            .field("shadows")
+            .error(Problem::ShadowOnStep { step }))
+    }
 }
 
 fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
@@ -607,6 +641,7 @@ fn encode_step(
         } => shape(
             sb,
             &rect_path(*x, *y, *width, *height, radius),
+            Some(rect_box(*x, *y, *width, *height, radius)),
             style,
             outer,
         ),
@@ -616,7 +651,7 @@ fn encode_step(
             rx,
             ry,
             style,
-        } => shape(sb, &ellipse_path(*cx, *cy, *rx, *ry), style, outer),
+        } => shape(sb, &ellipse_path(*cx, *cy, *rx, *ry), None, style, outer),
         Step::Line { points, style } => {
             let mut builder = PathBuilder::with_capacity(points.len(), points.len());
             for (index, &p) in points.iter().enumerate() {
@@ -626,9 +661,9 @@ fn encode_step(
                     builder.line_to(p);
                 }
             }
-            shape(sb, &builder.build(), style, outer)
+            shape(sb, &builder.build(), None, style, outer)
         }
-        Step::Path { data, style } => shape(sb, &path_of(data), style, outer),
+        Step::Path { data, style } => shape(sb, &path_of(data), None, style, outer),
         // Checked, so laid out; a box missing here would be a bug, and
         // draws nothing rather than panic.
         Step::Text(text) => match laid.get(&core::ptr::from_ref(text)) {
@@ -753,14 +788,40 @@ fn place(size: (u32, u32), area: (f32, f32, f32, f32), fit: Fit) -> Placed {
     }
 }
 
-/// Fills then strokes `path`, faded as one when the style has opacity.
+/// Draws the shadows of `boxed` that are `inset`, or those that are not,
+/// in CSS's order: the first in the list on top, so the last first.
+pub(crate) fn shadows(
+    sb: &mut SceneBuilder<'_>,
+    shadows: &[Shadow],
+    inset: bool,
+    (rect, radii): (Rect, RectRadii),
+    transform: Affine,
+) -> Result<(), EncodeError> {
+    for shadow in shadows.iter().rev().filter(|shadow| shadow.inset == inset) {
+        let item = BoxShadow {
+            offset: Vec2::new(shadow.offset_x as f64, shadow.offset_y as f64),
+            blur: shadow.blur as f64,
+            spread: shadow.spread as f64,
+            inset,
+            ..BoxShadow::new(rect, radii)
+        };
+        let color = paint_color(sb, &shadow.color)?;
+        sb.box_shadow(&item, transform, color)?;
+    }
+    Ok(())
+}
+
+/// Fills then strokes `path`, faded as one when the style has opacity, with
+/// the shadows of `boxed` when the shape is a box.
 fn shape(
     sb: &mut SceneBuilder<'_>,
     path: &Path,
+    boxed: Option<(Rect, RectRadii)>,
     style: &Style,
     outer: Affine,
 ) -> Result<(), EncodeError> {
-    if style.opacity <= 0.0 || (style.fill.is_none() && style.stroke.is_none()) {
+    let empty = style.fill.is_none() && style.stroke.is_none() && style.shadows.is_empty();
+    if style.opacity <= 0.0 || empty {
         return Ok(());
     }
     let transform = style.transform.then(outer);
@@ -771,9 +832,15 @@ fn shape(
     let options = style
         .overprint
         .map_or_else(DrawOptions::default, DrawOptions::overprint);
+    if let Some(boxed) = boxed {
+        shadows(sb, &style.shadows, false, boxed, transform)?;
+    }
     if let Some(fill) = &style.fill {
         let paint = paint(sb, fill)?;
         sb.fill_with(FillRule::NonZero, transform, &paint, path, &options)?;
+    }
+    if let Some(boxed) = boxed {
+        shadows(sb, &style.shadows, true, boxed, transform)?;
     }
     if let Some(stroke) = &style.stroke {
         let paint = paint(sb, &stroke.fill)?;
@@ -845,7 +912,7 @@ fn intern(sb: &mut SceneBuilder<'_>, stops: &[Stop]) -> Result<StopsRef, EncodeE
     sb.intern_stops(&colors)
 }
 
-fn rect_path(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> Path {
+fn rect_box(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> (Rect, RectRadii) {
     let (x, y) = (x as f64, y as f64);
     let rect = Rect::new(x, y, x + width as f64, y + height as f64);
     let radii = match *radius {
@@ -855,6 +922,11 @@ fn rect_path(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> Path {
             RectRadii::new(tl as f64, tr as f64, br as f64, bl as f64)
         }
     };
+    (rect, radii)
+}
+
+fn rect_path(x: f32, y: f32, width: f32, height: f32, radius: &Radius) -> Path {
+    let (rect, radii) = rect_box(x, y, width, height, radius);
     let mut builder = PathBuilder::new();
     if radii == RectRadii::ZERO {
         builder.rect(rect);
