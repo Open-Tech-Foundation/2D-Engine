@@ -88,8 +88,8 @@ pub use css::{SyntaxError, parse_color};
 pub use error::{BuildError, Problem};
 pub use font::{CssFont, parse_font};
 pub use model::{
-    ClipShape, Direction, Drawing, Fill, Fit, FontSpec, FontStyle, Ink, PathData, Radius, Step,
-    Stop, Stroke, Style, Tag, TextBox, VAlign,
+    ClipShape, Direction, Drawing, Fill, Fit, FontSpec, FontStyle, Ink, PathData, Pattern, Radius,
+    Shadow, Step, Stop, Stroke, Style, Tag, TextBox, VAlign,
 };
 pub use resources::{ImageSizes, Resources};
 pub use svg::parse_path;
@@ -97,7 +97,9 @@ pub use text::{TextLine, TextMetrics, measure_text};
 
 pub use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 pub use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Vec2};
-pub use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
+pub use otf_2d_engine_scene::{
+    Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling, TextRenderMode,
+};
 pub use otf_fonts_core::{Collection, FaceId, Family, Generic};
 pub use otf_fonts_layout::Align;
 

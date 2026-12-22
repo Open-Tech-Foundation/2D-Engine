@@ -2,10 +2,12 @@
 //! the encoder. These are public API (Doc 02 §4, §5, §6); the arena records
 //! they encode into are not.
 
-use otf_2d_engine_color::{Cmyk, CmykConversion, Color, ProcessColor};
+use otf_2d_engine_color::{BlendMode, Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
 
-use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
+use crate::handles::{
+    FontRef, ImageRef, PatternRef, SpotRef, StopsRef, TransformRef, VariationsRef,
+};
 
 /// Which points a fill considers inside the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -116,7 +118,7 @@ impl ColorStop {
 
 /// What a shape is filled or stroked with.
 ///
-/// Conic and sweep gradients, mesh gradients and pattern paints are deferred
+/// Conic and sweep gradients and mesh gradients are deferred
 /// to P5 (Doc 02 §4). Stops are interned into the scene first, which is why
 /// gradients carry a [`StopsRef`] rather than a slice — the IR holds no
 /// pointers (I-2).
@@ -141,6 +143,15 @@ pub enum Paint {
         image: ImageRef,
         sampling: Sampling,
         transform: TransformRef,
+    },
+    /// Repeats a pattern this scene defines (D-105).
+    Pattern {
+        pattern: PatternRef,
+        /// Pattern space into the space of the path being painted, before
+        /// the draw's own transform; [`TransformRef::NONE`] is the identity.
+        transform: TransformRef,
+        /// The colour of an uncoloured pattern; `None` for a coloured one.
+        color: Option<PaintColor>,
     },
 }
 
@@ -517,6 +528,118 @@ pub enum Hinting {
     None = 0,
 }
 
+/// What a glyph run does with its glyphs (D-106): PDF's text rendering
+/// modes, `Tr` 0 to 7, whose numbers these are.
+///
+/// A mode that clips adds the run's glyphs, filled, to the text clip that
+/// [`SceneBuilder::push_text_clip`](crate::SceneBuilder::push_text_clip)
+/// then draws under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum TextRenderMode {
+    /// Fills the glyphs.
+    #[default]
+    Fill = 0,
+    /// Strokes their outlines.
+    Stroke = 1,
+    /// Fills them, then strokes their outlines on top.
+    FillStroke = 2,
+    /// Draws nothing. The run is still in the scene for vector writers: the
+    /// searchable text over a scanned page.
+    Invisible = 3,
+    /// Fills, and clips.
+    FillClip = 4,
+    /// Strokes, and clips.
+    StrokeClip = 5,
+    /// Fills, strokes, and clips.
+    FillStrokeClip = 6,
+    /// Draws nothing, and clips.
+    Clip = 7,
+}
+
+impl TextRenderMode {
+    /// Every mode, in PDF's order.
+    pub const ALL: [TextRenderMode; 8] = [
+        TextRenderMode::Fill,
+        TextRenderMode::Stroke,
+        TextRenderMode::FillStroke,
+        TextRenderMode::Invisible,
+        TextRenderMode::FillClip,
+        TextRenderMode::StrokeClip,
+        TextRenderMode::FillStrokeClip,
+        TextRenderMode::Clip,
+    ];
+
+    /// The mode PDF numbers `value`.
+    pub fn from_u32(value: u32) -> Option<TextRenderMode> {
+        Self::ALL.get(value as usize).copied()
+    }
+
+    /// Whether it fills the glyphs.
+    pub const fn fills(self) -> bool {
+        matches!(
+            self,
+            Self::Fill | Self::FillStroke | Self::FillClip | Self::FillStrokeClip
+        )
+    }
+
+    /// Whether it strokes their outlines.
+    pub const fn strokes(self) -> bool {
+        matches!(
+            self,
+            Self::Stroke | Self::FillStroke | Self::StrokeClip | Self::FillStrokeClip
+        )
+    }
+
+    /// Whether it adds them to the text clip.
+    pub const fn clips(self) -> bool {
+        self as u8 >= Self::FillClip as u8
+    }
+}
+
+/// A shaped glyph run with everything one can say of it, for
+/// [`SceneBuilder::draw_text_run`](crate::SceneBuilder::draw_text_run).
+/// Start from [`TextRun::new`] and set the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct TextRun<'a> {
+    pub font: FontRef,
+    /// Em size in the run's space.
+    pub size: f32,
+    /// The run's space to the scene's.
+    pub transform: Affine,
+    /// What the glyphs are filled with. A mode that does not fill keeps it
+    /// for vector writers and draws nothing with it.
+    pub paint: &'a Paint,
+    pub glyphs: &'a [Glyph],
+    pub options: GlyphOptions,
+    /// What the run was shaped from (D-63).
+    pub text: Option<SourceText<'a>>,
+    pub draw: DrawOptions,
+    pub mode: TextRenderMode,
+    /// How the outlines are stroked, in the run's space, and with what:
+    /// given exactly when the mode strokes. The stroke follows the glyphs'
+    /// own outlines; synthetic bold widens only the fill.
+    pub stroke: Option<(&'a StrokeStyle, &'a Paint)>,
+}
+
+impl<'a> TextRun<'a> {
+    /// `glyphs` filled with `paint`.
+    pub fn new(font: FontRef, size: f32, paint: &'a Paint, glyphs: &'a [Glyph]) -> TextRun<'a> {
+        TextRun {
+            font,
+            size,
+            transform: Affine::IDENTITY,
+            paint,
+            glyphs,
+            options: GlyphOptions::default(),
+            text: None,
+            draw: DrawOptions::default(),
+            mode: TextRenderMode::Fill,
+            stroke: None,
+        }
+    }
+}
+
 /// Options affecting how a glyph's outline is extracted.
 ///
 /// These change the outline, not the shaping — shaping is the consumer's job
@@ -753,5 +876,127 @@ impl BoxShadow {
             }
             None => self.rect,
         }
+    }
+}
+
+/// A tiling pattern's geometry (D-105): a box of content, repeated at a
+/// step across the plane. PDF's tiling patterns and SVG's `<pattern>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tiling {
+    /// The tile box, in pattern space; content outside it is cut. One larger
+    /// than the step overlaps its neighbours, tiles further right and down
+    /// on top; a smaller one leaves gaps.
+    pub rect: otf_2d_engine_geom::Rect,
+    /// The distance from one tile to the next. Greater than zero.
+    pub x_step: f64,
+    pub y_step: f64,
+    /// The content is a stencil: it takes the colour of each paint that uses
+    /// the pattern, its own colours giving only their alpha. It may then
+    /// hold solid paints alone.
+    pub uncolored: bool,
+}
+
+/// How many times larger than its step a pattern's tile box may be, each
+/// way: every step it reaches over is drawn once more.
+pub const MAX_PATTERN_OVERLAP: f64 = 8.0;
+
+impl Tiling {
+    /// A coloured pattern whose tiles meet edge to edge.
+    pub fn new(rect: otf_2d_engine_geom::Rect) -> Tiling {
+        Tiling {
+            rect,
+            x_step: rect.width(),
+            y_step: rect.height(),
+            uncolored: false,
+        }
+    }
+
+    /// Finite, a box and steps greater than zero, and no more overlap than
+    /// [`MAX_PATTERN_OVERLAP`].
+    pub fn is_valid(&self) -> bool {
+        let along = |length: f64, step: f64| {
+            length.is_finite()
+                && step.is_finite()
+                && length > 0.0
+                && step > 0.0
+                && length <= step * MAX_PATTERN_OVERLAP
+        };
+        self.rect.is_finite()
+            && along(self.rect.width(), self.x_step)
+            && along(self.rect.height(), self.y_step)
+    }
+
+    /// How many tiles reach over any one step, across and down: 1 unless
+    /// tiles overlap.
+    pub fn overlap(&self) -> (u32, u32) {
+        let along = |length: f64, step: f64| {
+            let mut count = 1u32;
+            while f64::from(count) * step < length && f64::from(count) < MAX_PATTERN_OVERLAP {
+                count += 1;
+            }
+            count
+        };
+        (
+            along(self.rect.width(), self.x_step),
+            along(self.rect.height(), self.y_step),
+        )
+    }
+}
+
+/// How a layer composites as a group: PDF's transparency groups (D-104).
+///
+/// ```
+/// use otf_2d_engine_color::BlendMode;
+/// use otf_2d_engine_scene::LayerOptions;
+///
+/// let options = LayerOptions {
+///     blend: BlendMode::Multiply,
+///     isolated: true,
+///     ..LayerOptions::default()
+/// };
+/// assert_eq!(options.alpha, 1.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerOptions {
+    /// How the group's colour mixes with what is beneath it.
+    pub blend: BlendMode,
+    /// The group's constant opacity.
+    pub alpha: f32,
+    /// Blends inside see only the group's own content, as if it began on
+    /// nothing: PDF's `I`, CSS `isolation: isolate`. Otherwise they see
+    /// what is beneath the group too.
+    pub isolated: bool,
+    /// Each element inside — a draw, or a layer as a whole — replaces the
+    /// earlier ones where it lies instead of painting over them, and
+    /// composites with what was there before the group began: PDF's `K`.
+    /// How much it replaces is its shape: the coverage of its outline and
+    /// clip, whatever its colour's alpha. A shadow's blur and a colour
+    /// glyph's alpha count as shape.
+    pub knockout: bool,
+}
+
+impl Default for LayerOptions {
+    /// Source-over at full opacity, neither isolated nor knockout.
+    fn default() -> LayerOptions {
+        LayerOptions {
+            blend: BlendMode::SrcOver,
+            alpha: 1.0,
+            isolated: false,
+            knockout: false,
+        }
+    }
+}
+
+impl LayerOptions {
+    /// The flags a [`LayerDesc`](crate::LayerDesc) stores.
+    pub(crate) fn flags(&self) -> u32 {
+        let mut flags = 0;
+        if self.isolated {
+            flags |= crate::records::LAYER_ISOLATED;
+        }
+        if self.knockout {
+            flags |= crate::records::LAYER_KNOCKOUT;
+        }
+        flags
     }
 }

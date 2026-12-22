@@ -21,9 +21,11 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Path, PathEl, PathShape, PathVerb, Point, Rect, Size};
 
 use crate::handles::{FontRef, ImageRef, NO_REF, SpotRef, StopsRef, VariationsRef};
-use crate::records::{GlyphRec, GlyphRunDesc, PathDesc, StrokeDesc}; // ci-allow: TV.2 private
+use crate::handles::{GlyphRunRef, PaintRef, StrokeRef, TransformRef};
+use crate::records::{ClipRunDesc, GlyphRec, GlyphRunDesc, PathDesc, StrokeDesc}; // ci-allow: TV.2 private
 use crate::resolve::{ResolvedDraw, ResolvedKind, ResolvedScene};
 use crate::scene::Scene;
+use crate::style::TextRenderMode;
 use crate::style::{
     BoxShadow, Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, OverprintMode,
     Paint, Sampling, SourceText, StrokeStyle,
@@ -326,6 +328,23 @@ impl<'a> GlyphRunView<'a> {
         }
     }
 
+    /// What the run does with its glyphs (D-106). An
+    /// [`Invisible`](crate::TextRenderMode::Invisible) one draws nothing and
+    /// is here for its text.
+    pub fn mode(&self) -> TextRenderMode {
+        TextRenderMode::from_u32(self.desc.mode).unwrap_or_default()
+    }
+
+    /// How a mode that strokes strokes the outlines, in the run's space, and
+    /// with what. `None` for every other mode.
+    pub fn stroke(&self) -> Option<(StrokeView<'a>, Paint)> {
+        let style = self.scene.stroke_view(StrokeRef::new(self.desc.stroke))?;
+        let paint = self
+            .scene
+            .decode_paint(PaintRef::new(self.desc.stroke_paint))?;
+        Some((style, paint))
+    }
+
     /// Variable-font axis coordinates, empty for the default instance: one
     /// value per axis in `fvar` order, in user-space units (D-90).
     pub fn variations(&self) -> &'a [f32] {
@@ -347,6 +366,8 @@ impl PartialEq for GlyphRunView<'_> {
             && self.desc.size == other.desc.size
             && self.desc.synthetic_bold == other.desc.synthetic_bold
             && self.desc.synthetic_skew == other.desc.synthetic_skew
+            && self.mode() == other.mode()
+            && self.stroke() == other.stroke()
             && self.glyphs == other.glyphs
             && self.variations() == other.variations()
             && self.text() == other.text()
@@ -370,6 +391,41 @@ pub enum ClipElement<'a> {
         /// Its absolute transform.
         transform: Affine,
     },
+    /// The union of the glyphs of runs already drawn (D-106).
+    Text(TextClip<'a>),
+}
+
+/// The runs a text clip is made of.
+#[derive(Debug, Clone, Copy)]
+pub struct TextClip<'a> {
+    scene: &'a Scene,
+    runs: &'a [ClipRunDesc], // ci-allow: TV.2 private
+    transform: Affine,
+}
+
+impl<'a> TextClip<'a> {
+    /// Each run and its absolute transform, in the order drawn. Its glyphs
+    /// clip filled, whatever its mode draws.
+    pub fn runs(&self) -> impl Iterator<Item = (GlyphRunView<'a>, Affine)> + 'a {
+        let TextClip {
+            scene,
+            runs,
+            transform,
+        } = *self;
+        runs.iter().filter_map(move |clip| {
+            let run = scene.glyph_run_view(GlyphRunRef::new(clip.run))?;
+            let own = scene.transform(TransformRef::new(clip.transform));
+            Some((run, own.then(transform)))
+        })
+    }
+}
+
+impl PartialEq for TextClip<'_> {
+    /// Equal when they clip to the same runs in the same places, whichever
+    /// scene they are from.
+    fn eq(&self, other: &Self) -> bool {
+        self.runs().eq(other.runs())
+    }
 }
 
 /// The clips in effect for an item: the clip of every enclosing layer that
@@ -419,8 +475,18 @@ impl<'a> ClipView<'a> {
 
     fn element(&self, layer: u32) -> Option<ClipElement<'a>> {
         let resolved = self.resolved.layers().get(layer as usize)?;
-        let path = self.resolved.scene().path(resolved.clip_path)?;
+        let scene = self.resolved.scene();
         let transform = self.resolved.draws()[resolved.first_draw as usize].transform;
+        if resolved.text_clip_len > 0 {
+            let start = resolved.text_clip as usize;
+            let end = start.checked_add(resolved.text_clip_len as usize)?;
+            return Some(ClipElement::Text(TextClip {
+                scene,
+                runs: scene.clip_runs().get(start..end)?,
+                transform,
+            }));
+        }
+        let path = scene.path(resolved.clip_path)?;
         let [a, b, c, d, _, _] = transform.as_coefficients();
         match path.shape() {
             PathShape::Rect(rect) if b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0 => {
@@ -543,6 +609,13 @@ pub enum DrawItem<'a> {
         blend: BlendMode,
         /// Group opacity.
         alpha: f32,
+        /// Whether something inside blends past its own layer
+        /// ([`ResolvedLayer::mixes`](crate::ResolvedLayer::mixes)).
+        mixes: bool,
+        /// Blends inside see only this layer's content (D-104).
+        isolated: bool,
+        /// Elements inside replace each other rather than overlap (D-104).
+        knockout: bool,
         /// The clips in effect inside the layer, its own last
         /// ([`ClipView::own`]).
         clip: ClipView<'a>,
@@ -673,6 +746,9 @@ impl<'a> Items<'a> {
                     layer,
                     blend: resolved.blend,
                     alpha: resolved.alpha,
+                    mixes: resolved.mixes,
+                    isolated: resolved.isolated,
+                    knockout: resolved.knockout,
                     clip: self.clip(),
                     bounds: resolved.bounds,
                 }

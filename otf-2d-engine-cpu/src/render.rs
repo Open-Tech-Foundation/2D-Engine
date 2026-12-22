@@ -4,22 +4,26 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_cache::{CacheBudgets, CacheStats};
-use otf_2d_engine_color::{BlendSpace, CmykConversion, Color, ColorSpace, linear_to_srgb8};
+use otf_2d_engine_color::{
+    BlendMode, BlendSpace, CmykConversion, Color, ColorSpace, linear_to_srgb8, src_over_premul,
+};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
-    GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
-    PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment,
-    ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize,
-    TargetMut, clip_segments, composite_layer, composite_layer_f32, encode_f32_in, render_gradient,
-    render_gradient_f32, render_image, render_image_f32, render_shadow, render_shadow_f32,
-    render_solid_f32, render_solid_masked, render_solid_paint,
+    GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge, ImagePaint,
+    ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend, RenderError,
+    RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint,
+    Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_group,
+    composite_layer, composite_layer_f32, decode_premul, encode_f32_in, render_gradient,
+    render_gradient_f32, render_image, render_image_f32, render_pattern, render_pattern_f32,
+    render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene,
-    Sampling, Scene, StrokeDesc, TransformRef, color_from_record, color_space_from_u32,
+    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
+    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef, ResolveParams,
+    ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene,
+    StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -57,12 +61,18 @@ pub struct CpuBackend {
     /// Which resolved clip `mask` holds this frame, so consecutive draws
     /// under one clip rasterize it once.
     mask_clip: Option<u32>,
+    /// Draws give their shape, not their colour: every paint is opaque
+    /// (D-104). Set only inside `draw_shape`.
+    shape: bool,
     /// Buffers for layers with group opacity (T3.7). Boxed for the reason
     /// `mask` is: it keeps the hot workspaces where they were.
     layers: alloc::boxed::Box<LayerStack>,
     /// The glyph cache and its workspaces (T4.2). Boxed for the reason
     /// `mask` is.
     text: alloc::boxed::Box<Text>,
+    /// Draws the cells of tiling patterns (D-105); made by the first scene
+    /// that uses one.
+    pattern: Option<alloc::boxed::Box<PatternWorker>>,
 }
 
 impl Default for CpuBackend {
@@ -85,8 +95,10 @@ impl CpuBackend {
             shadows: alloc::boxed::Box::default(),
             mask: alloc::boxed::Box::default(),
             mask_clip: None,
+            shape: false,
             layers: alloc::boxed::Box::default(),
             text: alloc::boxed::Box::default(),
+            pattern: None,
         }
     }
 
@@ -146,12 +158,15 @@ impl CpuBackend {
             + self.mask.memory_usage()
             + self.layers.memory_usage()
             + self.text.memory_usage()
+            + self
+                .pattern
+                .as_ref()
+                .map_or(0, |pattern| pattern.memory_usage())
     }
 }
 
 impl CpuBackend {
-    /// Clears `target` and draws every resolved draw into it, layers and
-    /// all. The target's format picks the pipeline's stage 6: float for
+    /// Draws every resolved draw into `target`, layers and all. The target's format picks the pipeline's stage 6: float for
     /// [`PixelFormat::Rgba32FPremul`], bytes otherwise.
     fn draw_all(
         &mut self,
@@ -161,8 +176,6 @@ impl CpuBackend {
         simd: Simd,
         stats: &mut RenderStats,
     ) {
-        target.clear(params.base_color, &self.tables);
-
         self.mask_clip = None;
 
         let mut layers = core::mem::take(&mut *self.layers);
@@ -201,12 +214,17 @@ impl CpuBackend {
                         .saturating_add(desc.draw_len as usize)
                         .max(index);
                     let alpha = desc.alpha;
-                    if alpha.is_nan() || alpha <= 0.0 {
+                    // One element of a knockout group (D-104): it needs a
+                    // buffer whatever it is, and takes the place of what
+                    // was drawn before it even when it does not show.
+                    let element = layers.open.last().is_some_and(|open| open.knockout);
+                    if (alpha.is_nan() || alpha <= 0.0) && !element {
                         // Faded to nothing: nothing inside can show.
                         index = past;
                         continue;
                     }
-                    if alpha >= 1.0 {
+                    let grouped = element || desc.knockout || (desc.isolated && desc.mixes);
+                    if alpha >= 1.0 && desc.blend == BlendMode::SrcOver && !grouped {
                         // Source-over at full opacity composites exactly as
                         // its draws would on their own: no buffer (D-86).
                         continue;
@@ -235,13 +253,27 @@ impl CpuBackend {
                         layer,
                         Frame::of(region),
                         Frame::of(buffer),
-                        alpha,
+                        Group::of(desc),
                         target.format(),
                     );
                     self.mask_clip = None;
                 }
                 ResolvedKind::EndLayer { layer } => {
                     if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        let outer = layers.open.len().checked_sub(2);
+                        if outer.is_some_and(|outer| layers.open[outer].knockout) {
+                            let inside = resolved.layers().get(layer as usize).and_then(|desc| {
+                                let first = desc.first_draw as usize + 1;
+                                draws.get(first..index - 1)
+                            });
+                            self.draw_shape(
+                                resolved,
+                                inside.unwrap_or(&[]),
+                                &mut layers,
+                                params,
+                                simd,
+                            );
+                        }
                         stats.alpha_pixels += layers.close_layer(target, &self.tables);
                         stats.layers_composited += 1;
                         self.mask_clip = None;
@@ -274,6 +306,36 @@ impl CpuBackend {
                         None => {
                             self.render_draw(resolved, draw, target, surface, params, simd, stats)
                         }
+                        Some(open) if open.knockout => {
+                            // A draw is an element of its own (D-104).
+                            let margin = params.tolerance.max(0.0) + 1.0;
+                            let bounds = draw.bounds.inflate(margin);
+                            let buffer = pixel_bounds(open.buffer.rect().intersect(bounds));
+                            if buffer.is_empty() {
+                                stats.draws_culled += 1;
+                                continue;
+                            }
+                            layers.open_layer(
+                                u32::MAX,
+                                open.frame,
+                                Frame::of(buffer),
+                                Group::PLAIN,
+                                open.format,
+                            );
+                            let element = layers.open[layers.open.len() - 1];
+                            self.render_draw(
+                                resolved,
+                                draw,
+                                &mut element.target(&mut layers.buffers),
+                                element.frame,
+                                params,
+                                simd,
+                                stats,
+                            );
+                            let only = core::slice::from_ref(draw);
+                            self.draw_shape(resolved, only, &mut layers, params, simd);
+                            stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                        }
                         Some(open) => {
                             let mut buffer = open.target(&mut layers.buffers);
                             self.render_draw(
@@ -291,6 +353,49 @@ impl CpuBackend {
             }
         }
         *self.layers = layers;
+    }
+
+    /// Draws the shape of `draws` — how much of each pixel they lie on,
+    /// whatever their opacity — into the buffer above the innermost open
+    /// layer's, for [`LayerStack::close_layer`] to knock out by (D-104).
+    /// The union of what each covers: every paint opaque, layers and their
+    /// opacities ignored.
+    fn draw_shape(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draws: &[ResolvedDraw],
+        layers: &mut LayerStack,
+        params: &RenderParams<'_>,
+        simd: Simd,
+    ) {
+        let Some(element) = layers.open.last().copied() else {
+            return;
+        };
+        let slot = element.slot + 1;
+        layers.clear_buffer(slot, element.len());
+        // Not draws of the scene: they are not counted again.
+        let mut stats = RenderStats::default();
+        self.shape = true;
+        // A mask built for a layer inside is not in this frame's pixels.
+        self.mask_clip = None;
+        for draw in draws {
+            if !matches!(
+                draw.kind,
+                ResolvedKind::BeginLayer { .. } | ResolvedKind::EndLayer { .. }
+            ) {
+                let mut target = element.target_in(&mut layers.buffers[slot]);
+                self.render_draw(
+                    resolved,
+                    draw,
+                    &mut target,
+                    element.frame,
+                    params,
+                    simd,
+                    &mut stats,
+                );
+            }
+        }
+        self.shape = false;
     }
 
     /// Stages 3 to 6 for one draw, rasterized in `frame`'s pixels — the
@@ -354,6 +459,7 @@ impl CpuBackend {
                     clipped: &mut self.clipped,
                     binner: &mut self.binner,
                     striper: &mut self.striper,
+                    text: &mut self.text,
                 },
                 resolved,
                 &resolved_clip,
@@ -361,6 +467,7 @@ impl CpuBackend {
                 shift,
                 params,
                 surface,
+                stats,
             );
             self.mask_clip = Some(draw.clip);
             stats.clip_masks += 1;
@@ -384,19 +491,113 @@ impl CpuBackend {
         stats: &mut RenderStats,
     ) {
         let scene = resolved.scene();
-        let Some(run) = run.filter(|&run| scene.glyph_runs().get(run).is_some()) else {
+        let desc = run.and_then(|run| Some((run, scene.glyph_runs().get(run)?)));
+        let Some((run, desc)) = desc else {
             stats.draws_skipped += 1;
             return;
         };
-        let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
-            stats.draws_skipped += 1;
+        let mode = TextRenderMode::from_u32(desc.mode).unwrap_or_default();
+        if !mode.fills() && !mode.strokes() {
+            // Only a vector writer, or a text clip, has a use for it.
             return;
-        };
-        let Some((cut, masked)) = self.prepare_clip(
+        }
+        let Some(clip) = self.prepare_clip(
             resolved, draw, offset, shift, bounds, params, surface, stats,
         ) else {
             return;
         };
+        if mode.fills() {
+            self.fill_glyphs(
+                resolved,
+                draw,
+                run,
+                clip,
+                target,
+                surface,
+                draw_transform,
+                params,
+                simd,
+                stats,
+            );
+        }
+        let stroke = scene.strokes().get(desc.stroke as usize);
+        if let (true, Some(stroke)) = (mode.strokes(), stroke) {
+            // The outlines, stroked like any path, over the fill.
+            let draw = &ResolvedDraw {
+                paint: PaintRef::new(desc.stroke_paint),
+                ..*draw
+            };
+            let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
+                stats.draws_skipped += 1;
+                return;
+            };
+            let paint = if self.shape {
+                DrawPaint::Solid(Color::WHITE)
+            } else {
+                paint
+            };
+            if !self.text.outline_run(scene, run, draw_transform, stats) {
+                return;
+            }
+            self.flattener.reset();
+            self.flattener.add_stroke(
+                &self.text.stroke_path.verbs,
+                &self.text.stroke_path.points,
+                draw_transform,
+                params.tolerance,
+                &stroke_spec(stroke, scene.stroke_dash(stroke)),
+            );
+            self.finish_outline(
+                resolved,
+                draw,
+                paint,
+                FillRule::NonZero,
+                clip,
+                target,
+                surface,
+                draw_transform,
+                params,
+                simd,
+                stats,
+            );
+        }
+    }
+
+    /// The fill of a glyph run whose clip is ready.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_glyphs(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draw: &ResolvedDraw,
+        run: usize,
+        (cut, masked): (Rect, bool),
+        target: &mut TargetMut<'_>,
+        surface: SurfaceSize,
+        draw_transform: Affine,
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
+        let scene = resolved.scene();
+        let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
+            stats.draws_skipped += 1;
+            return;
+        };
+        if let DrawPaint::Pattern {
+            pattern, transform, ..
+        } = paint
+            && !self.shape
+            && !self.draw_cell(
+                scene,
+                pattern,
+                scene.transform(transform).then(draw_transform),
+                target.format(),
+                params,
+                simd,
+            )
+        {
+            return;
+        }
         let mut raster = Raster {
             flattener: &mut self.flattener,
             clipped: &mut self.clipped,
@@ -432,6 +633,11 @@ impl CpuBackend {
                 1.0,
             ),
         };
+        let (paint, alpha) = if self.shape {
+            (DrawPaint::Solid(Color::WHITE), 1.0)
+        } else {
+            (paint, alpha)
+        };
         let coverage = self.text.coverage(
             scene,
             run,
@@ -465,6 +671,7 @@ impl CpuBackend {
                 &self.tables,
                 &mut self.stops,
                 &mut self.shadows,
+                self.pattern.as_deref(),
                 resolved,
                 draw,
                 draw_transform,
@@ -620,12 +827,14 @@ impl CpuBackend {
         // A shadow's paint is its solid colour, scaled by the shadow.
         let paint = match (outline, paint) {
             (Outline::Shadow(shadow), DrawPaint::Solid(color)) => {
+                let color = if self.shape { Color::WHITE } else { color };
                 DrawPaint::Shadow { shadow, color }
             }
             (Outline::Shadow(_), _) => {
                 stats.draws_skipped += 1;
                 return;
             }
+            _ if self.shape => DrawPaint::Solid(Color::WHITE),
             (_, paint) => paint,
         };
 
@@ -650,6 +859,39 @@ impl CpuBackend {
             ),
         }
 
+        self.finish_outline(
+            resolved,
+            draw,
+            paint,
+            rule,
+            (cut, masked),
+            target,
+            surface,
+            draw_transform,
+            params,
+            simd,
+            stats,
+        );
+    }
+
+    /// Stages 3 to 6 from the flattener on: what it holds, cut to the clip
+    /// and painted.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn finish_outline(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draw: &ResolvedDraw,
+        paint: DrawPaint<'_>,
+        rule: FillRule,
+        (cut, masked): (Rect, bool),
+        target: &mut TargetMut<'_>,
+        surface: SurfaceSize,
+        draw_transform: Affine,
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
         // The rectangle clips exactly: fold the geometry into it and the
         // antialiasing of its edges falls out of the same coverage the
         // fill already computes. Stage 6 hears of a clip only when it has
@@ -665,6 +907,17 @@ impl CpuBackend {
         stats.segments_flattened += self.clipped.len();
         if self.clipped.is_empty() {
             return;
+        }
+
+        if let DrawPaint::Pattern {
+            pattern, transform, ..
+        } = paint
+        {
+            let scene = resolved.scene();
+            let to_device = scene.transform(transform).then(draw_transform);
+            if !self.draw_cell(scene, pattern, to_device, target.format(), params, simd) {
+                return;
+            }
         }
 
         // Stages 4 and 5.
@@ -685,6 +938,7 @@ impl CpuBackend {
             &self.tables,
             &mut self.stops,
             &mut self.shadows,
+            self.pattern.as_deref(),
             resolved,
             draw,
             draw_transform,
@@ -733,6 +987,17 @@ impl RasterBackend for CpuBackend {
         stats.draws_culled = resolved.stats().culled;
         let space = resolved.scene().blend_space();
         self.use_space(space);
+        if !resolved.scene().patterns().is_empty() {
+            let format = if stats.pipeline == Pipeline::F32 {
+                PixelFormat::Rgba32FPremul
+            } else {
+                target.format()
+            };
+            let scene = resolved.scene();
+            let tags = 0..scene.tags().len();
+            check_patterns(scene, tags, params.transform, format.bytes_per_pixel())?;
+            self.forget_cells();
+        }
         if stats.pipeline == Pipeline::F32
             && (!target.format().is_float() || space != BlendSpace::LinearLight)
         {
@@ -756,11 +1021,13 @@ impl RasterBackend for CpuBackend {
                     Some((x, y)) => float_target.with_origin(x, y),
                     None => float_target,
                 };
+                float_target.clear(params.base_color, &self.tables);
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
             encode_f32_in(&work, target, space);
             self.layers.float_work = work;
         } else {
+            target.clear(params.base_color, &self.tables);
             self.draw_all(resolved, target, params, simd, &mut stats);
         }
 
@@ -786,6 +1053,206 @@ impl RasterBackend for CpuBackend {
     fn memory_usage(&self) -> usize {
         CpuBackend::memory_usage(self)
     }
+}
+
+/// Draws the cell of one tiling pattern at a time (D-105): a backend of its
+/// own, since a pattern is drawn in the middle of the draw it paints, and
+/// the pixels it leaves. A pattern inside a pattern uses this one's own.
+/// Kept across frames, so a frame allocates nothing (I-9).
+#[derive(Debug)]
+struct PatternWorker {
+    backend: CpuBackend,
+    resolver: Resolver,
+    /// At most [`otf_2d_engine_raster::MAX_PATTERN_CELL_BYTES`].
+    pixels: Vec<u8>,
+    /// What `pixels` holds this frame, so draws that follow each other with
+    /// one pattern draw its cell once.
+    held: Option<(PatternRef, u32, u32, PixelFormat)>,
+    /// The cell as the current draw places it.
+    cell: Option<PatternCell>,
+}
+
+impl PatternWorker {
+    fn new() -> PatternWorker {
+        PatternWorker {
+            backend: CpuBackend::new(),
+            resolver: Resolver::new(),
+            pixels: Vec::new(),
+            held: None,
+            cell: None,
+        }
+    }
+
+    fn memory_usage(&self) -> usize {
+        self.backend.memory_usage() + self.resolver.memory_usage() + self.pixels.capacity()
+    }
+}
+
+impl CpuBackend {
+    /// Forgets the drawn cells: another scene may give the same handles
+    /// other patterns.
+    fn forget_cells(&mut self) {
+        let mut next = self.pattern.as_mut();
+        while let Some(worker) = next {
+            worker.held = None;
+            next = worker.backend.pattern.as_mut();
+        }
+    }
+
+    /// Draws the cell of `pattern` as `to_device` places it, for
+    /// [`paint_strips`] to read. False when there is nothing to paint with.
+    fn draw_cell(
+        &mut self,
+        scene: &Scene,
+        pattern: PatternRef,
+        to_device: Affine,
+        format: PixelFormat,
+        params: &RenderParams<'_>,
+        simd: Simd,
+    ) -> bool {
+        let bytes = format.bytes_per_pixel();
+        let Some(tiling) = scene.pattern(pattern) else {
+            return false;
+        };
+        // One too large was refused before anything was drawn.
+        let Ok(Some(cell)) = PatternCell::new(&tiling, to_device, bytes) else {
+            return false;
+        };
+        let worker = self
+            .pattern
+            .get_or_insert_with(|| alloc::boxed::Box::new(PatternWorker::new()));
+        worker.cell = Some(cell);
+        let held = Some((pattern, cell.width, cell.height, format));
+        if worker.held == held {
+            return true;
+        }
+        worker.held = held;
+        worker.pixels.clear();
+        worker.pixels.resize(cell.len(bytes), 0);
+        worker.backend.use_space(self.tables.space());
+        // One glyph cache, within one budget, whatever draws the text.
+        core::mem::swap(&mut self.text, &mut worker.backend.text);
+        let inside = RenderParams {
+            width: cell.width,
+            height: cell.height,
+            damage: None,
+            transform: Affine::IDENTITY,
+            ..*params
+        };
+        let whole = Rect::new(0.0, 0.0, cell.width as f64, cell.height as f64);
+        // The tiles that reach into the cell from the left and above, then
+        // the cell's own: further right and down is on top.
+        let (across, down) = tiling.overlap();
+        for row in (0..down).rev() {
+            for column in (0..across).rev() {
+                let back = Vec2::new(
+                    -(column as f64) * tiling.x_step,
+                    -(row as f64) * tiling.y_step,
+                );
+                let place = Affine::translate(back).then(cell.from_pattern);
+                let shown = place.transform_rect_bbox(tiling.rect).intersect(whole);
+                let resolved = worker.resolver.resolve_pattern(
+                    scene,
+                    pattern,
+                    &ResolveParams::new(shown).with_transform(place),
+                );
+                let Ok(mut target) =
+                    TargetMut::new(&mut worker.pixels, cell.width, cell.height, format)
+                else {
+                    continue;
+                };
+                // What the pattern costs is not counted as the scene's.
+                let mut stats = RenderStats::default();
+                worker
+                    .backend
+                    .draw_all(&resolved, &mut target, &inside, simd, &mut stats);
+            }
+        }
+        core::mem::swap(&mut self.text, &mut worker.backend.text);
+        true
+    }
+}
+
+/// Checks every pattern the draws in `tags` paint with, and the patterns
+/// those are painted with, before anything is drawn (I-8, D-105): a render
+/// that would need a cell over the limit fails whole. Read from the scene's
+/// tags, as [`check_images`] reads its paints, so culling cannot matter.
+fn check_patterns(
+    scene: &Scene,
+    tags: core::ops::Range<usize>,
+    to_device: Affine,
+    bytes_per_pixel: usize,
+) -> Result<(), RenderError> {
+    let mut next = tags.start;
+    while let Some(tag) = scene.tags().get(next).filter(|_| next < tags.end) {
+        next += 1;
+        if tag.kind == DrawKind::BeginPattern.to_u8() {
+            if let Some(desc) = scene.patterns().get(tag.payload as usize) {
+                next = next.max(desc.end_tag as usize);
+            }
+            continue;
+        }
+        // A glyph run paints with what its mode uses, twice at most (D-106).
+        let run = (tag.kind == DrawKind::Glyphs.to_u8())
+            .then(|| scene.glyph_runs().get(tag.payload as usize))
+            .flatten();
+        let paints = match run {
+            Some(run) => {
+                let mode = TextRenderMode::from_u32(run.mode).unwrap_or_default();
+                let fill = if mode.fills() { tag.paint } else { NO_REF };
+                [fill, run.stroke_paint]
+            }
+            None => [tag.paint, NO_REF],
+        };
+        for paint in paints {
+            check_pattern_paint(scene, paint, tag.transform, to_device, bytes_per_pixel)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`check_patterns`] for one paint of a draw under `transform`.
+fn check_pattern_paint(
+    scene: &Scene,
+    paint: u32,
+    transform: u32,
+    to_device: Affine,
+    bytes_per_pixel: usize,
+) -> Result<(), RenderError> {
+    let Some(paint) = scene
+        .paints()
+        .get(paint as usize)
+        .filter(|paint| paint.kind == PaintKind::Pattern.to_u32())
+    else {
+        return Ok(());
+    };
+    let pattern = PatternRef::new(paint.image);
+    let (Some(tiling), Some(desc)) = (
+        scene.pattern(pattern),
+        scene.patterns().get(paint.image as usize),
+    ) else {
+        return Ok(());
+    };
+    let transform = scene
+        .transform(TransformRef::new(paint.transform))
+        .then(scene.transform(TransformRef::new(transform)))
+        .then(to_device);
+    let cell =
+        PatternCell::new(&tiling, transform, bytes_per_pixel).map_err(|(width, height)| {
+            RenderError::PatternTooLarge {
+                pattern,
+                width: width as u32,
+                height: height as u32,
+            }
+        })?;
+    // Patterns nest a fixed, small depth, which the scene checks.
+    if let Some(cell) = cell
+        && desc.depth > 1
+    {
+        let content = desc.begin_tag as usize + 1..desc.end_tag as usize;
+        check_patterns(scene, content, cell.from_pattern, bytes_per_pixel)?;
+    }
+    Ok(())
 }
 
 /// The stroke style, as stage 3 asks for it.
@@ -902,6 +1369,34 @@ impl Frame {
     }
 }
 
+/// What a layer does as a group (D-103, D-104).
+#[derive(Debug, Clone, Copy)]
+struct Group {
+    alpha: f32,
+    blend: BlendMode,
+    isolated: bool,
+    knockout: bool,
+}
+
+impl Group {
+    /// Source-over at full opacity.
+    const PLAIN: Group = Group {
+        alpha: 1.0,
+        blend: BlendMode::SrcOver,
+        isolated: false,
+        knockout: false,
+    };
+
+    fn of(layer: &ResolvedLayer) -> Group {
+        Group {
+            alpha: layer.alpha,
+            blend: layer.blend,
+            isolated: layer.isolated,
+            knockout: layer.knockout,
+        }
+    }
+}
+
 /// A layer being drawn into its buffer.
 #[derive(Debug, Clone, Copy)]
 struct OpenLayer {
@@ -914,6 +1409,11 @@ struct OpenLayer {
     /// is a window.
     buffer: Frame,
     alpha: f32,
+    /// How it composites onto its parent (D-103).
+    blend: BlendMode,
+    /// Blends inside stop at it, and elements inside knock out (D-104).
+    isolated: bool,
+    knockout: bool,
     /// Which of the stack's buffers it draws into.
     slot: usize,
     /// The destination's format, which the buffer shares: 8-bit or float.
@@ -927,9 +1427,25 @@ impl OpenLayer {
 
     /// The buffer as a render target, a window onto the layer's region.
     fn target<'b>(&self, buffers: &'b mut [Vec<u8>]) -> TargetMut<'b> {
+        self.target_in(&mut buffers[self.slot])
+    }
+
+    /// The bytes of surface pixel `(x, y)`, or `None` outside the buffer.
+    fn pixel_at<'b>(&self, buffers: &'b [Vec<u8>], x: u32, y: u32) -> Option<&'b [u8]> {
+        let x = x.checked_sub(self.buffer.x)?;
+        let y = y.checked_sub(self.buffer.y)?;
+        if x >= self.buffer.width || y >= self.buffer.height {
+            return None;
+        }
+        let size = self.format.bytes_per_pixel();
+        let start = (y as usize * self.buffer.width as usize + x as usize) * size;
+        buffers[self.slot].get(start..start + size)
+    }
+
+    fn target_in<'b>(&self, buffer: &'b mut [u8]) -> TargetMut<'b> {
         let len = self.len();
         TargetMut::new(
-            &mut buffers[self.slot][..len],
+            &mut buffer[..len],
             self.buffer.width,
             self.buffer.height,
             self.format,
@@ -950,25 +1466,33 @@ impl LayerStack {
         layer: u32,
         frame: Frame,
         buffer: Frame,
-        alpha: f32,
+        group: Group,
         format: PixelFormat,
     ) {
         let slot = self.open.len();
-        if self.buffers.len() <= slot {
-            self.buffers.push(Vec::new());
-        }
         let open = OpenLayer {
             layer,
             frame,
             buffer,
-            alpha,
+            alpha: group.alpha,
+            blend: group.blend,
+            isolated: group.isolated,
+            knockout: group.knockout,
             slot,
             format,
         };
+        self.clear_buffer(slot, open.len());
+        self.open.push(open);
+    }
+
+    /// Makes `buffers[slot]` `len` transparent bytes.
+    fn clear_buffer(&mut self, slot: usize, len: usize) {
+        while self.buffers.len() <= slot {
+            self.buffers.push(Vec::new());
+        }
         let buffer = &mut self.buffers[slot];
         buffer.clear();
-        buffer.resize(open.len(), 0);
-        self.open.push(open);
+        buffer.resize(len, 0);
     }
 
     /// Closes the innermost layer, compositing it onto its parent's buffer
@@ -987,6 +1511,49 @@ impl LayerStack {
                 composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
             }
         };
+        let knocks_out = self.open.last().is_some_and(|parent| parent.knockout);
+        if child.blend != BlendMode::SrcOver || knocks_out {
+            // Drawn by `draw_shape` just before.
+            let shape = knocks_out
+                .then(|| above.get(1).and_then(|shape| shape.get(..child.len())))
+                .flatten();
+            let how = |beneath| GroupComposite {
+                blend: child.blend,
+                alpha: child.alpha,
+                beneath,
+                shape,
+            };
+            return match self.open.last() {
+                None => composite_group(
+                    target,
+                    child.buffer.x,
+                    child.buffer.y,
+                    pixels,
+                    width,
+                    height,
+                    &how(None),
+                    tables,
+                ),
+                Some(parent) => {
+                    let (outer, own) = below.split_at_mut(parent.slot);
+                    let (outer, target, open) = (&*outer, &*target, &self.open[..]);
+                    let beneath = |x: u32, y: u32| {
+                        let (x, y) = (x + parent.frame.x, y + parent.frame.y);
+                        beneath_innermost(open, outer, target, tables, x, y)
+                    };
+                    composite_group(
+                        &mut parent.target_in(&mut own[0]),
+                        child.buffer.x.saturating_sub(parent.frame.x),
+                        child.buffer.y.saturating_sub(parent.frame.y),
+                        pixels,
+                        width,
+                        height,
+                        &how(Some(&beneath)),
+                        tables,
+                    )
+                }
+            };
+        }
         match self.open.last() {
             None => composite(target, child.buffer.x, child.buffer.y),
             Some(parent) => {
@@ -1008,6 +1575,36 @@ impl LayerStack {
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
     }
+}
+
+/// What was at surface pixel `(x, y)` when the innermost of `open` began,
+/// as a blend inside it sees it: the pixels of every layer around it over
+/// the target's. An isolated layer began on nothing (D-104), and an element
+/// of a knockout group on what the group itself began on.
+fn beneath_innermost(
+    open: &[OpenLayer],
+    buffers: &[Vec<u8>],
+    target: &TargetMut<'_>,
+    tables: &FineTables,
+    x: u32,
+    y: u32,
+) -> [f32; 4] {
+    let (first, mut color) = match open.iter().rposition(|layer| layer.isolated) {
+        Some(isolated) => (isolated, [0.0; 4]),
+        None => (
+            0,
+            target
+                .pixel_at(x, y)
+                .map_or([0.0; 4], |p| decode_premul(p, target.format(), tables)),
+        ),
+    };
+    let around = open.split_last().map_or(open, |(_, around)| around);
+    for layer in around.iter().skip(first).filter(|layer| !layer.knockout) {
+        if let Some(over) = layer.pixel_at(buffers, x, y) {
+            color = src_over_premul(decode_premul(over, layer.format, tables), color);
+        }
+    }
+    color
 }
 
 /// What a draw's coverage is the fill of.
@@ -1206,15 +1803,17 @@ struct MaskWorkspace<'a> {
     clipped: &'a mut Vec<Segment>,
     binner: &'a mut Binner,
     striper: &'a mut Striper,
+    text: &'a mut Text,
 }
 
-/// Rasterizes the path clips of `resolved_clip` into `work.mask`, over
+/// Rasterizes the path and text clips of `resolved_clip` into `work.mask`, over
 /// the pixels of `rect`, which lies on whole pixels.
 ///
 /// Each path is filled non-zero (D-73) under its own transform by stages
 /// 3–5 and multiplied in: nested clips intersect. Cutting a path to `rect`
 /// changes no coverage inside it, because `rect` is pixel-aligned; the rect
 /// clips' own fractional edges are applied once, to the draw.
+#[allow(clippy::too_many_arguments)]
 fn build_mask(
     work: MaskWorkspace<'_>,
     resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
@@ -1223,6 +1822,7 @@ fn build_mask(
     shift: Affine,
     params: &RenderParams<'_>,
     surface: SurfaceSize,
+    stats: &mut RenderStats,
 ) {
     // `rect` is whole pixels inside the target, so the casts are exact.
     let x0 = rect.x0 as u32;
@@ -1233,6 +1833,33 @@ fn build_mask(
         .reset(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
 
     for clip_mask in resolved.clip_masks(resolved_clip) {
+        if clip_mask.text_clip_len > 0 {
+            // Text (D-106): the glyphs' own coverage, from their cache.
+            let scene = resolved.scene();
+            let start = clip_mask.text_clip as usize;
+            let runs = scene
+                .clip_runs()
+                .get(start..start + clip_mask.text_clip_len as usize)
+                .unwrap_or(&[]);
+            let mut raster = Raster {
+                flattener: &mut *work.flattener,
+                clipped: &mut *work.clipped,
+                binner: &mut *work.binner,
+                striper: &mut *work.striper,
+            };
+            let strips = work.text.clip_strips(
+                scene,
+                runs,
+                clip_mask.transform.then(shift),
+                Rect::new(x0.into(), y0.into(), x1.into(), y1.into()),
+                params,
+                surface,
+                &mut raster,
+                stats,
+            );
+            work.mask.intersect(&strips);
+            continue;
+        }
         let Some(view) = resolved.scene().path(clip_mask.path) else {
             continue;
         };
@@ -1270,6 +1897,7 @@ fn paint_strips(
     tables: &FineTables,
     stops: &mut Vec<GradientStop>,
     shadows: &mut ShadowTables,
+    pattern: Option<&PatternWorker>,
     resolved: &ResolvedScene<'_>,
     draw: &ResolvedDraw,
     draw_transform: Affine,
@@ -1279,6 +1907,20 @@ fn paint_strips(
     let transform = draw_transform;
     let float = target.format().is_float();
     match paint {
+        DrawPaint::Pattern { color, .. } => {
+            let paint = pattern.and_then(|worker| {
+                PatternPaint::new(worker.cell?, &worker.pixels, color, target.format(), tables)
+            });
+            match paint {
+                Some(paint) if float => {
+                    render_pattern_f32(target, strips, &paint, mask, simd, params.threads)
+                }
+                Some(paint) => {
+                    render_pattern(target, strips, &paint, mask, tables, simd, params.threads)
+                }
+                None => FineStats::default(),
+            }
+        }
         DrawPaint::Shadow { shadow, color } => {
             let paint = ShadowPaint::new(&shadow, transform, color, target.format(), tables);
             let surface = strips.surface();
@@ -1415,6 +2057,13 @@ enum DrawPaint<'a> {
         /// Image space to path space, for an image paint.
         transform: TransformRef,
     },
+    /// The cell is drawn before stage 6, by `CpuBackend::draw_cell`.
+    Pattern {
+        pattern: PatternRef,
+        transform: TransformRef,
+        /// An uncoloured pattern's colour.
+        color: Option<Color>,
+    },
 }
 
 /// A CMYK or spot colour as RGB: CMYK through `cmyk` (or the naive formula),
@@ -1430,6 +2079,21 @@ fn print_to_rgb(
 }
 
 /// The paint a draw uses, or `None` when it has none.
+/// The colour a paint record holds, in sRGB primaries, unclamped.
+#[inline]
+fn solid_color(
+    resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
+    desc: &PaintDesc,
+    cmyk: Option<&CmykConversion<'_>>,
+) -> Option<Color> {
+    let color = if desc.print_color == NO_REF {
+        color_from_record(desc.color, desc.color_space)
+    } else {
+        print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
+    };
+    Some(color.convert_to(ColorSpace::Srgb))
+}
+
 fn draw_paint<'a>(
     resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
@@ -1441,13 +2105,18 @@ fn draw_paint<'a>(
         .and_then(|index| resolved.scene().paints().get(index))?;
     let [g0, g1, g2, g3, g4, _] = desc.geometry;
     match PaintKind::from_u32(desc.kind)? {
-        PaintKind::Solid => {
-            let color = if desc.print_color == NO_REF {
-                color_from_record(desc.color, desc.color_space)
-            } else {
-                print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
+        PaintKind::Solid => Some(DrawPaint::Solid(solid_color(resolved, desc, cmyk)?)),
+        PaintKind::Pattern => {
+            let pattern = PatternRef::new(desc.image);
+            let color = match resolved.scene().pattern(pattern)?.uncolored {
+                true => Some(solid_color(resolved, desc, cmyk)?),
+                false => None,
             };
-            Some(DrawPaint::Solid(color.convert_to(ColorSpace::Srgb)))
+            Some(DrawPaint::Pattern {
+                pattern,
+                transform: TransformRef::new(desc.transform),
+                color,
+            })
         }
         PaintKind::LinearGradient => Some(DrawPaint::Gradient {
             geometry: GradientGeometry::Linear {

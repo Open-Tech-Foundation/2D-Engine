@@ -238,6 +238,7 @@ const ELEMENTS: &[&str] = &[
     "linearGradient",
     "radialGradient",
     "stop",
+    "pattern",
     "title",
     "filter",
     "feGaussianBlur",
@@ -305,7 +306,6 @@ pub fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// text goldens use.
 pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
     use otf_2d_engine_geom::{Affine, PathBuilder, Rect};
-    use otf_2d_engine_raster::GlyphOutlines;
     use otf_2d_engine_scene::{
         Cap, ClipElement, ColorStop, DrawItem, FillRule, Join, Paint, PaintColor, ResolveParams,
         Resolver, StrokeStyle,
@@ -396,28 +396,23 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
                     paint,
                     ..
                 } => {
-                    let font = &fonts[run.font().get().expect("font")];
-                    let outlines = GlyphOutlines::new(font, run.variations()).expect("outlines");
-                    let scale = f64::from(run.size()) / f64::from(outlines.units_per_em());
-                    let skew = f64::from(run.options().synthetic_skew);
-                    let mut builder = PathBuilder::new();
-                    for glyph in run.glyphs() {
-                        let place = Affine::new([
-                            scale,
-                            0.0,
-                            scale * skew,
-                            -scale,
-                            f64::from(glyph.x),
-                            f64::from(glyph.y),
-                        ]);
-                        outlines
-                            .outline(glyph.id, place, &mut builder)
-                            .expect("outline");
+                    let mode = run.mode();
+                    if !mode.fills() && !mode.strokes() {
+                        continue;
                     }
+                    let mut builder = PathBuilder::new();
+                    outline_run(&run, fonts, Affine::IDENTITY, &mut builder);
                     let path = builder.build();
                     let paint = repaint(&mut sb, paint);
-                    sb.fill(FillRule::NonZero, transform, &paint, &path)
-                        .expect("glyphs");
+                    if mode.fills() {
+                        sb.fill(FillRule::NonZero, transform, &paint, &path)
+                            .expect("glyphs");
+                    }
+                    if let Some((style, paint)) = run.stroke() {
+                        let paint = repaint(&mut sb, paint);
+                        sb.stroke(&style.to_style(), transform, &paint, &path)
+                            .expect("text stroke");
+                    }
                     let bold = run.options().synthetic_bold;
                     if bold > 0.0 {
                         let style = StrokeStyle {
@@ -431,7 +426,12 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
                     }
                 }
                 DrawItem::BeginLayer {
-                    blend, alpha, clip, ..
+                    blend,
+                    alpha,
+                    isolated,
+                    knockout,
+                    clip,
+                    ..
                 } => {
                     let (transform, path) = match clip.own() {
                         None => (Affine::IDENTITY, None),
@@ -442,8 +442,21 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
                         Some(ClipElement::Path { path, transform }) => {
                             (transform, Some(path.to_path()))
                         }
+                        Some(ClipElement::Text(text)) => {
+                            let mut builder = PathBuilder::new();
+                            for (run, transform) in text.runs() {
+                                outline_run(&run, fonts, transform, &mut builder);
+                            }
+                            (Affine::IDENTITY, Some(builder.build()))
+                        }
                     };
-                    sb.push_layer(blend, alpha, transform, path.as_ref())
+                    let options = otf_2d_engine_scene::LayerOptions {
+                        blend,
+                        alpha,
+                        isolated,
+                        knockout,
+                    };
+                    sb.push_layer_with(&options, transform, path.as_ref())
                         .expect("layer");
                 }
                 DrawItem::EndLayer { .. } => sb.pop_layer().expect("pop"),
@@ -454,4 +467,32 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
         sb.finish().expect("balanced");
     }
     out
+}
+
+/// Appends the outlines of `run`'s glyphs, placed and then mapped by `after`.
+fn outline_run(
+    run: &otf_2d_engine_scene::GlyphRunView<'_>,
+    fonts: &[Font],
+    after: otf_2d_engine_geom::Affine,
+    builder: &mut otf_2d_engine_geom::PathBuilder,
+) {
+    use otf_2d_engine_geom::Affine;
+    use otf_2d_engine_raster::GlyphOutlines;
+    let font = &fonts[run.font().get().expect("font")];
+    let outlines = GlyphOutlines::new(font, run.variations()).expect("outlines");
+    let scale = f64::from(run.size()) / f64::from(outlines.units_per_em());
+    let skew = f64::from(run.options().synthetic_skew);
+    for glyph in run.glyphs() {
+        let place = Affine::new([
+            scale,
+            0.0,
+            scale * skew,
+            -scale,
+            f64::from(glyph.x),
+            f64::from(glyph.y),
+        ]);
+        outlines
+            .outline(glyph.id, place.then(after), builder)
+            .expect("outline");
+    }
 }

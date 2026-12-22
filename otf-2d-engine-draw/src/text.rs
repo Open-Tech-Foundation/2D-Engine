@@ -8,16 +8,16 @@
 
 use core::ops::Range;
 
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
+use otf_2d_engine_geom::{Affine, PathBuilder, Rect, RectRadii};
 use otf_2d_engine_scene::{
-    DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Scene,
-    SceneBuilder, SourceText, StrokeStyle, VariationsRef,
+    DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene,
+    SceneBuilder, SourceText, StrokeStyle, TextRenderMode, TextRun, VariationsRef,
 };
-use otf_fonts_core::{Font, Pen, Query, Variations};
+use otf_fonts_core::{Font, Query};
 use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 
-use crate::build::{Limits, finite, non_negative, paint, positive};
+use crate::build::{Encoding, Limits, finite, non_negative, paint, positive, shadows};
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{Direction, FontSpec, FontStyle, TextBox, VAlign};
 use crate::resources::Resources;
@@ -30,7 +30,6 @@ pub(crate) struct Face {
     /// The face's place in the collection, as the scene names it.
     font_ref: FontRef,
     font: Font,
-    variations: Variations,
     /// One value per axis in `fvar` order: what the scene takes.
     coordinates: Vec<f32>,
     synthetic_bold: bool,
@@ -290,7 +289,6 @@ pub(crate) fn lay_out(
                 && !has_axis(b"slnt")
                 && !has_axis(b"ital"),
             font: found.font,
-            variations: found.variations,
             coordinates,
         });
         shapers.push(shaper);
@@ -344,72 +342,139 @@ pub(crate) fn lay_out(
     })
 }
 
-/// Encodes a laid-out text box: its background, then its text filled as
-/// glyph runs and stroked as outlines, faded as one when its style has
-/// opacity, and tagged outside that.
+/// Encodes a laid-out text box: its shadows and background, then its text as
+/// glyph runs, faded as one when its style has opacity, and tagged outside
+/// that. True when the text clips and there is some: the runs then wait for
+/// `push_text_clip`.
 pub(crate) fn encode_text(
     sb: &mut SceneBuilder<'_>,
     text: &TextBox,
     laid: &Laid,
     outer: Affine,
-) -> Result<(), EncodeError> {
+    enc: &Encoding<'_, '_>,
+) -> Result<bool, EncodeError> {
     let style = &text.style;
-    let draws_text = style.fill.is_some() || style.stroke.is_some();
-    if style.opacity <= 0.0 || (!draws_text && text.background.is_none()) {
-        return Ok(());
+    let mode = text
+        .mode
+        .or(match (style.fill.is_some(), style.stroke.is_some()) {
+            (true, true) => Some(TextRenderMode::FillStroke),
+            (true, false) => Some(TextRenderMode::Fill),
+            (false, true) => Some(TextRenderMode::Stroke),
+            (false, false) => None,
+        });
+    // Faded to nothing, a box draws nothing; its clip and its unseen text
+    // are not drawn in the first place.
+    let shown = style.opacity > 0.0;
+    let boxed = shown && (text.background.is_some() || !style.shadows.is_empty());
+    let inked = mode.filter(|mode| shown && (mode.fills() || mode.strokes()));
+    let clips = mode.is_some_and(TextRenderMode::clips);
+    let hidden = mode == Some(TextRenderMode::Invisible);
+    if !boxed && inked.is_none() && !clips && !hidden {
+        return Ok(false);
     }
     let transform = style.transform.then(outer);
     if let Some(tag) = &text.tag {
         crate::build::push_tag(sb, tag)?;
     }
-    let layered = style.opacity < 1.0 || style.blend != otf_2d_engine_color::BlendMode::SrcOver;
+    let layered = (boxed || inked.is_some())
+        && (style.opacity < 1.0 || style.blend != otf_2d_engine_color::BlendMode::SrcOver);
     if layered {
         sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
     }
     let options = style
         .overprint
         .map_or_else(DrawOptions::default, DrawOptions::overprint);
-    if let Some(background) = &text.background {
-        let area = PathBuilder::new().rect(laid.outer).build();
-        let paint = paint(sb, background)?;
-        sb.fill_with(FillRule::NonZero, transform, &paint, &area, &options)?;
+    if boxed {
+        let area = (laid.outer, RectRadii::ZERO);
+        shadows(sb, &style.shadows, false, area, transform)?;
+        if let Some(background) = &text.background {
+            let area = PathBuilder::new().rect(laid.outer).build();
+            let paint = paint(sb, background, enc)?;
+            sb.fill_with(FillRule::NonZero, transform, &paint, &area, &options)?;
+        }
+        shadows(sb, &style.shadows, true, area, transform)?;
     }
-    if let Some(fill) = &style.fill {
-        let paint = paint(sb, fill)?;
-        draw_runs(sb, text, laid, transform, &paint, &options)?;
-    }
-    if let Some(stroke) = &style.stroke {
-        let paint = paint(sb, &stroke.fill)?;
-        let stroke_style = StrokeStyle {
-            width: stroke.width,
-            join: stroke.join,
-            start_cap: stroke.cap,
-            end_cap: stroke.cap,
-            dash: stroke.dash.clone(),
+    let unpainted = Runs {
+        transform,
+        fill: Paint::hex(0x000000ff),
+        stroke: None,
+        mode: TextRenderMode::Invisible,
+        options,
+        sourced: true,
+    };
+    let mut drawn = 0;
+    if let Some(mode) = inked {
+        let runs = Runs {
+            fill: match &style.fill {
+                Some(fill) if mode.fills() => paint(sb, fill, enc)?,
+                _ => Paint::hex(0x000000ff),
+            },
+            stroke: match &style.stroke {
+                Some(stroke) if mode.strokes() => Some((
+                    StrokeStyle {
+                        width: stroke.width,
+                        join: stroke.join,
+                        start_cap: stroke.cap,
+                        end_cap: stroke.cap,
+                        dash: stroke.dash.clone(),
+                    },
+                    paint(sb, &stroke.fill, enc)?,
+                )),
+                _ => None,
+            },
+            // A run inside the box's own layer cannot clip outside it.
+            mode: match mode {
+                TextRenderMode::FillClip if layered => TextRenderMode::Fill,
+                TextRenderMode::StrokeClip if layered => TextRenderMode::Stroke,
+                TextRenderMode::FillStrokeClip if layered => TextRenderMode::FillStroke,
+                mode => mode,
+            },
+            ..unpainted.clone()
         };
-        let outlines = outlines(text, laid);
-        sb.stroke_with(&stroke_style, transform, &paint, &outlines, &options)?;
+        drawn = draw_runs(sb, text, laid, &runs)?;
     }
     if layered {
         sb.pop_layer()?;
     }
+    if hidden {
+        draw_runs(sb, text, laid, &unpainted)?;
+    } else if clips && (layered || inked.is_none()) {
+        let runs = Runs {
+            mode: TextRenderMode::Clip,
+            // The text is in the scene once: where it is drawn, if it is.
+            sourced: inked.is_none(),
+            ..unpainted
+        };
+        drawn = draw_runs(sb, text, laid, &runs)?;
+    }
     if text.tag.is_some() {
         sb.pop_tag()?;
     }
-    Ok(())
+    Ok(clips && drawn > 0)
+}
+
+/// How a text box's glyph runs are encoded.
+#[derive(Clone)]
+struct Runs {
+    transform: Affine,
+    fill: Paint,
+    stroke: Option<(StrokeStyle, Paint)>,
+    mode: TextRenderMode,
+    options: DrawOptions,
+    /// Whether they carry their source text.
+    sourced: bool,
 }
 
 /// One glyph run per laid-out run, each with its source text as per-glyph
-/// clusters, so a vector writer can make it searchable.
+/// clusters, so a vector writer can make it searchable. Says how many.
 fn draw_runs(
     sb: &mut SceneBuilder<'_>,
     text: &TextBox,
     laid: &Laid,
-    transform: Affine,
-    paint: &otf_2d_engine_scene::Paint,
-    options: &DrawOptions,
-) -> Result<(), EncodeError> {
+    how: &Runs,
+) -> Result<usize, EncodeError> {
     let (ox, oy) = laid.origin;
+    let mut drawn = 0;
     let mut glyphs = Vec::new();
     let mut clusters = Vec::new();
     for run in laid.layout.lines.iter().flat_map(|line| &line.runs) {
@@ -450,90 +515,16 @@ fn draw_runs(
             SourceText::with_clusters(&text.text, &clusters)
         };
         sb.add_font(face.font_ref, face.identity())?;
-        sb.draw_glyphs_with(
-            face.font_ref,
-            text.font.size,
-            transform,
-            paint,
-            &glyphs,
-            glyph_options,
-            Some(source),
-            options,
-        )?;
+        sb.draw_text_run(&TextRun {
+            transform: how.transform,
+            options: glyph_options,
+            text: how.sourced.then_some(source),
+            draw: how.options,
+            mode: how.mode,
+            stroke: how.stroke.as_ref().map(|(style, paint)| (style, paint)),
+            ..TextRun::new(face.font_ref, text.font.size, &how.fill, &glyphs)
+        })?;
+        drawn += 1;
     }
-    Ok(())
-}
-
-/// Every glyph's outline, placed, as one path: what a stroke on text
-/// strokes. Synthetic slant is applied; synthetic bold is a fill effect
-/// and is not.
-fn outlines(text: &TextBox, laid: &Laid) -> Path {
-    let (ox, oy) = laid.origin;
-    let mut builder = PathBuilder::new();
-    for run in laid.layout.lines.iter().flat_map(|line| &line.runs) {
-        let Some(face) = laid.faces.get(run.font) else {
-            continue;
-        };
-        let Ok(instance) = face.font.instance(text.font.size, &face.variations) else {
-            continue;
-        };
-        let skew = if face.synthetic_italic {
-            GlyphOptions::SYNTHETIC_SKEW
-        } else {
-            0.0
-        };
-        for g in &run.glyphs {
-            let mut pen = Placer {
-                builder: &mut builder,
-                x: f64::from(ox + g.x),
-                y: f64::from(oy + g.y),
-                skew: f64::from(skew),
-            };
-            // A glyph without an outline (a space) adds nothing.
-            let _ = instance.outline(g.id, &mut pen);
-        }
-    }
-    builder.build()
-}
-
-/// Writes a glyph outline (y up, at the origin) into a path at its place
-/// on the line (y down).
-struct Placer<'b> {
-    builder: &'b mut PathBuilder,
-    x: f64,
-    y: f64,
-    skew: f64,
-}
-
-impl Placer<'_> {
-    fn at(&self, x: f32, y: f32) -> Point {
-        let (x, y) = (f64::from(x), f64::from(y));
-        Point::new(self.x + x + self.skew * y, self.y - y)
-    }
-}
-
-impl Pen for Placer<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        let p = self.at(x, y);
-        self.builder.move_to(p);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.at(x, y);
-        self.builder.line_to(p);
-    }
-
-    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let (c, p) = (self.at(cx, cy), self.at(x, y));
-        self.builder.quad_to(c, p);
-    }
-
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        let (c0, c1, p) = (self.at(cx0, cy0), self.at(cx1, cy1), self.at(x, y));
-        self.builder.curve_to(c0, c1, p);
-    }
-
-    fn close(&mut self) {
-        self.builder.close();
-    }
+    Ok(drawn)
 }

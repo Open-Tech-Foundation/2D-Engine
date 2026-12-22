@@ -24,10 +24,12 @@ use core::mem::size_of;
 
 use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
+use crate::records::ClipRunDesc;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
-    GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
-    PathDesc, PrintColorDesc, RunRec, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
+    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PATTERN_UNCOLORED,
+    PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec,
+    ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -38,14 +40,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 24;
+const BUFFER_COUNT: usize = 26;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -76,6 +78,8 @@ fn layout_id() -> u32 {
         size_of::<ContentTagDesc>(),
         size_of::<FontDesc>(),
         size_of::<ShadowDesc>(),
+        size_of::<PatternDesc>(),
+        size_of::<ClipRunDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -250,6 +254,8 @@ impl Scene {
             self.content_tags.len() as u64,
             self.fonts.len() as u64,
             self.shadows.len() as u64,
+            self.patterns.len() as u64,
+            self.clip_runs.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -280,6 +286,8 @@ impl Scene {
         push_buffer(out, start, &self.content_tags);
         push_buffer(out, start, &self.fonts);
         push_buffer(out, start, &self.shadows);
+        push_buffer(out, start, &self.patterns);
+        push_buffer(out, start, &self.clip_runs);
     }
 }
 
@@ -419,11 +427,106 @@ impl Scene {
             content_tags: reader.buffer(counts[21])?,
             fonts: reader.buffer(counts[22])?,
             shadows: reader.buffer(counts[23])?,
+            patterns: reader.buffer(counts[24])?,
+            clip_runs: reader.buffer(counts[25])?,
             unit,
             blend_space,
         };
         scene.validate()?;
         Ok(scene)
+    }
+
+    /// What the builder promises of patterns (D-105): each a valid tiling
+    /// whose content is one range of tags, the ranges nested, and painted
+    /// only with patterns shallower than itself, so none reaches itself.
+    fn validate_patterns(&self) -> Result<(), SceneDecodeError> {
+        let invalid = |buffer, index| Err(SceneDecodeError::InvalidValue { buffer, index });
+        for (i, desc) in self.patterns.iter().enumerate() {
+            if desc.flags & !PATTERN_UNCOLORED != 0 {
+                return Err(SceneDecodeError::UnknownDiscriminant {
+                    buffer: "patterns",
+                    index: i,
+                });
+            }
+            let valid = self
+                .pattern(crate::handles::PatternRef::new(i as u32))
+                .is_some_and(|tiling| tiling.is_valid());
+            if !valid || !(1..=crate::builder::MAX_PATTERN_DEPTH).contains(&desc.depth) {
+                return invalid("patterns", i);
+            }
+        }
+        for (i, paint) in self.paints.iter().enumerate() {
+            if paint.kind == PaintKind::Pattern.to_u32()
+                && (paint.image as usize) >= self.patterns.len()
+            {
+                return Err(SceneDecodeError::DanglingReference {
+                    buffer: "paints",
+                    index: i,
+                });
+            }
+        }
+
+        let mut open = [NO_REF; crate::builder::MAX_PATTERN_DEPTH as usize];
+        let mut depth = 0;
+        let mut seen = 0;
+        for (i, tag) in self.tags.iter().enumerate() {
+            let desc = |index: u32| self.patterns.get(index as usize);
+            match DrawKind::from_u8(tag.kind) {
+                Some(DrawKind::BeginPattern) => {
+                    let begins_here =
+                        desc(tag.payload).is_some_and(|desc| desc.begin_tag as usize == i);
+                    if depth == open.len() || !begins_here {
+                        return invalid("tags", i);
+                    }
+                    open[depth] = tag.payload;
+                    depth += 1;
+                }
+                Some(DrawKind::EndPattern) => {
+                    let ends_here =
+                        desc(tag.payload).is_some_and(|desc| desc.end_tag as usize == i);
+                    if depth == 0 || open[depth - 1] != tag.payload || !ends_here {
+                        return invalid("tags", i);
+                    }
+                    depth -= 1;
+                    seen += 1;
+                }
+                // A pattern stands in many places, so holds no tags.
+                Some(DrawKind::BeginTag | DrawKind::EndTag) if depth > 0 => {
+                    return invalid("tags", i);
+                }
+                _ => {
+                    // A stroked glyph run is painted twice (D-106).
+                    let stroke = (tag.kind == DrawKind::Glyphs.to_u8())
+                        .then(|| self.glyph_runs.get(tag.payload as usize))
+                        .flatten()
+                        .map_or(NO_REF, |run| run.stroke_paint);
+                    let inside = depth.checked_sub(1).and_then(|top| desc(open[top]));
+                    let stencil = (0..depth).any(|level| {
+                        desc(open[level]).is_some_and(|desc| desc.flags & PATTERN_UNCOLORED != 0)
+                    });
+                    for paint in [tag.paint, stroke] {
+                        let Some(paint) = self.paints.get(paint as usize) else {
+                            continue;
+                        };
+                        let used = (paint.kind == PaintKind::Pattern.to_u32())
+                            .then(|| desc(paint.image))
+                            .flatten();
+                        if stencil && paint.kind != PaintKind::Solid.to_u32() {
+                            return invalid("tags", i);
+                        }
+                        if let (Some(inside), Some(used)) = (inside, used)
+                            && used.depth >= inside.depth
+                        {
+                            return invalid("tags", i);
+                        }
+                    }
+                }
+            }
+        }
+        if depth != 0 || seen != self.patterns.len() {
+            return invalid("patterns", seen.min(self.patterns.len().saturating_sub(1)));
+        }
+        Ok(())
     }
 
     /// Checks that every handle in the arena is in range.
@@ -582,6 +685,22 @@ impl Scene {
             {
                 return dangling("glyph_runs", i);
             }
+            // A mode, and a stroke exactly when it strokes (D-106).
+            let Some(mode) = crate::style::TextRenderMode::from_u32(run.mode) else {
+                return unknown("glyph_runs", i);
+            };
+            let stroked = [
+                (run.stroke, self.strokes.len()),
+                (run.stroke_paint, self.paints.len()),
+            ];
+            for (handle, total) in stroked {
+                if mode.strokes() == (handle == NO_REF) {
+                    return invalid("glyph_runs", i);
+                }
+                if !optional(handle, total) {
+                    return dangling("glyph_runs", i);
+                }
+            }
             if run.text_offset != NO_REF {
                 if !spans(run.text_offset, run.text_len, self.text.len())
                     || !spans(run.cluster_offset, run.cluster_len, self.clusters.len())
@@ -601,13 +720,38 @@ impl Scene {
             }
         }
 
+        for (i, clip) in self.clip_runs.iter().enumerate() {
+            let Some(run) = self.glyph_runs.get(clip.run as usize) else {
+                return dangling("clip_runs", i);
+            };
+            if !optional(clip.transform, self.transforms.len()) {
+                return dangling("clip_runs", i);
+            }
+            if !crate::style::TextRenderMode::from_u32(run.mode).is_some_and(|mode| mode.clips()) {
+                return invalid("clip_runs", i);
+            }
+        }
+
         for (i, layer) in self.layers.iter().enumerate() {
+            if !spans(layer.text_clip, layer.text_clip_len, self.clip_runs.len()) {
+                return dangling("layers", i);
+            }
+            // One clip or the other: the builder never gives a layer both.
+            if layer.text_clip_len > 0 && layer.clip_path != NO_REF {
+                return invalid("layers", i);
+            }
             if !optional(layer.clip_path, self.paths.len())
                 || !optional(layer.transform, self.transforms.len())
                 || !optional(layer.push_tag, self.tags.len())
                 || !optional(layer.pop_tag, self.tags.len())
             {
                 return dangling("layers", i);
+            }
+            if otf_2d_engine_color::BlendMode::from_u32(layer.blend).is_none() {
+                return unknown("layers", i);
+            }
+            if layer.flags & !(LAYER_ISOLATED | LAYER_KNOCKOUT) != 0 {
+                return unknown("layers", i);
             }
         }
 
@@ -633,6 +777,9 @@ impl Scene {
                     (tag.payload as usize) < self.content_tags.len()
                 }
                 DrawKind::Shadow => (tag.payload as usize) < self.shadows.len(),
+                DrawKind::BeginPattern | DrawKind::EndPattern => {
+                    (tag.payload as usize) < self.patterns.len()
+                }
             };
             let aux_ok = match kind {
                 DrawKind::Stroke => optional(tag.aux, self.strokes.len()),
@@ -642,6 +789,8 @@ impl Scene {
                 return dangling("tags", i);
             }
         }
+
+        self.validate_patterns()?;
 
         if self.node_hashes.len() != self.node_descs.len() {
             return dangling(

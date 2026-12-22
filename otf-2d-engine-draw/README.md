@@ -69,12 +69,16 @@ writer such as `otf-pdf` unchanged.
   laid out by `otf-fonts-layout` with fonts from an `otf-fonts-core`
   `Collection`; `measure_text` sizes a box before it is drawn
 - `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
-- Fills: colours, CMYK and spot inks, linear and radial gradients
+- Text render modes: stroked, invisible, and text that clips what follows
+- Box shadows on rects and text boxes, outer and inset, as CSS
+  `box-shadow` lists them
+- Fills: colours, CMYK and spot inks, linear and radial gradients, and
+  repeating patterns
 - Compositing as Canvas 2D and CSS do it, in gamma-encoded sRGB
 - `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
   and `device-cmyk()`, as CSS and Canvas 2D write them
 - `parse_path`: SVG path data, arcs included
-- `Limits` on steps, nesting, path commands, gradient stops and text, for
+- `Limits` on steps, nesting, path commands, gradient stops, shadows and text, for
   drawings from untrusted input
 
 ## Status

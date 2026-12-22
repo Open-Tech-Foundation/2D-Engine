@@ -34,9 +34,11 @@ use alloc::vec::Vec;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Rect};
 
-use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, ShadowRef, StrokeRef};
-use crate::records::{DrawKind, FLAG_EVEN_ODD};
+use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, PatternRef, ShadowRef, StrokeRef};
+use crate::records::LayerDesc;
+use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
 use crate::scene::Scene;
+use crate::style::TextRenderMode;
 use crate::style::{Cap, FillRule, Sampling};
 
 /// What a resolved entry does.
@@ -129,6 +131,20 @@ pub struct ResolvedLayer {
     /// The layer's own clip path, or `PathRef::NONE`; its transform is the
     /// `BeginLayer` draw's.
     pub clip_path: PathRef,
+    /// The layer's text clip (D-106): a range of [`Scene::clip_runs`], empty
+    /// for none.
+    pub text_clip: u32,
+    pub text_clip_len: u32,
+    /// Whether a layer inside, at any depth, blends with a mode other than
+    /// source-over and no isolated layer between the two stops it there
+    /// (D-103). Unless this layer is isolated itself, that blend sees what
+    /// is beneath it; a front-end whose groups are always isolated cannot
+    /// express such a layer as one.
+    pub mixes: bool,
+    /// Blends inside see only this layer's content (D-104).
+    pub isolated: bool,
+    /// Elements inside replace each other rather than overlap (D-104).
+    pub knockout: bool,
 }
 
 /// A fully collapsed clip.
@@ -164,8 +180,14 @@ impl ResolvedClip {
 /// One non-rectangular clip contributing to a [`ResolvedClip`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipMask {
+    /// The mask's path, or [`PathRef::NONE`] for a text clip.
     pub path: PathRef,
-    /// Absolute device-space transform for the mask path.
+    /// A text clip's runs (D-106): a range of [`Scene::clip_runs`], whose
+    /// union is the mask. Empty for a path.
+    pub text_clip: u32,
+    pub text_clip_len: u32,
+    /// Absolute device-space transform for the mask path; for text, what
+    /// follows each run's own.
     pub transform: Affine,
     /// Conservative device-space bounds of the mask.
     pub bounds: Rect,
@@ -376,6 +398,35 @@ impl Resolver {
         scene: &'a Scene,
         params: &ResolveParams,
     ) -> ResolvedScene<'a> {
+        self.resolve_tags(scene, params, 0..scene.tags().len())
+    }
+
+    /// Resolves the content of one tiling pattern (D-105), as if it were a
+    /// scene of its own: `params.transform` maps pattern space to the
+    /// target. The tile box does not clip it here; pass it, mapped, as the
+    /// target. Nothing for a handle this scene does not hold.
+    pub fn resolve_pattern<'a>(
+        &'a mut self,
+        scene: &'a Scene,
+        pattern: PatternRef,
+        params: &ResolveParams,
+    ) -> ResolvedScene<'a> {
+        let tags = pattern
+            .get()
+            .and_then(|i| scene.patterns().get(i))
+            .map_or(0..0, |desc| {
+                let end = (desc.end_tag as usize).min(scene.tags().len());
+                (desc.begin_tag as usize).saturating_add(1).min(end)..end
+            });
+        self.resolve_tags(scene, params, tags)
+    }
+
+    fn resolve_tags<'a>(
+        &'a mut self,
+        scene: &'a Scene,
+        params: &ResolveParams,
+        tags: core::ops::Range<usize>,
+    ) -> ResolvedScene<'a> {
         self.draws.clear();
         self.layers.clear();
         self.clips.clear();
@@ -394,9 +445,11 @@ impl Resolver {
             mask_len: 0,
         });
 
-        self.stats.tags_in = scene.tags().len();
-        for index in 0..scene.tags().len() {
-            let tag = scene.tags()[index];
+        self.stats.tags_in = tags.len();
+        let mut next = tags.start;
+        while let Some(tag) = scene.tags().get(next).filter(|_| next < tags.end).copied() {
+            let index = next;
+            next += 1;
             let Some(kind) = DrawKind::from_u8(tag.kind) else {
                 self.stats.dangling += 1;
                 continue;
@@ -406,6 +459,12 @@ impl Resolver {
                 DrawKind::PopLayer => self.close_layer(),
                 DrawKind::BeginTag => self.begin_tag(scene, tag.payload),
                 DrawKind::EndTag => self.end_tag(tag.payload),
+                // A pattern's content is drawn where it is used, not here.
+                DrawKind::BeginPattern => {
+                    let end = scene.patterns().get(tag.payload as usize);
+                    next = end.map_or(next, |desc| next.max(desc.end_tag as usize));
+                }
+                DrawKind::EndPattern => {}
                 DrawKind::Fill
                 | DrawKind::Stroke
                 | DrawKind::Glyphs
@@ -497,7 +556,20 @@ impl Resolver {
             .transform(crate::handles::TransformRef::new(desc.transform))
             .then(params.transform);
 
-        let clip = self.push_clip(scene, parent_clip, PathRef::new(desc.clip_path), transform);
+        let clip = self.push_clip(scene, parent_clip, &desc, transform);
+
+        let blend = blend_from_u32(desc.blend);
+        if blend != BlendMode::SrcOver {
+            // Every layer open around it, out to the first isolated one:
+            // what it blends with reaches past each of the others.
+            for open in self.stack.iter().rev() {
+                let around = &mut self.layers[open.layer as usize];
+                around.mixes = true;
+                if around.isolated {
+                    break;
+                }
+            }
+        }
 
         let layer = self.layers.len() as u32;
         let first_draw = self.draws.len() as u32;
@@ -508,7 +580,12 @@ impl Resolver {
         self.layers.push(ResolvedLayer {
             parent,
             clip_path: PathRef::new(desc.clip_path),
-            blend: blend_from_u32(desc.blend),
+            text_clip: desc.text_clip,
+            text_clip_len: desc.text_clip_len,
+            blend,
+            mixes: false,
+            isolated: desc.flags & LAYER_ISOLATED != 0,
+            knockout: desc.flags & LAYER_KNOCKOUT != 0,
             alpha: desc.alpha,
             clip,
             bounds: Rect::NOTHING,
@@ -574,6 +651,7 @@ impl Resolver {
             .transform(crate::handles::TransformRef::new(tag.transform))
             .then(params.transform);
 
+        let mut shows = true;
         let (resolved, bounds) = match kind {
             DrawKind::Fill => {
                 let path = PathRef::new(tag.payload);
@@ -609,10 +687,14 @@ impl Resolver {
             }
             DrawKind::Glyphs => {
                 let run = GlyphRunRef::new(tag.payload);
-                if run.get().and_then(|i| scene.glyph_runs().get(i)).is_none() {
+                let Some(desc) = run.get().and_then(|i| scene.glyph_runs().get(i)) else {
                     self.stats.dangling += 1;
                     return;
-                }
+                };
+                // Kept for vector writers, but nothing of it shows, so it
+                // does not widen the layer it is in.
+                shows = TextRenderMode::from_u32(desc.mode)
+                    .is_none_or(|mode| mode.fills() || mode.strokes());
                 // Bounds need the outlines, which arrive with the glyph cache
                 // in M4. Guessing an em box would risk culling a swash or an
                 // accent that reaches outside it, and dropped text is a worse
@@ -654,7 +736,12 @@ impl Resolver {
                 };
                 (ResolvedKind::Shadow { shadow }, bounds)
             }
-            DrawKind::PushLayer | DrawKind::PopLayer | DrawKind::BeginTag | DrawKind::EndTag => {
+            DrawKind::PushLayer
+            | DrawKind::PopLayer
+            | DrawKind::BeginTag
+            | DrawKind::EndTag
+            | DrawKind::BeginPattern
+            | DrawKind::EndPattern => {
                 return;
             }
         };
@@ -665,7 +752,9 @@ impl Resolver {
             return;
         }
 
-        self.accumulate(bounds);
+        if shows {
+            self.accumulate(bounds);
+        }
         self.draws.push(ResolvedDraw {
             kind: resolved,
             transform,
@@ -676,18 +765,31 @@ impl Resolver {
         });
     }
 
-    /// Intersects `parent` with a clip path, returning the new clip's index.
-    fn push_clip(&mut self, scene: &Scene, parent: u32, path: PathRef, transform: Affine) -> u32 {
+    /// Intersects `parent` with a layer's clip, returning the new clip's
+    /// index.
+    fn push_clip(
+        &mut self,
+        scene: &Scene,
+        parent: u32,
+        layer: &LayerDesc,
+        transform: Affine,
+    ) -> u32 {
         let parent_clip = self.clips[parent as usize];
-        let Some(view) = scene.path(path) else {
+        let path = PathRef::new(layer.clip_path);
+        let view = scene.path(path);
+        if view.is_none() && layer.text_clip_len == 0 {
             return parent;
-        };
-        let bounds = device_bounds(transform, view.bounds());
+        }
+        // Text has no bounds here, as a glyph run has none.
+        let bounds = view.map_or(Rect::EVERYTHING, |view| {
+            device_bounds(transform, view.bounds())
+        });
 
         // An axis-aligned rectangle under an axis-preserving transform is
         // exactly its bounding box, so it collapses into the rect and costs
         // stage 6 nothing. Anything else needs a mask.
-        let rectangular = matches!(view.shape(), otf_2d_engine_geom::PathShape::Rect(_))
+        let rectangular = view
+            .is_some_and(|view| matches!(view.shape(), otf_2d_engine_geom::PathShape::Rect(_)))
             && transform.preserves_axis_alignment();
 
         let (mask_offset, mask_len) = if rectangular {
@@ -704,6 +806,8 @@ impl Resolver {
             }
             self.masks.push(ClipMask {
                 path,
+                text_clip: layer.text_clip,
+                text_clip_len: layer.text_clip_len,
                 transform,
                 bounds,
             });
@@ -767,13 +871,11 @@ fn stroke_outset(desc: &crate::records::StrokeDesc, transform: Affine) -> f64 {
     half * join.max(cap) * transform.max_scale()
 }
 
-/// `BlendMode` is `#[non_exhaustive]`; an unrecognised discriminant falls back
-/// to the one mode v1 defines rather than refusing to resolve.
+/// The mode a record stores. The decoder refuses unknown ones, so only a
+/// hand-built scene holds one; it falls back to source-over rather than
+/// refusing to resolve.
 fn blend_from_u32(v: u32) -> BlendMode {
-    match v {
-        0 => BlendMode::SrcOver,
-        _ => BlendMode::SrcOver,
-    }
+    BlendMode::from_u32(v).unwrap_or_default()
 }
 
 fn sampling_from_u32(v: u32) -> Sampling {

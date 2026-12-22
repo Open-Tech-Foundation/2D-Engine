@@ -75,6 +75,8 @@ pub struct Scene {
     glyphs:     Vec<Glyph>,
     /// Layer push/pop records.
     layers:     Vec<LayerDesc>,
+    /// The runs each text clip is made of, with their transforms (§6, D-106).
+    clip_runs:  Vec<ClipRunDesc>,
     /// Content hashes for structural sharing (Doc 03).
     node_hashes: Vec<NodeHash>,
     /// CMYK and spot colours as the producer gave them (§4, D-64).
@@ -242,6 +244,9 @@ pub enum Paint {
     RadialGradient { center: Point, radius: f32, focal: Option<Point>,
                      stops: StopsRef, extend: Extend },
     Image { image: ImageRef, sampling: Sampling, transform: TransformRef },
+    /// Repeats a pattern this scene defines (D-105). `color` for an
+    /// uncoloured one.
+    Pattern { pattern: PatternRef, transform: TransformRef, color: Option<PaintColor> },
 }
 
 pub enum Extend { Pad, Repeat, Reflect }
@@ -251,7 +256,25 @@ pub enum Sampling { Nearest, Bilinear }
 
 Gradient stops carry a `PaintColor` too, so a gradient between two CMYK colours reaches a PDF writer as one. `Paint::Solid` takes a `PaintColor`; `From<Color>` keeps the RGB case a one-word change.
 
-Deferred to P5: conic/sweep gradients, mesh gradients, pattern paints, `Sampling::Bicubic`, mipmapped image sampling.
+Deferred to P5: conic/sweep gradients, mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
+
+### Tiling patterns (D-105)
+
+```rust
+pub struct Tiling {
+    pub rect: Rect,          // the tile box, in pattern space; content is cut to it
+    pub x_step: f64,         // from one tile to the next
+    pub y_step: f64,
+    pub uncolored: bool,     // a stencil: each paint gives the colour
+}
+```
+
+`push_pattern(&Tiling)` begins a pattern, `pop_pattern()` ends it and returns its `PatternRef`. What is drawn between them is its content: ordinary draw tags between `BeginPattern` and `EndPattern` markers in the same arena, so the IR still holds no pointers (I-2). Stage 2 skips them where they stand; `Resolver::resolve_pattern(scene, pattern, params)` reads them as a scene of their own, which is how a renderer or a vector writer gets them.
+
+- `transform` maps pattern space into the space of the path being painted, before the draw's own transform, as for image paints (D-85).
+- A tile larger than its step overlaps its neighbours, up to `MAX_PATTERN_OVERLAP` times (8), tiles further right and down on top; a smaller one leaves gaps.
+- A pattern may be painted with patterns that are not, `MAX_PATTERN_DEPTH` (2) deep. An uncoloured one holds solid colours only, of which only the alpha counts. No pattern holds content tags.
+- One step at device size must fit `MAX_PATTERN_CELL_BYTES` (64 MiB); a render that needs more is `RenderError::PatternTooLarge`, before anything is drawn.
 
 ### Colour
 
@@ -380,6 +403,16 @@ impl<'a> SceneBuilder<'a> {
     pub fn draw_glyphs_with(&mut self, /* the same arguments */
                             draw: &DrawOptions) -> Result<(), EncodeError>;
 
+    /// The same with every option: a text render mode, and the stroke style
+    /// and paint of a mode that strokes (§6, D-106). A stroke without such
+    /// a mode, or the reverse, is `InvalidTextStroke`.
+    pub fn draw_text_run(&mut self, run: &TextRun<'_>) -> Result<(), EncodeError>;
+
+    /// Opens a layer clipped to the text drawn in the current layer by the
+    /// clipping modes, since the layer opened or its last text clip; closed
+    /// by `pop_layer`. With no such text it is `NoTextClip`.
+    pub fn push_text_clip(&mut self) -> Result<(), EncodeError>;
+
     // ---- Images ----
 
     /// Draws the image's rectangle `[0, w] × [0, h]`, placed by `transform`
@@ -425,6 +458,10 @@ impl<'a> SceneBuilder<'a> {
 
     // ---- Layers ----
 
+    /// Until the matching `pop_layer`, draws form one group, composited
+    /// with `blend` (the sixteen CSS and PDF modes, D-103) at `alpha`. A
+    /// blend sees everything painted beneath it, through the layers around
+    /// it.
     pub fn push_layer(
         &mut self,
         blend:     BlendMode,
@@ -433,7 +470,23 @@ impl<'a> SceneBuilder<'a> {
         clip:      Option<&Path>,
     ) -> Result<(), EncodeError>;
 
+    /// The same with every option: an isolated or a knockout group (D-104).
+    pub fn push_layer_with(
+        &mut self,
+        options:   &LayerOptions,
+        transform: Affine,
+        clip:      Option<&Path>,
+    ) -> Result<(), EncodeError>;
+
     pub fn pop_layer(&mut self) -> Result<(), EncodeError>;
+
+    // ---- Tiling patterns (D-105) ----
+
+    /// Until the matching `pop_pattern`, draws are the pattern's content,
+    /// drawn only where a `Paint::Pattern` uses it. Nests with layers.
+    pub fn push_pattern(&mut self, tiling: &Tiling) -> Result<(), EncodeError>;
+
+    pub fn pop_pattern(&mut self) -> Result<PatternRef, EncodeError>;
 
     // ---- Content tags (D-65) ----
 
@@ -475,6 +528,10 @@ pub enum EncodeError {
     TagDepthExceeded { max: u32 },
     /// Tint outside 0..=1, or a CMYK component outside 0..=1.
     InvalidColor,
+    /// A text stroke without a mode that strokes, or the reverse (D-106).
+    InvalidTextStroke,
+    /// `push_text_clip` with no clipping text to clip to (D-106).
+    NoTextClip,
 }
 ```
 
@@ -601,6 +658,25 @@ pub struct GlyphOptions {
 ```
 
 `variations` (D-90): one `f32` per axis, in the order the font's `fvar` table lists its axes, in user-space units (`wght` 700, `wdth` 87.5), not normalised and not tagged. Axes past the end take their defaults, so `VariationsRef::NONE` is the default instance. The scene knows no fonts and cannot check the count; a consumer that resolves the font (the PDF writer, the CPU text renderer, text boxes in `otf-2d-engine-draw`) refuses a run with more values than the font has axes. This is what `otf-fonts` takes as `Variations`.
+
+### Text render modes (D-106)
+
+A run is drawn in one of PDF's eight modes, `Tr` 0 to 7:
+
+| `TextRenderMode` | `Tr` | Fills | Strokes | Clips |
+|---|---|---|---|---|
+| `Fill` (default) | 0 | yes | | |
+| `Stroke` | 1 | | yes | |
+| `FillStroke` | 2 | yes | yes, over the fill | |
+| `Invisible` | 3 | | | |
+| `FillClip` | 4 | yes | | yes |
+| `StrokeClip` | 5 | | yes | yes |
+| `FillStrokeClip` | 6 | yes | yes, over the fill | yes |
+| `Clip` | 7 | | | yes |
+
+- A stroke follows the glyph's own outline: synthetic bold widens the fill and not the stroke.
+- An invisible run draws nothing, adds nothing to a layer's bounds, and needs no font lent to the CPU renderer. It stays in `items()`, with its source text, for a searchable layer over a scan.
+- Clipping runs collect until `push_text_clip`, which clips to the union of their filled shapes, whichever clipping mode they use. That is what `ET` does in PDF, except that the clip ends at `pop_layer` rather than at `Q`.
 
 ### Source text
 
@@ -808,7 +884,7 @@ pub enum DrawItem<'a> {
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
     Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
     EndTag,
@@ -816,9 +892,10 @@ pub enum DrawItem<'a> {
 ```
 
 - `PathView` yields `PathEl`s with cubics and quads intact (`elements()`), its recognised `shape()` and `bounds()`, and `to_path()`, which rebuilds the shape exactly.
-- `ClipView` yields the clips in effect as `ClipElement`s, outermost first: `Rect(Rect)` for a rectangular clip under scale and translation (device space), otherwise `Path { path, transform }`. `own()` is the clip the innermost layer adds itself — what a writer pairs with a `BeginLayer`.
+- `ClipView` yields the clips in effect as `ClipElement`s, outermost first: `Rect(Rect)` for a rectangular clip under scale and translation (device space), `Text(TextClip)` for a clip to text, whose `runs()` gives each `GlyphRunView` and its transform (D-106), otherwise `Path { path, transform }`. `own()` is the clip the innermost layer adds itself — what a writer pairs with a `BeginLayer`.
+- `BeginLayer::mixes` says a layer inside this one blends past its own edge, with no isolated layer between (D-103). A format whose groups are always isolated cannot express such a layer unless it is `isolated` itself.
 - `StrokeView` gives width, join, caps, and the dash pattern and offset as given.
-- `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
+- `GlyphRunView` gives font, size, glyphs, options, `text() -> Option<SourceText>`, `mode()`, and `stroke()`, its style and paint when the mode strokes (D-106).
 - Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).
 - Adding a `DrawItem` variant is a minor change (`#[non_exhaustive]`); changing one is major.
 - Items come from a resolved scene, so a culled draw is not among them: resolve with `ResolveParams::without_culling()` over the page.

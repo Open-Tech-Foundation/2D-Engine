@@ -10,8 +10,9 @@ use core::hash::Hasher;
 
 use crate::hash::FxHasher;
 use crate::records::{
-    ColorStopRec, ContentTagDesc, DrawTag, FontDesc, GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc,
-    PaintDesc, PathDesc, PrintColorDesc, RunRec, ShadowDesc, StrokeDesc, TransformRec,
+    ClipRunDesc, ColorStopRec, ContentTagDesc, DrawTag, FontDesc, GlyphRec, GlyphRunDesc,
+    LayerDesc, NodeDesc, PaintDesc, PathDesc, PatternDesc, PrintColorDesc, RunRec, ShadowDesc,
+    StrokeDesc, TransformRec,
 };
 
 /// Where encoded bytes go.
@@ -193,12 +194,15 @@ records! {
     }
     GlyphRunDesc {
         font, size, glyph_offset, glyph_len, variations_offset, variations_len, synthetic_bold,
-        synthetic_skew, hinting, text_offset, text_len, cluster_offset, cluster_len, reserved,
+        synthetic_skew, hinting, text_offset, text_len, cluster_offset, cluster_len, mode,
+        stroke, stroke_paint,
     }
+    ClipRunDesc { run, transform }
     GlyphRec { id, x, y }
     FontDesc { font, index, fingerprint }
     ShadowDesc { rect, radii, offset, blur, spread, flags, reserved }
-    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag }
+    PatternDesc { rect, step, begin_tag, end_tag, flags, depth }
+    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag, flags, text_clip, text_clip_len }
     NodeDesc { id, tag_offset, tag_len, parent, reserved }
 }
 
@@ -310,7 +314,13 @@ mod tests {
             text_len: 7,
             cluster_offset: 8,
             cluster_len: 9,
-            reserved: 10,
+            mode: 10,
+            stroke: 11,
+            stroke_paint: 12,
+        });
+        round_trip(ClipRunDesc {
+            run: 1,
+            transform: 2,
         });
         round_trip(GlyphRec {
             id: 65,
@@ -324,6 +334,9 @@ mod tests {
             transform: 5,
             push_tag: 6,
             pop_tag: 7,
+            flags: 8,
+            text_clip: 9,
+            text_clip_len: 10,
         });
         round_trip(NodeDesc {
             id: u64::MAX - 1,

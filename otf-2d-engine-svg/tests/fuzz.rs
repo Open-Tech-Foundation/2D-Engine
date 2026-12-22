@@ -16,7 +16,8 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
+    StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
@@ -42,6 +43,9 @@ enum Op {
         path: Vec<(u8, f64, f64)>,
     },
     Push {
+        blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
         transform: [f64; 6],
@@ -60,9 +64,14 @@ enum Op {
         nearest: bool,
         alpha: f32,
     },
+    /// A layer clipped to the text before it (D-106).
+    TextClip,
     Glyphs {
         ids: Vec<u32>,
         size: f32,
+        /// A text render mode, and its stroke's width and paint (D-106).
+        mode: u32,
+        stroke: (f32, PaintSpec),
         bold: f32,
         skew: f32,
         variations: Vec<f32>,
@@ -78,8 +87,21 @@ enum Op {
     },
 }
 
+/// A colour and a path.
+type Shape = ([u8; 4], Vec<(u8, f64, f64)>);
+
 #[derive(Debug, Clone)]
 enum PaintSpec {
+    /// A tiling pattern (D-105): tile size, overlap or gap, transform, an
+    /// uncoloured one's colour, and shapes; `nested` fills one more with it.
+    Pattern {
+        size: (f64, f64),
+        step: (f64, f64),
+        transform: [f64; 6],
+        color: Option<[u8; 4]>,
+        shapes: Vec<Shape>,
+        nested: bool,
+    },
     Solid([u8; 4]),
     Linear {
         a: (f64, f64),
@@ -133,8 +155,33 @@ fn stops() -> impl Strategy<Value = Vec<(f32, [u8; 4])>> {
         })
 }
 
+/// Boxed, so the nested strategy stays off a debug build's stack.
+fn pattern() -> BoxedStrategy<PaintSpec> {
+    let shape = prop::collection::vec((0u8..5, -4.0..34.0f64, -4.0..34.0f64), 2..7);
+    (
+        (1.0..30.0f64, 1.0..30.0f64),
+        (0.3..1.7f64, 0.3..1.7f64),
+        transform(),
+        prop::option::of(any::<[u8; 4]>()),
+        prop::collection::vec((any::<[u8; 4]>(), shape), 0..3),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(size, step, transform, color, shapes, nested)| PaintSpec::Pattern {
+                size,
+                step,
+                transform,
+                color,
+                shapes,
+                nested,
+            },
+        )
+        .boxed()
+}
+
 fn paint() -> impl Strategy<Value = PaintSpec> {
     prop_oneof![
+        1 => pattern(),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
         1 => ((number(), number()), (number(), number()), stops(), 0u8..3)
             .prop_map(|(a, b, stops, extend)| PaintSpec::Linear { a, b, stops, extend }),
@@ -169,6 +216,14 @@ fn shadow() -> BoxedStrategy<Op> {
         .boxed()
 }
 
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (any::<bool>(), transform(), paint(), path())
@@ -182,8 +237,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, limit, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, limit, caps, dash, transform, paint, path,
             }),
-        2 => (-0.5f32..1.5, prop::option::of(path()), transform())
-            .prop_map(|(alpha, clip, transform)| Op::Push { alpha, clip, transform }),
+        2 => (blend(), any::<(bool, bool)>(), -0.5f32..1.5, prop::option::of(path()), transform())
+            .prop_map(|(blend, group, alpha, clip, transform)| Op::Push { blend, group, alpha, clip, transform }),
         2 => Just(Op::Pop),
         1 => (text(), text(), text(), text())
             .prop_map(|(role, id, alt, lang)| Op::Tag { role, id, alt, lang }),
@@ -193,10 +248,12 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (
             prop::collection::vec(0u32..400, 0..6), 0.5f32..80.0, -0.2f32..1.5, -1.0f32..1.0,
             prop::collection::vec(-1000.0f32..1000.0, 0..3), transform(),
+            0u32..8, (-1.0f32..5.0, paint()),
         )
-            .prop_map(|(ids, size, bold, skew, variations, transform)| Op::Glyphs {
-                ids, size, bold, skew, variations, transform,
+            .prop_map(|(ids, size, bold, skew, variations, transform, mode, stroke)| Op::Glyphs {
+                ids, size, bold: if mode > 3 { 0.0 } else { bold }, skew, variations, transform, mode, stroke,
             }),
+        1 => Just(Op::TextClip),
         2 => shadow(),
     ]
 }
@@ -236,7 +293,61 @@ fn extend(e: u8) -> Extend {
     [Extend::Pad, Extend::Repeat, Extend::Reflect][e as usize % 3]
 }
 
+fn make_pattern(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
+    let PaintSpec::Pattern {
+        size,
+        step,
+        transform,
+        color,
+        shapes,
+        nested,
+    } = spec
+    else {
+        return None;
+    };
+    // Whole steps now and then, where cells map to pixels one to one.
+    let along = |size: f64, step: f64| (size * step).max(0.5);
+    let tiling = Tiling {
+        x_step: along(size.0, step.0),
+        y_step: along(size.1, step.1).ceil(),
+        uncolored: color.is_some(),
+        ..Tiling::new(Rect::new(1.5, -2.0, 1.5 + size.0, -2.0 + size.1))
+    };
+    sb.push_pattern(&tiling).ok()?;
+    for (shade, shape) in shapes {
+        let paint = Paint::Solid(rgba(*shade).into());
+        let _ = sb.fill(
+            FillRule::EvenOdd,
+            Affine::IDENTITY,
+            &paint,
+            &build_path(shape),
+        );
+    }
+    let inner = Paint::Pattern {
+        pattern: sb.pop_pattern().ok()?,
+        transform: sb.intern_transform(Affine::new(*transform)).ok()?,
+        color: color.map(|c| rgba(c).into()),
+    };
+    if !nested {
+        return Some(inner);
+    }
+    sb.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 23.0, 17.5)))
+        .ok()?;
+    let disc = PathBuilder::new()
+        .circle(Point::new(11.0, 9.0), 8.0)
+        .build();
+    let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &inner, &disc);
+    Some(Paint::Pattern {
+        pattern: sb.pop_pattern().ok()?,
+        transform: TransformRef::NONE,
+        color: None,
+    })
+}
+
 fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
+    if matches!(spec, PaintSpec::Pattern { .. }) {
+        return make_pattern(sb, spec);
+    }
     let mut intern = |stops: &[(f32, [u8; 4])]| {
         let stops: Vec<ColorStop> = stops
             .iter()
@@ -245,6 +356,7 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
         sb.intern_stops(&stops).ok()
     };
     Some(match spec {
+        PaintSpec::Pattern { .. } => return None,
         PaintSpec::Solid(c) => Paint::Solid(rgba(*c).into()),
         PaintSpec::Linear {
             a,
@@ -334,20 +446,31 @@ fn scene(ops: &[Op]) -> Scene {
                     }
                 }
                 Op::Push {
+                    blend,
+                    group,
                     alpha,
                     clip,
                     transform,
                 } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer(
-                            BlendMode::SrcOver,
-                            *alpha,
+                        .push_layer_with(
+                            &LayerOptions {
+                                blend: *blend,
+                                alpha: *alpha,
+                                isolated: group.0,
+                                knockout: group.1,
+                            },
                             Affine::new(*transform),
                             clip.as_ref(),
                         )
                         .is_ok()
                     {
+                        layers += 1;
+                    }
+                }
+                Op::TextClip => {
+                    if sb.push_text_clip().is_ok() {
                         layers += 1;
                     }
                 }
@@ -402,6 +525,8 @@ fn scene(ops: &[Op]) -> Scene {
                     skew,
                     variations,
                     transform,
+                    mode,
+                    stroke,
                 } => {
                     let glyphs: Vec<Glyph> = ids
                         .iter()
@@ -425,15 +550,18 @@ fn scene(ops: &[Op]) -> Scene {
                         _ => options,
                     };
                     let paint = Paint::Solid(Color::from_srgb8(0, 0, 0, 255).into());
-                    let _ = sb.draw_glyphs(
-                        FontRef::new(0),
-                        *size,
-                        Affine::new(*transform),
-                        &paint,
-                        &glyphs,
+                    let mode = TextRenderMode::from_u32(*mode).expect("a mode");
+                    let style = StrokeStyle::new(stroke.0);
+                    let Some(ink) = make_paint(&mut sb, &stroke.1) else {
+                        continue;
+                    };
+                    let _ = sb.draw_text_run(&TextRun {
+                        transform: Affine::new(*transform),
                         options,
-                        None,
-                    );
+                        mode,
+                        stroke: mode.strokes().then_some((&style, &ink)),
+                        ..TextRun::new(FontRef::new(0), *size, &paint, &glyphs)
+                    });
                 }
                 Op::Shadow {
                     values,

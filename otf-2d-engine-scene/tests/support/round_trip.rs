@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use otf_2d_engine_geom::{Affine, PathBuilder, Rect};
 use otf_2d_engine_scene::{
     ClipElement, ClipView, ColorStop, ContentTag, DrawItem, DrawOptions, GlyphOptions, Paint,
-    PaintColor, ResolveParams, ResolvedScene, Resolver, Scene, SceneBuilder, StopsRef,
+    PaintColor, ResolveParams, ResolvedScene, Resolver, Scene, SceneBuilder, StopsRef, TextRun,
 };
 
 /// Resolve parameters that keep everything: identity transform, a target far
@@ -99,16 +99,18 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 .expect("a recorded font");
             sb.add_font(run.font(), identity)
                 .expect("one face per font");
-            sb.draw_glyphs_with(
-                run.font(),
-                run.size(),
+            let stroke = run
+                .stroke()
+                .map(|(style, paint)| (style.to_style(), repaint(resolved, sb, paint)));
+            sb.draw_text_run(&TextRun {
                 transform,
-                &paint,
-                &glyphs,
-                glyph_options,
-                run.text(),
-                &options(overprint),
-            )
+                options: glyph_options,
+                text: run.text(),
+                draw: options(overprint),
+                mode: run.mode(),
+                stroke: stroke.as_ref().map(|(style, paint)| (style, paint)),
+                ..TextRun::new(run.font(), run.size(), &paint, &glyphs)
+            })
             .expect("glyphs");
         }
         DrawItem::Image {
@@ -121,9 +123,19 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             .draw_image(image, transform, sampling, alpha)
             .expect("image"),
         DrawItem::BeginLayer {
-            blend, alpha, clip, ..
+            blend,
+            alpha,
+            isolated,
+            knockout,
+            clip,
+            ..
         } => {
             let (transform, path) = match clip.own() {
+                // The builder finds the runs again, being the same ones.
+                Some(ClipElement::Text(_)) => {
+                    sb.push_text_clip().expect("text clip");
+                    return;
+                }
                 None => (Affine::IDENTITY, None),
                 Some(ClipElement::Rect(rect)) => (
                     Affine::IDENTITY,
@@ -131,7 +143,13 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 ),
                 Some(ClipElement::Path { path, transform }) => (transform, Some(path.to_path())),
             };
-            sb.push_layer(blend, alpha, transform, path.as_ref())
+            let options = otf_2d_engine_scene::LayerOptions {
+                blend,
+                alpha,
+                isolated,
+                knockout,
+            };
+            sb.push_layer_with(&options, transform, path.as_ref())
                 .expect("layer");
         }
         DrawItem::EndLayer { .. } => sb.pop_layer().expect("pop layer"),
@@ -202,6 +220,27 @@ fn repaint(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, paint: Paint
                 .intern_transform(resolved.transform(transform))
                 .expect("transform"),
         },
+        Paint::Pattern {
+            pattern,
+            transform,
+            color,
+        } => {
+            let scene = resolved.scene();
+            let tiling = scene.pattern(pattern).expect("a pattern");
+            let mut resolver = Resolver::new();
+            let content = resolver.resolve_pattern(scene, pattern, &keep_everything());
+            sb.push_pattern(&tiling).expect("pattern");
+            for item in content.items() {
+                rebuild_item(&content, sb, item);
+            }
+            Paint::Pattern {
+                pattern: sb.pop_pattern().expect("the content nests"),
+                transform: sb
+                    .intern_transform(resolved.transform(transform))
+                    .expect("transform"),
+                color: color.map(|color| recolor(resolved, sb, color)),
+            }
+        }
     }
 }
 
@@ -278,7 +317,7 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     let options = run.options();
                     write!(
                         out,
-                        "glyphs {:?} {} {glyphs:?} {} {} {:?} {:?} {transform:?} {} {} {overprint:?}",
+                        "glyphs {:?} {} {glyphs:?} {} {} {:?} {:?} {transform:?} {} {} {overprint:?} {:?} {:?}",
                         run.font(),
                         run.size(),
                         options.synthetic_bold,
@@ -286,7 +325,12 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                         run.variations(),
                         run.text(),
                         paint_text(resolved, paint),
-                        clip_text(clip)
+                        clip_text(clip),
+                        run.mode(),
+                        run.stroke().map(|(style, paint)| (
+                            style.to_style(),
+                            paint_text(resolved, paint)
+                        ))
                     )
                 }
                 DrawItem::Image {
@@ -304,11 +348,14 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     layer,
                     blend,
                     alpha,
+                    mixes,
+                    isolated,
+                    knockout,
                     clip,
                     bounds,
                 } => write!(
                     out,
-                    "[ {layer} {blend:?} {alpha} {} {bounds:?}",
+                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {} {bounds:?}",
                     clip_text(clip)
                 ),
                 DrawItem::EndLayer { layer } => write!(out, "] {layer}"),
@@ -373,6 +420,22 @@ fn paint_text(resolved: &ResolvedScene<'_>, paint: Paint) -> String {
             "image({image:?},{sampling:?},{:?})",
             resolved.transform(transform)
         ),
+        Paint::Pattern {
+            pattern,
+            transform,
+            color: c,
+        } => {
+            let scene = resolved.scene();
+            let mut resolver = Resolver::new();
+            let content = resolver.resolve_pattern(scene, pattern, &keep_everything());
+            format!(
+                "pattern({:?},{:?},{:?},{:?})",
+                scene.pattern(pattern),
+                resolved.transform(transform),
+                c.map(color),
+                canonical(&content)
+            )
+        }
     }
 }
 
@@ -384,6 +447,16 @@ fn clip_text(clip: ClipView<'_>) -> String {
             ClipElement::Path { path, transform } => {
                 let elements: Vec<_> = path.elements().collect();
                 format!("path{elements:?}@{transform:?}")
+            }
+            ClipElement::Text(text) => {
+                let runs: Vec<_> = text
+                    .runs()
+                    .map(|(run, transform)| {
+                        let glyphs: Vec<_> = run.glyphs().collect();
+                        format!("{:?}{glyphs:?}{:?}@{transform:?}", run.font(), run.mode())
+                    })
+                    .collect();
+                format!("text{runs:?}")
             }
         })
         .collect();

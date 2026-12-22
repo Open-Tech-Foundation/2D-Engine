@@ -23,7 +23,10 @@ use otf_2d_engine_raster::{
     Binner, Flattener, GlyphOutlines, ImageView, PixelFormat, RawPath, RenderError, RenderParams,
     RenderStats, Segment, Striper, Strips, StrokeSpec, SurfaceSize, TileGeometry, clip_segments,
 };
-use otf_2d_engine_scene::{Cap, FillRule, FontIdentity, FontRef, GlyphRunDesc, Join, Scene};
+use otf_2d_engine_scene::{
+    Cap, ClipRunDesc, FillRule, FontIdentity, FontRef, GlyphRunDesc, Join, Scene, TextRenderMode,
+    TransformRef,
+};
 
 /// Glyphs whose bitmap would be wider or taller than this many pixels are
 /// rasterized straight into the run, clipped to it, and never cached: one
@@ -158,6 +161,10 @@ pub(crate) struct Text {
     placed: Vec<Placed>,
     /// The run's coverage, before it becomes strips.
     run: Vec<u8>,
+    /// The coverage of a text clip's runs together (D-106).
+    clip: Vec<u8>,
+    /// A run's outlines in its own space, to stroke (D-106).
+    pub(crate) stroke_path: RawPath,
     pub(crate) striper: Striper,
 }
 
@@ -194,6 +201,9 @@ impl Text {
             + self.scratch.capacity()
             + self.placed.capacity() * core::mem::size_of::<Placed>()
             + self.run.capacity()
+            + self.clip.capacity()
+            + self.stroke_path.verbs.capacity()
+            + self.stroke_path.points.capacity() * 8
             + self.striper.memory_usage()
     }
 
@@ -253,6 +263,12 @@ impl Text {
         self.color_cache.0.begin_frame();
         let render = self.render;
         for desc in scene.glyph_runs() {
+            // Text that is never drawn needs no font: that of a scanned
+            // page often has no outlines at all (D-106).
+            if desc.mode == TextRenderMode::Invisible as u32 {
+                self.run_faces.push(u32::MAX);
+                continue;
+            }
             let font_ref = FontRef::new(desc.font);
             let font = params
                 .fonts
@@ -694,6 +710,154 @@ impl Text {
         })
     }
 
+    /// Builds the outlines of run `run`, in the run's own space, for a
+    /// stroke to follow (D-106). `transform` takes that space to pixels.
+    /// Each glyph stands where its fill does, snapped alike (D-93), so a
+    /// stroke never slides off the fill it goes with. False when there is
+    /// nothing to stroke.
+    pub(crate) fn outline_run(
+        &mut self,
+        scene: &Scene,
+        run: usize,
+        transform: Affine,
+        stats: &mut RenderStats,
+    ) -> bool {
+        self.stroke_path.clear();
+        let (Some(desc), Some(&face)) = (scene.glyph_runs().get(run), self.run_faces.get(run))
+        else {
+            return false;
+        };
+        let Some(face) = self.faces.get(face as usize) else {
+            return false;
+        };
+        // A run flattened to nothing has no area to stroke either.
+        let Some(back) = transform.inverse() else {
+            return false;
+        };
+        let scale = f64::from(desc.size) / f64::from(face.outlines.units_per_em());
+        let skew = f64::from(desc.synthetic_skew);
+        for glyph in scene.run_glyphs(desc) {
+            let origin = transform * Point::new(f64::from(glyph.x), f64::from(glyph.y));
+            if !(origin.x.is_finite() && origin.y.is_finite()) {
+                stats.glyphs_skipped += 1;
+                continue;
+            }
+            if origin.x.abs() > FAR || origin.y.abs() > FAR {
+                continue;
+            }
+            let at =
+                back * Point::new((origin.x * SUBPIXELS).round() / SUBPIXELS, origin.y.round());
+            let place = Affine::new([scale, 0.0, scale * skew, -scale, at.x, at.y]);
+            let (verbs, points) = (self.stroke_path.verbs.len(), self.stroke_path.points.len());
+            let whole = face
+                .outlines
+                .outline(glyph.id, place, &mut self.stroke_path)
+                .is_ok_and(|found| found);
+            if !whole {
+                self.stroke_path.verbs.truncate(verbs);
+                self.stroke_path.points.truncate(points);
+                stats.glyphs_skipped += 1;
+            }
+        }
+        !self.stroke_path.verbs.is_empty()
+    }
+
+    /// The strips of a text clip (D-106): the union of what `runs` cover of
+    /// `rect`, which lies on whole pixels, each drawn through its own
+    /// transform and then `after`. A colour glyph covers what it paints.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn clip_strips(
+        &mut self,
+        scene: &Scene,
+        runs: &[ClipRunDesc],
+        after: Affine,
+        rect: Rect,
+        params: &RenderParams<'_>,
+        surface: SurfaceSize,
+        raster: &mut Raster<'_>,
+        stats: &mut RenderStats,
+    ) -> Strips<'_> {
+        let (left, top) = (rect.x0 as i64, rect.y0 as i64);
+        let (width, height) = (rect.width() as usize, rect.height() as usize);
+        self.clip.clear();
+        self.clip.resize(width * height, 0);
+        let black = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for clip in runs {
+            let transform = scene
+                .transform(TransformRef::new(clip.transform))
+                .then(after);
+            let covered = self.coverage(
+                scene,
+                clip.run as usize,
+                transform,
+                rect,
+                black,
+                params,
+                raster,
+                stats,
+            );
+            if let Some(covered) = covered {
+                let (w, h) = (covered.width as usize, covered.height as usize);
+                let (x, y) = (
+                    (i64::from(covered.x) - left) as usize,
+                    (i64::from(covered.y) - top) as usize,
+                );
+                for row in 0..h {
+                    let to = (y + row) * width + x;
+                    let (Some(to), Some(from)) = (
+                        self.clip.get_mut(to..to + w),
+                        self.run.get(row * w..row * w + w),
+                    ) else {
+                        continue;
+                    };
+                    for (to, &from) in to.iter_mut().zip(from) {
+                        *to = to.saturating_add(from);
+                    }
+                }
+            }
+            for placed in &self.color_placed {
+                let Some((pixels, stride)) =
+                    color_pixels(&self.color_cache, &self.color_scratch, placed)
+                else {
+                    continue;
+                };
+                let (x0, x1) = (
+                    placed.x.max(left),
+                    (placed.x + i64::from(placed.width)).min(left + width as i64),
+                );
+                let (y0, y1) = (
+                    placed.y.max(top),
+                    (placed.y + i64::from(placed.height)).min(top + height as i64),
+                );
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let from = (y - placed.y) as usize * stride + (x - placed.x) as usize * 4;
+                        let to = (y - top) as usize * width + (x - left) as usize;
+                        if let (Some(to), Some(&alpha)) =
+                            (self.clip.get_mut(to), pixels.get(from + 3))
+                        {
+                            *to = to.saturating_add(alpha);
+                        }
+                    }
+                }
+            }
+        }
+        self.striper.from_bitmap(
+            &self.clip,
+            rect.x0 as u32,
+            rect.y0 as u32,
+            width as u32,
+            height as u32,
+            params.tile,
+            surface,
+        )
+    }
+
     /// The run buffer and the striper that turns it into strips, borrowed
     /// together.
     pub(crate) fn run_and_striper(&mut self) -> (&[u8], &mut Striper) {
@@ -741,27 +905,31 @@ impl Text {
             color_scratch,
             ..
         } = self;
-        let view = match placed.source {
-            Source::Cache(key) => {
-                let (_, pixels) = color_cache.0.coverage(&key)?;
-                let (bytes, stride) = pixels.parts();
-                ImageView {
-                    pixels: bytes,
-                    width,
-                    height,
-                    stride,
-                    format: PixelFormat::Rgba8Premul,
-                }
-            }
-            Source::Scratch(offset) => ImageView::new(
-                color_scratch.get(offset..offset + width as usize * height as usize * 4)?,
-                width,
-                height,
-                PixelFormat::Rgba8Premul,
-            ),
+        let (pixels, stride) = color_pixels(color_cache, color_scratch, &placed)?;
+        let view = ImageView {
+            pixels,
+            width,
+            height,
+            stride,
+            format: PixelFormat::Rgba8Premul,
         };
         let strips = striper.from_bitmap(&ones[..len], x0 as u32, y0 as u32, w, h, tile, surface);
         Some((strips, view, (placed.x, placed.y)))
+    }
+}
+
+/// A placed colour glyph's RGBA, and the bytes from one row to the next.
+fn color_pixels<'a>(
+    cache: &'a ColorCache,
+    scratch: &'a [u8],
+    placed: &Placed,
+) -> Option<(&'a [u8], usize)> {
+    let (width, height) = (placed.width as usize, placed.height as usize);
+    match placed.source {
+        Source::Cache(key) => Some(cache.0.coverage(&key)?.1.parts()),
+        Source::Scratch(offset) => {
+            Some((scratch.get(offset..offset + width * height * 4)?, width * 4))
+        }
     }
 }
 

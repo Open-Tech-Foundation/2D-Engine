@@ -26,7 +26,9 @@
 mod dispatch;
 mod float;
 mod gradient;
+mod group;
 mod image;
+mod pattern;
 mod tables;
 
 #[cfg(target_arch = "x86_64")]
@@ -37,10 +39,12 @@ use otf_2d_engine_color::Color;
 pub use dispatch::Simd;
 pub use float::{
     FloatSolid, composite_layer_f32, encode_f32, encode_f32_in, float_pixel_at,
-    render_gradient_f32, render_image_f32, render_shadow_f32, render_solid_f32,
+    render_gradient_f32, render_image_f32, render_pattern_f32, render_shadow_f32, render_solid_f32,
 };
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
+pub use group::{GroupComposite, composite_group, decode_premul};
 pub use image::{ImageEdge, ImagePaint};
+pub use pattern::{MAX_PATTERN_CELL_BYTES, PatternCell, PatternPaint};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 
 use crate::mask::{CoverageMask, mul_coverage};
@@ -289,6 +293,25 @@ pub fn render_image(
     render_per_pixel(target, strips, paint, mask, tables, simd, pool)
 }
 
+/// Composites a tiling pattern through `strips` into `target` (D-105), under
+/// `mask` when the draw has a non-rectangular clip. `paint` was made for
+/// `target`'s format; for another, nothing is drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_pattern(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &PatternPaint<'_>,
+    mask: Option<&CoverageMask>,
+    tables: &FineTables,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    if paint.format() != target.format() || target.format().is_float() {
+        return FineStats::default();
+    }
+    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+}
+
 /// Composites a layer's pixels down onto `target` with group opacity (Doc 01
 /// stage 7, T3.7, D-86).
 ///
@@ -405,6 +428,13 @@ impl PixelSource for ImagePaint<'_> {
     #[inline]
     fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
         ImagePaint::levels_at(self, x, y, tables)
+    }
+}
+
+impl PixelSource for PatternPaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
+        PatternPaint::levels_at(self, x, y, tables)
     }
 }
 

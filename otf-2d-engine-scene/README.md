@@ -59,7 +59,7 @@ for item in resolved.items() {
 ## What is in it
 
 - `Scene` and `SceneBuilder`: fills, strokes with dashes, glyph runs with
-  their source text, images, nested layers and clips, gradients, CMYK and
+  their source text and PDF's text render modes, images, nested layers and clips, gradients, CMYK and
   spot colours with overprint, and content tags for accessibility
 - `Resolver` (stage 2): absolute transforms, collapsed clips, culling and
   damage

@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size};
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join,
-    Paint, PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene,
-    SceneUnit, StrokeView, VectorBackend, VectorParams,
+    BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef,
+    Items, Join, Paint, PaintColor, PathView, PatternRef, ResolveParams, ResolvedScene, Resolver,
+    Sampling, Scene, SceneUnit, StrokeView, Tiling, TransformRef, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -152,11 +152,14 @@ impl VectorBackend for SvgWriter<'_> {
             defs: String::new(),
             body: String::new(),
             gradients: HashMap::new(),
+            patterns: Vec::new(),
+            stencil: None,
             faces: Vec::new(),
             item: 0,
         };
-        for item in resolved.items() {
-            doc.item(item)?;
+        let mut items = resolved.items();
+        while let Some(item) = items.next() {
+            doc.item(item, &items)?;
             doc.item += 1;
         }
 
@@ -189,6 +192,51 @@ impl VectorBackend for SvgWriter<'_> {
     }
 }
 
+/// Whether a knockout layer, whose content is what `items` gives next,
+/// looks the same as an ordinary one: when every element after the first is
+/// opaque wherever it lies, painting over is replacing. Elements that are
+/// layers, and images, whose alpha the scene does not know, are only ever
+/// first.
+fn paints_over_exactly(resolved: &ResolvedScene<'_>, items: Items<'_>) -> bool {
+    let opaque = |paint: &Paint| match *paint {
+        Paint::Solid(_) => paint.is_opaque(),
+        Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => resolved
+            .stops(stops)
+            .all(|stop| Paint::Solid(stop.color).is_opaque()),
+        _ => false,
+    };
+    let (mut depth, mut elements) = (0usize, 0usize);
+    for item in items {
+        let layer = matches!(item, DrawItem::BeginLayer { .. });
+        match &item {
+            DrawItem::EndLayer { .. } if depth == 0 => return true,
+            DrawItem::EndLayer { .. } => depth -= 1,
+            DrawItem::BeginTag { .. } | DrawItem::EndTag => {}
+            DrawItem::Glyphs { run, .. } if !run.mode().fills() && !run.mode().strokes() => {}
+            _ => {
+                if depth == 0 {
+                    elements += 1;
+                    let plain = match &item {
+                        DrawItem::Glyphs { run, paint, .. } => {
+                            (!run.mode().fills() || opaque(paint))
+                                && run.stroke().is_none_or(|(_, paint)| opaque(&paint))
+                        }
+                        DrawItem::Fill { paint, .. }
+                        | DrawItem::Stroke { paint, .. }
+                        | DrawItem::Shadow { paint, .. } => opaque(paint),
+                        _ => false,
+                    };
+                    if elements > 1 && !plain {
+                        return false;
+                    }
+                }
+                depth += usize::from(layer);
+            }
+        }
+    }
+    true
+}
+
 /// Every content tag's ID, checked: an XML name, and used once.
 fn tag_ids(resolved: &ResolvedScene<'_>) -> Result<HashSet<String>, SvgError> {
     let mut ids = HashSet::new();
@@ -215,6 +263,11 @@ struct Document<'r, 'o> {
     body: String,
     /// Each gradient written, by its definition, so a repeat shares it.
     gradients: HashMap<String, String>,
+    /// Each pattern written, with its placing and colour, and its ID.
+    patterns: Vec<(Paint, String)>,
+    /// The colour every solid paint takes, inside an uncoloured pattern
+    /// (D-105): its hex, and the alpha the paint's own scales.
+    stencil: Option<(String, f32)>,
     /// Fonts at a variation point, resolved once per write.
     faces: Vec<(FontRef, Vec<u32>, Outlines)>,
     /// Which item is being written, for errors.
@@ -240,7 +293,8 @@ impl Document<'_, '_> {
         }
     }
 
-    fn item(&mut self, item: DrawItem<'_>) -> Result<(), SvgError> {
+    /// Writes `item`; `rest` gives the items after it.
+    fn item(&mut self, item: DrawItem<'_>, rest: &Items<'_>) -> Result<(), SvgError> {
         match item {
             DrawItem::Fill {
                 rule,
@@ -298,8 +352,20 @@ impl Document<'_, '_> {
                 overprint,
                 ..
             } => {
+                // A run that only clips, or stands for its text, draws
+                // nothing (D-106); the clip is written with its layer.
+                let mode = run.mode();
+                if !mode.fills() && !mode.strokes() {
+                    return Ok(());
+                }
                 if overprint.is_some() {
                     return Err(self.refuse(Unsupported::Overprint));
+                }
+                let stroke = run.stroke().filter(|(style, _)| style.width() > 0.0);
+                if let Some((style, _)) = &stroke
+                    && !style.width().is_finite()
+                {
+                    return Err(self.refuse(Unsupported::NonFinite));
                 }
                 let face = self.face(run.font(), run.variations())?;
                 let mut d = String::new();
@@ -307,25 +373,35 @@ impl Document<'_, '_> {
                 if d.is_empty() {
                     return Ok(());
                 }
-                let mut attrs = String::new();
-                self.transform(&mut attrs, transform)?;
-                self.paint(&mut attrs, "fill", &paint)?;
-                // Synthetic bold widens every stem by a stroke of the run's
-                // paint, round-joined, as the renderer does (D-94).
-                let bold = run.options().synthetic_bold;
-                if !bold.is_finite() {
-                    return Err(self.refuse(Unsupported::NonFinite));
+                let mut place = String::new();
+                self.transform(&mut place, transform)?;
+                if mode.fills() {
+                    let mut attrs = place.clone();
+                    self.paint(&mut attrs, "fill", &paint)?;
+                    // Synthetic bold widens every stem by a stroke of the run's
+                    // paint, round-joined, as the renderer does (D-94).
+                    let bold = run.options().synthetic_bold;
+                    if !bold.is_finite() {
+                        return Err(self.refuse(Unsupported::NonFinite));
+                    }
+                    if bold > 0.0 {
+                        let width = f64::from(bold.min(1.0)) * f64::from(run.size());
+                        self.paint(&mut attrs, "stroke", &paint)?;
+                        let _ = write!(
+                            attrs,
+                            " stroke-width=\"{}\" stroke-linejoin=\"round\"",
+                            num(width, COORD_PLACES)
+                        );
+                    }
+                    let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
                 }
-                if bold > 0.0 {
-                    let width = f64::from(bold.min(1.0)) * f64::from(run.size());
-                    self.paint(&mut attrs, "stroke", &paint)?;
-                    let _ = write!(
-                        attrs,
-                        " stroke-width=\"{}\" stroke-linejoin=\"round\"",
-                        num(width, COORD_PLACES)
-                    );
+                if let Some((style, paint)) = &stroke {
+                    let mut attrs = place;
+                    attrs.push_str(" fill=\"none\"");
+                    self.paint(&mut attrs, "stroke", paint)?;
+                    self.stroke_style(&mut attrs, style)?;
+                    let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
                 }
-                let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
             }
             DrawItem::Image {
                 image,
@@ -360,10 +436,16 @@ impl Document<'_, '_> {
                 self.body.push_str("\"/>\n");
             }
             DrawItem::BeginLayer {
-                blend, alpha, clip, ..
+                blend,
+                alpha,
+                clip,
+                mixes,
+                isolated,
+                knockout,
+                ..
             } => {
-                if blend != BlendMode::SrcOver {
-                    return Err(self.refuse(Unsupported::BlendMode));
+                if knockout && !paints_over_exactly(self.resolved, rest.clone()) {
+                    return Err(self.refuse(Unsupported::Knockout));
                 }
                 if !alpha.is_finite() {
                     return Err(self.refuse(Unsupported::NonFinite));
@@ -374,6 +456,25 @@ impl Document<'_, '_> {
                 }
                 if alpha < 1.0 {
                     let _ = write!(attrs, " opacity=\"{}\"", num(f64::from(alpha.max(0.0)), 4));
+                }
+                // SVG isolates a group with any of these from what is
+                // beneath it, so a blend inside would stop at the group.
+                let closes = !attrs.is_empty() || blend != BlendMode::SrcOver;
+                if mixes && !isolated && closes {
+                    return Err(self.refuse(Unsupported::BlendThroughGroup));
+                }
+                let mut style = String::new();
+                if blend != BlendMode::SrcOver {
+                    let _ = write!(style, "mix-blend-mode:{}", blend.css_name());
+                }
+                if isolated {
+                    if !style.is_empty() {
+                        style.push(';');
+                    }
+                    style.push_str("isolation:isolate");
+                }
+                if !style.is_empty() {
+                    let _ = write!(attrs, " style=\"{style}\"");
                 }
                 let _ = writeln!(self.body, "<g{attrs}>");
             }
@@ -510,7 +611,11 @@ impl Document<'_, '_> {
     fn paint(&mut self, attrs: &mut String, property: &str, paint: &Paint) -> Result<(), SvgError> {
         match *paint {
             Paint::Solid(color) => {
-                let (hex, alpha) = color_of(color);
+                let (mut hex, mut alpha) = color_of(color);
+                if let Some((color, scale)) = &self.stencil {
+                    hex.clone_from(color);
+                    alpha *= scale;
+                }
                 let _ = write!(attrs, " {property}=\"{hex}\"");
                 if alpha < 1.0 {
                     let _ = write!(
@@ -590,6 +695,14 @@ impl Document<'_, '_> {
                 let id = self.gradient(def);
                 let _ = write!(attrs, " {property}=\"url(#{id})\"");
             }
+            Paint::Pattern {
+                pattern,
+                transform,
+                color,
+            } => {
+                let id = self.pattern(paint, pattern, transform, color)?;
+                let _ = write!(attrs, " {property}=\"url(#{id})\"");
+            }
             Paint::Image { .. } => return Err(self.refuse(Unsupported::ImagePaint)),
         }
         Ok(())
@@ -642,6 +755,126 @@ impl Document<'_, '_> {
                     premultiplied_lerp(color, next, t),
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// The ID of a tiling pattern as `paint` places it (D-105), defining it
+    /// on first use.
+    ///
+    /// SVG shows a `<pattern>`'s box alone, one step wide, so tiles that
+    /// overlap are written once for each step they reach over, and a tile
+    /// narrower than its step under a clip.
+    fn pattern(
+        &mut self,
+        paint: &Paint,
+        pattern: PatternRef,
+        transform: TransformRef,
+        color: Option<PaintColor>,
+    ) -> Result<String, SvgError> {
+        if let Some((_, id)) = self.patterns.iter().find(|(held, _)| held == paint) {
+            return Ok(id.clone());
+        }
+        let scene = self.resolved.scene();
+        let Some(tiling) = scene.pattern(pattern).filter(Tiling::is_valid) else {
+            return Err(self.refuse(Unsupported::NonFinite));
+        };
+        let rect = tiling.rect;
+        let mut open = String::new();
+        let _ = write!(
+            open,
+            "<pattern id=\"{{id}}\" patternUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+             width=\"{}\" height=\"{}\"",
+            num(rect.x0, COORD_PLACES),
+            num(rect.y0, COORD_PLACES),
+            num(tiling.x_step, COORD_PLACES),
+            num(tiling.y_step, COORD_PLACES),
+        );
+        let mut placed = String::new();
+        self.transform(&mut placed, scene.transform(transform))?;
+        open.push_str(&placed.replacen(" transform=", " patternTransform=", 1));
+
+        let mut resolver = Resolver::new();
+        let params = ResolveParams::new(rect).without_culling();
+        let content = resolver.resolve_pattern(scene, pattern, &params);
+        let mut inside = Document {
+            resolved: &content,
+            options: self.options,
+            taken: core::mem::take(&mut self.taken),
+            next_id: self.next_id,
+            defs: core::mem::take(&mut self.defs),
+            body: String::new(),
+            gradients: core::mem::take(&mut self.gradients),
+            patterns: core::mem::take(&mut self.patterns),
+            stencil: color.map(color_of),
+            faces: core::mem::take(&mut self.faces),
+            item: self.item,
+        };
+        let written = inside.content(content.items());
+        let Document {
+            taken,
+            next_id,
+            defs,
+            body,
+            gradients,
+            patterns,
+            faces,
+            ..
+        } = inside;
+        self.taken = taken;
+        self.next_id = next_id;
+        self.defs = defs;
+        self.gradients = gradients;
+        self.patterns = patterns;
+        self.faces = faces;
+        written?;
+
+        let clip = if rect.width() == tiling.x_step && rect.height() == tiling.y_step {
+            None
+        } else {
+            let id = self.fresh("c");
+            let _ = writeln!(
+                self.defs,
+                "<clipPath id=\"{id}\" clipPathUnits=\"userSpaceOnUse\">\
+                 <path d=\"{}\"/></clipPath>",
+                rect_data(rect)
+            );
+            Some(id)
+        };
+        let id = self.fresh("p");
+        self.defs.push_str(&open.replacen("{id}", &id, 1));
+        self.defs.push_str(">\n");
+        let (across, down) = tiling.overlap();
+        for row in (0..down).rev() {
+            for column in (0..across).rev() {
+                let Some(clip) = &clip else {
+                    self.defs.push_str(&body);
+                    continue;
+                };
+                self.defs.push_str("<g");
+                if (row, column) != (0, 0) {
+                    let _ = write!(
+                        self.defs,
+                        " transform=\"translate({} {})\"",
+                        num(-f64::from(column) * tiling.x_step, COORD_PLACES),
+                        num(-f64::from(row) * tiling.y_step, COORD_PLACES),
+                    );
+                }
+                let _ = writeln!(self.defs, " clip-path=\"url(#{clip})\">");
+                self.defs.push_str(&body);
+                self.defs.push_str("</g>\n");
+            }
+        }
+        self.defs.push_str("</pattern>\n");
+        self.patterns.push((*paint, id.clone()));
+        Ok(id)
+    }
+
+    /// Writes the items of a pattern, for errors all counted as the item
+    /// that paints with it.
+    fn content(&mut self, mut items: Items<'_>) -> Result<(), SvgError> {
+        while let Some(item) = items.next() {
+            self.item(item, &items)?;
         }
         Ok(())
     }
@@ -762,6 +995,24 @@ impl Document<'_, '_> {
                 let mut attrs = String::new();
                 self.transform(&mut attrs, transform)?;
                 format!("<path d=\"{}\"{attrs}/>", self.path_data(&path)?)
+            }
+            ClipElement::Text(text) => {
+                let mut shapes = String::new();
+                for (run, transform) in text.runs() {
+                    if run.options().synthetic_bold > 0.0 {
+                        return Err(self.refuse(Unsupported::BoldTextClip));
+                    }
+                    let face = self.face(run.font(), run.variations())?;
+                    let mut d = String::new();
+                    self.faces[face].2.write_run(&run, self.item, &mut d)?;
+                    if d.is_empty() {
+                        continue;
+                    }
+                    let mut attrs = String::new();
+                    self.transform(&mut attrs, transform)?;
+                    let _ = write!(shapes, "<path d=\"{d}\"{attrs}/>");
+                }
+                shapes
             }
         };
         let id = self.fresh("c");

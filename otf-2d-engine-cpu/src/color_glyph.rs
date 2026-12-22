@@ -23,7 +23,7 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_color::{BlendSpace, linear_to_srgb8, srgb_to_linear};
+use otf_2d_engine_color::{BlendMode, BlendSpace, blend_premul, linear_to_srgb8, srgb_to_linear};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_raster::otf_fonts_core::{
     Brush, ColorPainter, ColorStop, CompositeMode, Extend, FOREGROUND_COLOR, GlyphId,
@@ -807,136 +807,23 @@ pub(crate) fn composite(mode: CompositeMode, src: [f32; 4], dst: [f32; 4]) -> [f
         M::DestAtop => porter_duff(1.0 - da, sa),
         M::Xor => porter_duff(1.0 - da, 1.0 - sa),
         M::Plus => core::array::from_fn(|c| (src[c] + dst[c]).min(1.0)),
-        _ => {
-            // Blends: co = cs·(1 − ab) + cb·(1 − as) + as·ab·B(Cb, Cs), with
-            // Cs and Cb the unpremultiplied colours.
-            let unpremul = |p: [f32; 4]| -> [f32; 3] {
-                if p[3] > 0.0 {
-                    [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
-                } else {
-                    [0.0; 3]
-                }
-            };
-            let (cs, cb) = (unpremul(src), unpremul(dst));
-            let blended = blend(mode, cb, cs);
-            let mut out = [0.0; 4];
-            for c in 0..3 {
-                out[c] = src[c] * (1.0 - da) + dst[c] * (1.0 - sa) + sa * da * blended[c];
-            }
-            out[3] = sa + da - sa * da;
-            out
-        }
+        // The blends, by the formulas layers use (D-103).
+        M::Screen => blend_premul(BlendMode::Screen, src, dst),
+        M::Overlay => blend_premul(BlendMode::Overlay, src, dst),
+        M::Darken => blend_premul(BlendMode::Darken, src, dst),
+        M::Lighten => blend_premul(BlendMode::Lighten, src, dst),
+        M::ColorDodge => blend_premul(BlendMode::ColorDodge, src, dst),
+        M::ColorBurn => blend_premul(BlendMode::ColorBurn, src, dst),
+        M::HardLight => blend_premul(BlendMode::HardLight, src, dst),
+        M::SoftLight => blend_premul(BlendMode::SoftLight, src, dst),
+        M::Difference => blend_premul(BlendMode::Difference, src, dst),
+        M::Exclusion => blend_premul(BlendMode::Exclusion, src, dst),
+        M::Multiply => blend_premul(BlendMode::Multiply, src, dst),
+        M::HslHue => blend_premul(BlendMode::Hue, src, dst),
+        M::HslSaturation => blend_premul(BlendMode::Saturation, src, dst),
+        M::HslColor => blend_premul(BlendMode::Color, src, dst),
+        M::HslLuminosity => blend_premul(BlendMode::Luminosity, src, dst),
     }
-}
-
-/// `B(Cb, Cs)` for the separable and non-separable blend modes.
-fn blend(mode: CompositeMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
-    use CompositeMode as M;
-    let separable =
-        |f: fn(f32, f32) -> f32| -> [f32; 3] { core::array::from_fn(|c| f(cb[c], cs[c])) };
-    fn multiply(b: f32, s: f32) -> f32 {
-        b * s
-    }
-    fn screen(b: f32, s: f32) -> f32 {
-        b + s - b * s
-    }
-    fn hard_light(b: f32, s: f32) -> f32 {
-        if s <= 0.5 {
-            multiply(b, 2.0 * s)
-        } else {
-            screen(b, 2.0 * s - 1.0)
-        }
-    }
-    match mode {
-        M::Multiply => separable(multiply),
-        M::Screen => separable(screen),
-        M::Overlay => separable(|b, s| hard_light(s, b)),
-        M::Darken => separable(f32::min),
-        M::Lighten => separable(f32::max),
-        M::ColorDodge => separable(|b, s| {
-            if b == 0.0 {
-                0.0
-            } else if s >= 1.0 {
-                1.0
-            } else {
-                (b / (1.0 - s)).min(1.0)
-            }
-        }),
-        M::ColorBurn => separable(|b, s| {
-            if b >= 1.0 {
-                1.0
-            } else if s <= 0.0 {
-                0.0
-            } else {
-                1.0 - ((1.0 - b) / s).min(1.0)
-            }
-        }),
-        M::HardLight => separable(hard_light),
-        M::SoftLight => separable(|b, s| {
-            if s <= 0.5 {
-                b - (1.0 - 2.0 * s) * b * (1.0 - b)
-            } else {
-                let d = if b <= 0.25 {
-                    ((16.0 * b - 12.0) * b + 4.0) * b
-                } else {
-                    b.sqrt()
-                };
-                b + (2.0 * s - 1.0) * (d - b)
-            }
-        }),
-        M::Difference => separable(|b, s| (b - s).abs()),
-        M::Exclusion => separable(|b, s| b + s - 2.0 * b * s),
-        M::HslHue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
-        M::HslSaturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
-        M::HslColor => set_lum(cs, lum(cb)),
-        M::HslLuminosity => set_lum(cb, lum(cs)),
-        // Porter-Duff modes never reach here.
-        _ => cs,
-    }
-}
-
-fn lum(c: [f32; 3]) -> f32 {
-    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
-}
-
-fn clip_color(c: [f32; 3]) -> [f32; 3] {
-    let l = lum(c);
-    let n = c[0].min(c[1]).min(c[2]);
-    let x = c[0].max(c[1]).max(c[2]);
-    let mut out = c;
-    if n < 0.0 {
-        for v in &mut out {
-            *v = l + (*v - l) * l / (l - n);
-        }
-    }
-    if x > 1.0 {
-        for v in &mut out {
-            *v = l + (*v - l) * (1.0 - l) / (x - l);
-        }
-    }
-    out
-}
-
-fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
-    let d = l - lum(c);
-    clip_color([c[0] + d, c[1] + d, c[2] + d])
-}
-
-fn sat(c: [f32; 3]) -> f32 {
-    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
-}
-
-fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
-    // The spec's Cmax, Cmid, Cmin by index.
-    let mut order = [0usize, 1, 2];
-    order.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
-    let [min, mid, max] = order;
-    let mut out = [0.0; 3];
-    if c[max] > c[min] {
-        out[mid] = (c[mid] - c[min]) * s / (c[max] - c[min]);
-        out[max] = s;
-    }
-    out
 }
 
 #[cfg(test)]

@@ -58,17 +58,21 @@ Glyph runs need the fonts the scene names, lent with
 - Solid colours; CMYK and spot inks as their sRGB values
 - Compositing: SVG composites in sRGB, so a scene that declares `BlendSpace::Srgb` (D-100) is drawn by a viewer as the engine draws it. A linear-light scene, the engine's default, differs in a viewer wherever it is translucent: a layer's opacity, a translucent colour, an antialiased edge
 - Linear and radial gradients, with pad, repeat and reflect
+- Tiling patterns, as `<pattern>`
 - Clips, layers with opacity, and transforms
 - Images as `data:` URIs, their PNG or JPEG bytes passed through
 - Glyph runs as outline paths read from `otf-fonts-core`, synthetic bold
-  and skew included
+  and skew included; filled, stroked, as a clip, or left out when invisible
+- Layers as groups with their clip, opacity, `mix-blend-mode` and
+  `isolation`
 - Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
   clip to outside the box, or inside it for an inset shadow
 - Content tags as groups with an ID, a language and a `<title>`
 
-Refused with an error: blend modes, overprint, image paints, different
-start and end caps, a radial focal point outside its circle, colour
-glyphs, and a tag's structure role (unless told to leave roles out).
+Refused with an error: a blend mode reaching through a group that SVG
+isolates (one with an opacity, clip or blend mode), a knockout group with
+a translucent element, overprint, image paints, a clip to synthetic bold text, different start and end caps, a radial focal point outside its
+circle, colour glyphs, and a tag's structure role (unless told to leave roles out).
 
 The output is safe to embed: every value is escaped, and the document has
 no script, no event attribute and no external reference.

@@ -96,13 +96,22 @@ pub struct Style {
     pub opacity: f32,                  // 1.0 = opaque
     pub blend: BlendMode,              // default source-over
     pub transform: Transform,          // rotate / scale / translate about an origin
+    pub shadows: Vec<Shadow>,          // CSS box-shadow; Rect and Text only (D-102)
     pub overprint: Option<OverprintMode>, // print only (D-76); rendering ignores it
+}
+
+pub struct Shadow {                    // one shadow of a box-shadow list, CSS's meanings
+    pub offset_x: f32, pub offset_y: f32,
+    pub blur: f32, pub spread: f32,
+    pub color: Ink, pub inset: bool,
 }
 
 pub enum Fill {
     Color(Ink),
     Linear { from: Point, to: Point, stops: Vec<Stop>, extend: Extend },
     Radial { center: Point, radius: f32, stops: Vec<Stop>, extend: Extend },
+    /// A tile of steps, repeated (D-105); `color` for an uncoloured one.
+    Pattern { pattern: Arc<Pattern>, transform: Affine, color: Option<Ink> },
 }
 
 pub enum Ink {                         // also the colour of a gradient Stop
@@ -132,6 +141,7 @@ pub struct TextBox {
     pub background: Option<Fill>,      // label backgrounds (annotations)
     pub padding: f32,
     pub style: Style,                  // fill, stroke (outlined text), opacity, blend, transform
+    pub mode: Option<TextRenderMode>,  // PDF's Tr 0-7 (D-106); None: what style has
     pub tag: Option<Tag>,
 }
 
@@ -174,6 +184,7 @@ How steps map onto `SceneBuilder`:
 |---|---|
 | `Rect`, `Ellipse`, `Path` | `fill` and/or `stroke` with a `geom` path |
 | `Line` | `stroke` |
+| `shadows` on a `Rect` or `Text` | `box_shadow` per shadow, last first: outer ones before the fill or background, inset ones after it and before the stroke or text |
 | `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
 | `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
 | `Text` | One `otf-fonts-layout` `layout_spans` call with one span → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines |
@@ -192,7 +203,8 @@ fresh scene, or one another drawing built, takes it as it is.
 `steps[3].font.size: must be greater than 0`.
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
-(10,000 characters), path commands per path (100,000), stops per gradient (256).
+(10,000 characters), path commands per path (100,000), stops per gradient (256),
+shadows per box (64).
 Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
 each group opens at most one layer and one tag, and the step inside may open
 one more of each, so a drawing within the cap always fits the scene's
@@ -248,14 +260,49 @@ Each phase is part of TF.1 and lands with its golden cases.
 |---|---|---|---|
 | **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Done |
 | **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
-| **DA.3** | Blend modes beyond source-over | T6.3 | Later |
+| **DA.3** | Blend modes beyond source-over: all sixteen, on `Style.blend` and `Group.blend` | T6.3, TD.2 (D-103) | Done |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
-| **DA.5** | Shadows | T6.4 (blur) | Later |
+| **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
+| **DA.7** | Pattern fills: `Fill::Pattern`, coloured and uncoloured, on every fill and stroke | TD.4 (D-105) | Done |
+| **DA.8** | Text render modes: `TextBox.mode`, stroked, invisible and clipping text | TD.6 (D-106) | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.8 (2026-12-22)
+
+- **`TextBox::mode`** is an `Option`. `None` paints with what the style has:
+  its fill, its stroke, or both. A mode that needs a paint the style lacks
+  is a build error at `style.fill` or `style.stroke`
+  (`Problem::ModeNeeds`); a paint the mode leaves out is ignored.
+- **A clipping mode clips the steps after it**, to the end of the list it is
+  in: a group's, a pattern's or the drawing's. To end a clip sooner, put
+  the text and what it clips in a `Group`. Empty text clips nothing.
+- **It counts as nesting.** Each clip is a layer around the rest of its
+  list, so it counts one level of `Limits::depth`.
+- **Opacity and blend** are the text's, not the clip's: faded text still
+  clips fully. Invisible text keeps its source text at any opacity.
+- **Outlined text strokes the glyph run** instead of outline paths, so it
+  carries its source text, and its glyphs sit where filled ones do. Golden
+  `text_style` was regenerated for this: only its outlined word changed, by
+  less than half a pixel.
+
+### Settled while building DA.7 (2026-12-22)
+
+- **`Pattern`** is `{ x, y, width, height, x_step, y_step, uncolored, steps }`.
+  `Pattern::new(width, height, steps)` tiles edge to edge, and a `Pattern`
+  converts into a `Fill`.
+- It is held in an `Arc`: fills that share one share it in the scene, so an
+  uncoloured pattern in ten colours is encoded once.
+- `color` is required for an uncoloured pattern and refused for a coloured
+  one. An uncoloured pattern holds no gradient, pattern or image, and no
+  pattern holds a tag; each is a build error naming the step.
+- Its steps count towards `Limits::steps` once per fill that uses it, and it
+  nests like a group, at most two patterns deep.
+- How large a tile is in pixels depends on the render, so a tile over the
+  memory limit is the renderer's error, not `build`'s.
 
 ### Settled while building DA.1 (2026-12-08)
 
@@ -317,7 +364,7 @@ revisited before the crate is published.
 
 ### Settled while building DA.4 (2026-12-16)
 
-- **One layout path.** A text box is one `otf-fonts-layout` 0.7
+- **One layout path.** A text box is one `otf-fonts-layout` 0.8
   `layout_spans` call with one span over the whole text, in one style; the
   span's style is also the base. Typeset sets text through the same call.
 - **Fonts** arrive as an `otf-fonts-core` `Collection` in
@@ -512,8 +559,7 @@ changes raster output and needs a `tsr bench` first.
 
 ### Not yet expressible (known phases, not friction)
 
-Blend modes beyond source-over (DA.3), shadows (DA.5) and scene units are
-absent by plan. The gallery predates text and still stands in for it with
+Scene units are absent by plan. The gallery predates text and still stands in for it with
 rounded bars.
 
 ### Text, from first use (2026-12-16)
@@ -521,7 +567,7 @@ rounded bars.
 Written after the text goldens, `measure_text` and the text fuzz target
 (`tests/text.rs`).
 
-8. **`TextBox` has sixteen fields.** `TextBox::new` sets the defaults, and
+8. **`TextBox` has seventeen fields.** `TextBox::new` sets the defaults, and
    every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
    That reads well; a box with a width is common enough that
    `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.

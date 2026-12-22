@@ -15,9 +15,10 @@ use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
-    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId,
-    OverprintMode, Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene, SceneBuilder,
-    ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
+    NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver, Sampling, Scene,
+    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, TextRenderMode, TextRun,
+    Tiling, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -57,17 +58,25 @@ enum Op {
         /// Source text and cluster offsets, often deliberately wrong: offsets
         /// past the end, inside a multi-byte character, the wrong count.
         text: Option<(String, Vec<u32>)>,
+        /// A text render mode (D-106), and a stroke that may not go with it.
+        mode: u32,
+        stroke: Option<(StrokeSpec, PaintSpec)>,
     },
     Image {
         alpha: f32,
         transform: [f64; 6],
     },
     PushLayer {
+        blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         alpha: f32,
         transform: [f64; 6],
         clip: Option<PathSpec>,
     },
     PopLayer,
+    /// A layer clipped to the text before it (D-106).
+    PushTextClip,
     /// A box shadow (D-99): a box, radii, an offset, a blur and a spread,
     /// any of them invalid.
     Shadow {
@@ -86,6 +95,13 @@ enum Op {
     InternStops(Vec<(f32, [u8; 4])>),
     InternVariations(Vec<f32>),
     Node(Vec<Op>),
+    /// Begins a pattern (D-105): a box and steps, sometimes invalid.
+    PushPattern {
+        rect: [f64; 4],
+        step: [f64; 2],
+        uncolored: bool,
+    },
+    PopPattern,
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +126,11 @@ enum PaintSpec {
         stops: u32,
     },
     Image,
+    /// A pattern handle that may name nothing, coloured or not (D-105).
+    Pattern {
+        pattern: u32,
+        color: Option<[u8; 4]>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +196,11 @@ fn paint(spec: &PaintSpec) -> Paint {
             image: ImageRef::new(0),
             sampling: Sampling::Bilinear,
             transform: otf_2d_engine_scene::TransformRef::NONE,
+        },
+        PaintSpec::Pattern { pattern, color: c } => Paint::Pattern {
+            pattern: PatternRef::new(*pattern),
+            transform: otf_2d_engine_scene::TransformRef::NONE,
+            color: c.map(|c| color(c).into()),
         },
     }
 }
@@ -258,24 +284,27 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             glyphs,
             variations,
             text,
+            mode,
+            stroke: outline,
         } => {
+            let mode = TextRenderMode::from_u32(*mode).expect("a mode");
+            let outline = outline.as_ref().map(|(s, p)| (stroke(s), paint(p)));
             let glyphs: Vec<Glyph> = glyphs
                 .iter()
                 .map(|&(id, x, y)| Glyph::new(id, x, y))
                 .collect();
-            sb.draw_glyphs(
-                FontRef::new(0),
-                *size,
-                Affine::IDENTITY,
-                &Paint::hex(0xffffffff),
-                &glyphs,
-                GlyphOptions {
+            sb.draw_text_run(&TextRun {
+                options: GlyphOptions {
                     variations: VariationsRef::new(*variations),
                     ..GlyphOptions::default()
                 },
-                text.as_ref()
+                text: text
+                    .as_ref()
                     .map(|(text, clusters)| SourceText::with_clusters(text, clusters)),
-            )
+                mode,
+                stroke: outline.as_ref().map(|(style, paint)| (style, paint)),
+                ..TextRun::new(FontRef::new(0), *size, &Paint::hex(0xffffffff), &glyphs)
+            })
         }
         Op::Image { alpha, transform } => sb.draw_image(
             ImageRef::new(0),
@@ -284,19 +313,31 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             *alpha,
         ),
         Op::PushLayer {
+            blend,
+            group,
             alpha,
             transform,
             clip,
         } => {
             let clip = clip.as_ref().map(build_path);
-            sb.push_layer(
-                BlendMode::SrcOver,
-                *alpha,
+            sb.push_layer_with(
+                &LayerOptions {
+                    blend: *blend,
+                    alpha: *alpha,
+                    isolated: group.0,
+                    knockout: group.1,
+                },
                 Affine::new(*transform),
                 clip.as_ref(),
             )
         }
         Op::PopLayer => sb.pop_layer(),
+        Op::PushTextClip => {
+            let runs = sb.scene().clip_runs().len();
+            let result = sb.push_text_clip();
+            assert_eq!(result.is_ok(), sb.scene().clip_runs().len() > runs);
+            result
+        }
         Op::Shadow {
             rect,
             radii,
@@ -341,6 +382,19 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             })
         }
         Op::PopTag => sb.pop_tag(),
+        Op::PushPattern {
+            rect: [x, y, width, height],
+            step: [x_step, y_step],
+            uncolored,
+        } => sb.push_pattern(&Tiling {
+            rect: Rect::new(*x, *y, x + width, y + height),
+            x_step: *x_step,
+            y_step: *y_step,
+            uncolored: *uncolored,
+        }),
+        Op::PopPattern => sb.pop_pattern().map(|pattern| {
+            assert!(sb.scene().pattern(pattern).is_some_and(|t| t.is_valid()));
+        }),
         Op::InternStops(stops) => {
             let stops: Vec<ColorStop> = stops
                 .iter()
@@ -405,6 +459,8 @@ fn arb_paint() -> impl Strategy<Value = PaintSpec> {
                 stops
             }),
         Just(PaintSpec::Image),
+        (0u32..4, prop::option::of(any::<[u8; 4]>()))
+            .prop_map(|(pattern, color)| PaintSpec::Pattern { pattern, color }),
     ]
 }
 
@@ -415,6 +471,14 @@ fn arb_stroke() -> impl Strategy<Value = StrokeSpec> {
         prop::option::of((prop::collection::vec(arb_f32(), 0..4), arb_f32())),
     )
         .prop_map(|(width, miter, dash)| StrokeSpec { width, miter, dash })
+}
+
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
@@ -453,22 +517,54 @@ fn arb_op() -> impl Strategy<Value = Op> {
             prop::option::of((
                 "[a-zதமிழ்हिंदीعربي]{0,8}",
                 prop::collection::vec(0u32..24, 0..6)
-            ))
+            )),
+            0u32..8,
+            prop::option::of((arb_stroke(), arb_paint()))
         )
-            .prop_map(|(size, glyphs, variations, text)| Op::Glyphs {
-                size,
-                glyphs,
-                variations,
-                text
-            }),
+            .prop_map(
+                |(size, glyphs, variations, text, mode, stroke)| Op::Glyphs {
+                    size,
+                    glyphs,
+                    variations,
+                    text,
+                    mode,
+                    stroke
+                }
+            ),
+        // Short, sound runs, so that clips have something to clip to.
+        (0u32..8, 0.5f32..4.0).prop_map(|(mode, width)| Op::Glyphs {
+            size: 12.0,
+            glyphs: vec![(1, 0.0, 0.0)],
+            variations: 0,
+            text: None,
+            mode,
+            stroke: TextRenderMode::from_u32(mode)
+                .is_some_and(TextRenderMode::strokes)
+                .then(|| {
+                    let style = StrokeSpec {
+                        width,
+                        miter: None,
+                        dash: None,
+                    };
+                    (style, PaintSpec::Solid([1, 2, 3, 255]))
+                }),
+        }),
+        Just(Op::PushTextClip),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
-        (arb_f32(), arb_affine(), prop::option::of(arb_path())).prop_map(
-            |(alpha, transform, clip)| Op::PushLayer {
+        (
+            blend(),
+            any::<(bool, bool)>(),
+            arb_f32(),
+            arb_affine(),
+            prop::option::of(arb_path())
+        )
+            .prop_map(|(blend, group, alpha, transform, clip)| Op::PushLayer {
+                blend,
+                group,
                 alpha,
                 transform,
                 clip
-            }
-        ),
+            }),
         Just(Op::PopLayer),
         (
             (
@@ -492,6 +588,17 @@ fn arb_op() -> impl Strategy<Value = Op> {
             ),
         prop::array::uniform4(prop::option::of(any::<u8>())).prop_map(Op::PushTag),
         Just(Op::PopTag),
+        (
+            prop::array::uniform4(prop_oneof![9 => 1.0..30.0f64, 1 => any::<f64>()]),
+            prop::array::uniform2(prop_oneof![9 => 4.0..30.0f64, 1 => any::<f64>()]),
+            any::<bool>()
+        )
+            .prop_map(|(rect, step, uncolored)| Op::PushPattern {
+                rect,
+                step,
+                uncolored
+            }),
+        Just(Op::PopPattern),
         prop::collection::vec((arb_f32(), any::<[u8; 4]>()), 0..4).prop_map(Op::InternStops),
         prop::collection::vec(arb_f32(), 0..4).prop_map(Op::InternVariations),
     ];
@@ -520,16 +627,20 @@ fn assert_sound(scene: &Scene) {
     for layer in scene.layers() {
         assert_ne!(layer.pop_tag, NO_REF, "a layer was left open");
     }
-    // Layers and content tags nest strictly, each closing its own opening.
+    // Layers, content tags and patterns nest strictly, each closing its own opening.
     let mut open: Vec<(u8, u32)> = Vec::new();
     for tag in scene.tags() {
         match DrawKind::from_u8(tag.kind) {
-            Some(DrawKind::PushLayer) | Some(DrawKind::BeginTag) => {
+            Some(DrawKind::PushLayer | DrawKind::BeginTag | DrawKind::BeginPattern) => {
                 open.push((tag.kind, tag.payload))
             }
             Some(DrawKind::PopLayer) => {
                 assert_eq!(open.pop(), Some((DrawKind::PushLayer.to_u8(), tag.payload)))
             }
+            Some(DrawKind::EndPattern) => assert_eq!(
+                open.pop(),
+                Some((DrawKind::BeginPattern.to_u8(), tag.payload))
+            ),
             Some(DrawKind::EndTag) => {
                 assert_eq!(open.pop(), Some((DrawKind::BeginTag.to_u8(), tag.payload)))
             }
@@ -552,10 +663,13 @@ fn assert_sound(scene: &Scene) {
         );
     }
     let mut resolver = Resolver::new();
-    let resolved = resolver.resolve(
-        scene,
-        &ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 64.0, 64.0)),
-    );
+    let params = ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 64.0, 64.0));
+    for index in 0..scene.patterns().len() {
+        let resolved = resolver.resolve_pattern(scene, PatternRef::new(index as u32), &params);
+        assert_eq!(resolved.stats().repaired_tags, 0);
+        assert_eq!(resolved.stats().unclosed_layers, 0);
+    }
+    let resolved = resolver.resolve(scene, &params);
     assert_eq!(resolved.stats().repaired_tags, 0);
     assert_eq!(resolved.stats().unclosed_layers, 0);
     for node in scene.node_descs() {

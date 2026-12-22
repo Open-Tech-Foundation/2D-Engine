@@ -9,8 +9,9 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
     Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef,
-    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor,
-    Radius, Resources, Sampling, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
+    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Pattern, Point, Problem,
+    ProcessColor, Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag, Vec2, build,
+    check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -1153,6 +1154,7 @@ fn limits_hold() {
         path_commands: 4,
         stops: 2,
         text: 8,
+        shadows: 1,
     };
     let refused = |drawing: Drawing| {
         let mut scene = Scene::new();
@@ -1230,6 +1232,7 @@ fn the_default_limits_are_doc_05s() {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            shadows: 64,
         }
     );
 }
@@ -1269,9 +1272,50 @@ fn any_ink() -> BoxedStrategy<Ink> {
     .boxed()
 }
 
+/// A pattern of one or two rects (D-105), coloured or a stencil, mostly
+/// with the colour it needs.
+fn any_pattern(length: BoxedStrategy<f32>, ink: BoxedStrategy<Ink>) -> BoxedStrategy<Fill> {
+    (
+        prop::array::uniform4(prop_oneof![4 => 1.0f32..40.0, 1 => length]),
+        prop::bool::ANY,
+        prop::bool::weighted(0.9),
+        ink.clone(),
+        prop::collection::vec(ink, 1..3),
+        -3.0f64..3.0,
+    )
+        .prop_map(
+            |([width, height, x_step, y_step], uncolored, right, ink, inks, turn)| {
+                let steps = inks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, ink)| Step::Rect {
+                        x: 3.0 * index as f32,
+                        y: 0.0,
+                        width: 9.0,
+                        height: 5.0,
+                        radius: Radius::All(2.0),
+                        style: Style::fill(ink),
+                    })
+                    .collect();
+                Fill::Pattern {
+                    pattern: std::sync::Arc::new(Pattern {
+                        x_step: x_step.max(width / 4.0),
+                        y_step,
+                        uncolored,
+                        ..Pattern::new(width, height, steps)
+                    }),
+                    transform: Affine::rotate(turn),
+                    color: (uncolored == right).then_some(ink),
+                }
+            },
+        )
+        .boxed()
+}
+
 fn any_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
         any_ink().prop_map(Fill::Color),
+        any_pattern(any_f32().boxed(), any_ink().boxed()),
         (
             any_f32(),
             any_f32(),
@@ -1297,14 +1341,52 @@ fn any_fill() -> BoxedStrategy<Fill> {
     .boxed()
 }
 
+/// Usually none: on most steps a shadow is an error.
+fn any_shadows(length: BoxedStrategy<f32>, blur: BoxedStrategy<f32>) -> BoxedStrategy<Vec<Shadow>> {
+    let shadow = (
+        length.clone(),
+        length.clone(),
+        blur,
+        length,
+        any_ink(),
+        prop::bool::ANY,
+    )
+        .prop_map(|(offset_x, offset_y, blur, spread, color, inset)| Shadow {
+            offset_x,
+            offset_y,
+            blur,
+            spread,
+            color,
+            inset,
+        });
+    prop_oneof![
+        3 => Just(Vec::new()),
+        1 => prop::collection::vec(shadow, 1..3),
+    ]
+    .boxed()
+}
+
+/// Source-over half the time, else any mode.
+fn any_blend() -> BoxedStrategy<BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+    .boxed()
+}
+
 fn any_style() -> BoxedStrategy<Style> {
     (
         prop::option::of(any_fill()),
         prop::option::of((any_fill(), any_f32())),
         any_f32(),
         any_f32(),
+        any_shadows(any_f32().boxed(), any_f32().boxed()),
+        any_blend(),
     )
-        .prop_map(|(fill, stroke, opacity, turn)| Style {
+        .prop_map(|(fill, stroke, opacity, turn, shadows, blend)| Style {
+            shadows,
+            blend,
             fill,
             stroke: stroke.map(|(fill, width)| Stroke::new(fill, width)),
             opacity,
@@ -1387,12 +1469,13 @@ fn any_step() -> BoxedStrategy<Step> {
             any_f32(),
             any_f32(),
             prop::option::of((any_f32(), any_f32())),
+            any_blend(),
         )
-            .prop_map(|(steps, opacity, scale, clip)| Step::Group {
+            .prop_map(|(steps, opacity, scale, clip, blend)| Step::Group {
                 steps,
                 transform: Affine::scale(scale as f64),
                 opacity,
-                blend: BlendMode::SrcOver,
+                blend,
                 clip: clip.map(|(rx, ry)| ClipShape::Ellipse {
                     cx: 40.0,
                     cy: 40.0,
@@ -1468,6 +1551,7 @@ fn sorted_stops(stops: Vec<(f32, Ink)>) -> Vec<Stop> {
 fn any_renderable_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
         any_ink().prop_map(Fill::Color),
+        any_pattern(any_side().boxed(), any_ink().boxed()),
         (
             any_sane_f32(),
             any_sane_f32(),
@@ -1620,15 +1704,16 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
             any_side(),
             any_side(),
             any_renderable_radius(),
-            any_renderable_style()
+            any_renderable_style(),
+            any_shadows((-60.0f32..60.0).boxed(), any_side().boxed())
         )
-            .prop_map(|(x, y, width, height, radius, style)| Step::Rect {
+            .prop_map(|(x, y, width, height, radius, style, shadows)| Step::Rect {
                 x,
                 y,
                 width,
                 height,
                 radius,
-                style,
+                style: Style { shadows, ..style },
             }),
         (
             any_sane_f32(),
@@ -1827,6 +1912,26 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
                 tag: None,
             },
         ]);
+        draw_blend_modes = {
+            // Sixteen discs over three bands, one per mode; the last row
+            // blends as a group.
+            let mut steps = vec![
+                rect(0.0, 0.0, 32.0, 96.0, Style::fill(accent())),
+                rect(32.0, 0.0, 32.0, 96.0, Style::fill(green())),
+                rect(64.0, 0.0, 32.0, 96.0, Style::fill(Color::from_srgb8(230, 230, 230, 255))),
+            ];
+            for (index, blend) in BlendMode::ALL.into_iter().enumerate() {
+                let (cx, cy) = (12.0 + (index % 4) as f32 * 24.0, 12.0 + (index / 4) as f32 * 24.0);
+                let fill = Color::from_srgb8(90, 110, 230, 255);
+                let disc = |blend| Step::Ellipse { cx, cy, rx: 10.0, ry: 10.0,
+                    style: Style { opacity: 0.9, blend, ..Style::fill(fill) } };
+                steps.push(if index < 12 { disc(blend) } else {
+                    Step::Group { steps: vec![disc(BlendMode::SrcOver)], transform: Affine::IDENTITY,
+                        opacity: 1.0, blend, clip: None, tag: None }
+                });
+            }
+            drawing(steps)
+        };
         draw_background_gradient = Drawing {
             background: Some(Fill::Linear { from: Point::new(0.0, 0.0), to: Point::new(0.0, 96.0),
                 stops: stops(), extend: Extend::Pad }),
@@ -1871,7 +1976,7 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
 #[test]
 fn draw_golden_corpus() {
     let (suite, _) = corpus();
-    assert_eq!(suite.len(), 8);
+    assert_eq!(suite.len(), 9);
     suite.run_or_panic();
 }
 

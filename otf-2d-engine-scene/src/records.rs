@@ -29,6 +29,11 @@ pub enum DrawKind {
     /// A box shadow (D-99). `payload` is its `shadows` index; `paint` its
     /// solid colour.
     Shadow = 8,
+    /// Begins a tiling pattern's content (D-105), which is not drawn where
+    /// it stands. `payload` is its `patterns` index.
+    BeginPattern = 9,
+    /// Ends the pattern whose index is in `payload`.
+    EndPattern = 10,
 }
 
 impl DrawKind {
@@ -49,6 +54,8 @@ impl DrawKind {
             6 => Some(DrawKind::BeginTag),
             7 => Some(DrawKind::EndTag),
             8 => Some(DrawKind::Shadow),
+            9 => Some(DrawKind::BeginPattern),
+            10 => Some(DrawKind::EndPattern),
             _ => None,
         }
     }
@@ -158,6 +165,8 @@ pub enum PaintKind {
     LinearGradient = 1,
     RadialGradient = 2,
     Image = 3,
+    /// A tiling pattern (D-105).
+    Pattern = 4,
 }
 
 impl PaintKind {
@@ -173,6 +182,7 @@ impl PaintKind {
             1 => Some(PaintKind::LinearGradient),
             2 => Some(PaintKind::RadialGradient),
             3 => Some(PaintKind::Image),
+            4 => Some(PaintKind::Pattern),
             _ => None,
         }
     }
@@ -193,7 +203,8 @@ pub struct PaintDesc {
     /// The [`otf_2d_engine_color::ColorSpace`] of `color` and of the stops.
     pub color_space: u32,
     pub flags: u32,
-    /// Premultiplied linear RGBA for `Solid`. Unused otherwise.
+    /// Premultiplied linear RGBA for `Solid`, and for an uncoloured
+    /// `Pattern`. Unused otherwise.
     pub color: [f32; 4],
     /// Linear: `[start.x, start.y, end.x, end.y, _, _]`.
     /// Radial: `[center.x, center.y, radius, focal.x, focal.y, _]`.
@@ -201,11 +212,11 @@ pub struct PaintDesc {
     /// Offset into `stops`, for gradients.
     pub stops_offset: u32,
     pub stops_len: u32,
-    /// `ImageRef` for image paints.
+    /// `ImageRef` for image paints, `PatternRef` for patterns.
     pub image: u32,
-    /// `TransformRef` for image paints.
+    /// `TransformRef` for image paints and patterns.
     pub transform: u32,
-    /// For a `Solid` whose colour is CMYK or a spot, the index of its
+    /// For a colour, `Solid` or an uncoloured pattern's, that is CMYK or a spot, the index of its
     /// [`PrintColorDesc`]; `NO_REF` for plain RGB (D-64).
     pub print_color: u32,
     /// Reserved. Keeps the record a multiple of eight bytes.
@@ -305,7 +316,7 @@ pub const JOIN_MITER: u32 = 0;
 pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
-/// One glyph run. 56 bytes.
+/// One glyph run. 64 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRunDesc {
@@ -332,8 +343,22 @@ pub struct GlyphRunDesc {
     /// none at all (`cluster_len == 0`) when the run maps to its text whole.
     pub cluster_offset: u32,
     pub cluster_len: u32,
-    /// Reserved. Keeps the record a multiple of eight bytes.
-    pub reserved: u32,
+    /// A [`crate::TextRenderMode`] discriminant (D-106).
+    pub mode: u32,
+    /// `StrokeRef` of a mode that strokes, else `NO_REF`.
+    pub stroke: u32,
+    /// `PaintRef` the stroke is painted with, else `NO_REF`.
+    pub stroke_paint: u32,
+}
+
+/// One glyph run a text clip is made of (D-106). 8 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct ClipRunDesc {
+    /// `GlyphRunRef`, of a mode that clips.
+    pub run: u32,
+    /// `TransformRef` the run was drawn under.
+    pub transform: u32,
 }
 
 /// The face behind one [`crate::FontRef`]: what the producer recorded when
@@ -368,6 +393,29 @@ pub struct ShadowDesc {
     pub reserved: u32,
 }
 
+/// One tiling pattern (D-105): its geometry, and the draw tags that are its
+/// content. 64 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct PatternDesc {
+    /// The tile box, `[x0, y0, x1, y1]`.
+    pub rect: [f64; 4],
+    /// The distance between tiles, `[x, y]`.
+    pub step: [f64; 2],
+    /// Index of the `BeginPattern` tag.
+    pub begin_tag: u32,
+    /// Index of the `EndPattern` tag, or `NO_REF` while open.
+    pub end_tag: u32,
+    /// [`PATTERN_UNCOLORED`].
+    pub flags: u32,
+    /// One, or one more than the deepest pattern its content is painted
+    /// with.
+    pub depth: u32,
+}
+
+/// Bit 0 of [`PatternDesc::flags`]: the content takes the paint's colour.
+pub const PATTERN_UNCOLORED: u32 = 1 << 0;
+
 /// Bit 0 of [`ShadowDesc::flags`]: an inset shadow.
 pub const SHADOW_INSET: u32 = 1 << 0;
 
@@ -381,7 +429,7 @@ pub struct GlyphRec {
     pub y: f32,
 }
 
-/// One layer boundary. 24 bytes.
+/// One layer boundary. 28 bytes.
 ///
 /// A push and its pop share a record; `pop_tag` is filled in when the pop is
 /// encoded, which is what lets stage 2 resolve layer extents without walking
@@ -401,7 +449,18 @@ pub struct LayerDesc {
     pub push_tag: u32,
     /// Index of the `PopLayer` tag that closed it, or `NO_REF` while open.
     pub pop_tag: u32,
+    /// [`LAYER_ISOLATED`] and [`LAYER_KNOCKOUT`].
+    pub flags: u32,
+    /// Offset into `clip_runs` of the text the layer is clipped to (D-106).
+    pub text_clip: u32,
+    /// How many runs that is: zero for a layer with no text clip.
+    pub text_clip_len: u32,
 }
+
+/// Bit 0 of [`LayerDesc::flags`]: an isolated group.
+pub const LAYER_ISOLATED: u32 = 1 << 0;
+/// Bit 1 of [`LayerDesc::flags`]: a knockout group.
+pub const LAYER_KNOCKOUT: u32 = 1 << 1;
 
 /// One reusable subtree (Doc 03 §3).
 ///
@@ -439,12 +498,14 @@ mod tests {
         assert_eq!(size_of::<PrintColorDesc>(), 36);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
-        assert_eq!(size_of::<GlyphRunDesc>(), 56);
+        assert_eq!(size_of::<GlyphRunDesc>(), 64);
+        assert_eq!(size_of::<ClipRunDesc>(), 8);
         assert_eq!(size_of::<GlyphRec>(), 12);
-        assert_eq!(size_of::<LayerDesc>(), 24);
+        assert_eq!(size_of::<LayerDesc>(), 36);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
         assert_eq!(size_of::<ShadowDesc>(), 104);
+        assert_eq!(size_of::<PatternDesc>(), 64);
     }
 
     #[test]
@@ -469,10 +530,12 @@ mod tests {
             DrawKind::BeginTag,
             DrawKind::EndTag,
             DrawKind::Shadow,
+            DrawKind::BeginPattern,
+            DrawKind::EndPattern,
         ] {
             assert_eq!(DrawKind::from_u8(kind.to_u8()), Some(kind));
         }
-        assert_eq!(DrawKind::from_u8(9), None);
+        assert_eq!(DrawKind::from_u8(11), None);
         assert_eq!(DrawKind::from_u8(255), None);
 
         for kind in [ShapeKind::General, ShapeKind::Rect, ShapeKind::RoundedRect] {
@@ -485,9 +548,10 @@ mod tests {
             PaintKind::LinearGradient,
             PaintKind::RadialGradient,
             PaintKind::Image,
+            PaintKind::Pattern,
         ] {
             assert_eq!(PaintKind::from_u32(kind.to_u32()), Some(kind));
         }
-        assert_eq!(PaintKind::from_u32(4), None);
+        assert_eq!(PaintKind::from_u32(5), None);
     }
 }

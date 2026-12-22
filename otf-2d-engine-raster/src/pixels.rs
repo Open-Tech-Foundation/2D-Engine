@@ -191,6 +191,17 @@ impl<'a> TargetMut<'a> {
 
     /// One row of pixels, or `None` past the bottom edge.
     #[inline]
+    pub fn row(&self, y: u32) -> Option<&[u8]> {
+        if y >= self.height {
+            return None;
+        }
+        let start = y as usize * self.stride;
+        let end = start + self.width as usize * self.format.bytes_per_pixel();
+        self.data.get(start..end)
+    }
+
+    /// One row of pixels to write, or `None` past the bottom edge.
+    #[inline]
     pub fn row_mut(&mut self, y: u32) -> Option<&mut [u8]> {
         if y >= self.height {
             return None;
@@ -198,6 +209,18 @@ impl<'a> TargetMut<'a> {
         let start = y as usize * self.stride;
         let end = start + self.width as usize * self.format.bytes_per_pixel();
         self.data.get_mut(start..end)
+    }
+
+    /// The bytes of pixel `(x, y)` of the surface the target shows (its own
+    /// pixels, unless it has an origin), or `None` outside it.
+    #[inline]
+    pub fn pixel_at(&self, x: u32, y: u32) -> Option<&[u8]> {
+        let (ox, oy) = self.origin.unwrap_or((0, 0));
+        let x = u32::try_from(x as i64 - ox as i64).ok()?;
+        let y = u32::try_from(y as i64 - oy as i64).ok()?;
+        let size = self.format.bytes_per_pixel();
+        let start = x as usize * size;
+        self.row(y)?.get(start..start + size)
     }
 
     /// The bytes covered by the target's rows, exactly.

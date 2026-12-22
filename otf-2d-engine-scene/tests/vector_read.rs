@@ -8,9 +8,9 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, PathEl, PathShape, Point, Rect, Size, Vec2};
 use otf_2d_engine_scene::{
     Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, Extend, FillRule,
-    FontRef, Glyph, GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, ResolveParams,
-    ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
-    UnitRequired, VectorBackend, VectorParams,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor,
+    ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
+    StrokeStyle, TextRenderMode, TextRun, Tiling, UnitRequired, VectorBackend, VectorParams,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use proptest::prelude::*;
@@ -652,11 +652,17 @@ enum Op {
     Glyphs {
         count: u8,
         text: bool,
+        /// A text render mode (D-106), stroked with a random paint.
+        mode: u32,
     },
+    TextClip,
     Image {
         alpha: f32,
     },
     PushLayer {
+        blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         clip: u8,
         alpha: f32,
     },
@@ -668,9 +674,17 @@ enum Op {
     PopTag,
 }
 
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+}
+
 fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (any::<bool>(), 0u8..6, -50.0f64..50.0, any::<bool>(), 0u8..3).prop_map(
+        (any::<bool>(), 0u8..8, -50.0f64..50.0, any::<bool>(), 0u8..3).prop_map(
             |(curve, paint, x, even_odd, overprint)| Op::Fill {
                 curve,
                 paint,
@@ -679,14 +693,26 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 overprint
             }
         ),
-        (0.0f32..8.0, any::<bool>(), 0u8..6).prop_map(|(width, dash, paint)| Op::Stroke {
+        (0.0f32..8.0, any::<bool>(), 0u8..8).prop_map(|(width, dash, paint)| Op::Stroke {
             width,
             dash,
             paint
         }),
-        (1u8..5, any::<bool>()).prop_map(|(count, text)| Op::Glyphs { count, text }),
+        (1u8..5, any::<bool>(), 0u32..8).prop_map(|(count, text, mode)| Op::Glyphs {
+            count,
+            text,
+            mode
+        }),
+        Just(Op::TextClip),
         (0.0f32..=1.0).prop_map(|alpha| Op::Image { alpha }),
-        (0u8..4, 0.0f32..=1.0).prop_map(|(clip, alpha)| Op::PushLayer { clip, alpha }),
+        (blend(), any::<(bool, bool)>(), 0u8..4, 0.0f32..=1.0).prop_map(
+            |(blend, group, clip, alpha)| Op::PushLayer {
+                blend,
+                group,
+                clip,
+                alpha
+            }
+        ),
         Just(Op::PopLayer),
         (any::<bool>(), any::<bool>()).prop_map(|(role, alt)| Op::PushTag { role, alt }),
         Just(Op::PopTag),
@@ -727,6 +753,28 @@ fn random_paint(sb: &mut SceneBuilder<'_>, which: u8, t: f32) -> Paint {
                     stops,
                     extend: Extend::Pad,
                 }
+            }
+        }
+        // A pattern (D-105): coloured with a gradient, or a stencil. Inside
+        // another there may be no room for it.
+        5 | 6 => {
+            let uncolored = which == 6;
+            let tiling = Tiling {
+                x_step: 6.0 + t as f64,
+                uncolored,
+                ..Tiling::new(Rect::new(0.0, 0.0, 9.0, 7.0))
+            };
+            let content = random_paint(sb, if uncolored { 0 } else { 3 }, t);
+            sb.push_pattern(&tiling).unwrap();
+            sb.push_layer(BlendMode::SrcOver, 0.5, Affine::IDENTITY, Some(&wave()))
+                .unwrap();
+            sb.fill(FillRule::NonZero, Affine::IDENTITY, &content, &wave())
+                .unwrap();
+            sb.pop_layer().unwrap();
+            Paint::Pattern {
+                pattern: sb.pop_pattern().unwrap(),
+                transform: sb.intern_transform(Affine::rotate(t as f64)).unwrap(),
+                color: uncolored.then(|| Cmyk::new(t, 0.0, 0.0, 0.0).into()),
             }
         }
         _ => Paint::hex(0x204080ff),
@@ -774,7 +822,8 @@ fn build_random(ops: &[Op]) -> Scene {
                     }
                     sb.stroke(&style, Affine::IDENTITY, &paint, &wave())
                 }
-                Op::Glyphs { count, text } => {
+                Op::TextClip => sb.push_text_clip(),
+                Op::Glyphs { count, text, mode } => {
                     let glyphs: Vec<_> = (0..count)
                         .map(|i| Glyph::new(i as u32 + 1, i as f32 * 5.0, 0.0))
                         .collect();
@@ -785,15 +834,16 @@ fn build_random(ops: &[Op]) -> Scene {
                         otf_2d_engine_scene::FontIdentity::new(1, 0),
                     )
                     .unwrap();
-                    sb.draw_glyphs(
-                        FontRef::new(1),
-                        12.0,
-                        Affine::IDENTITY,
-                        &Paint::hex(0x000000ff),
-                        &glyphs,
-                        GlyphOptions::default(),
-                        source,
-                    )
+                    let mode = TextRenderMode::from_u32(mode).unwrap();
+                    let style = StrokeStyle::new(t).with_dash(Dash::new(&[2.0, 1.0], t));
+                    let ink = random_paint(&mut sb, mode as u8 % 7, t);
+                    sb.draw_text_run(&TextRun {
+                        transform: Affine::rotate(t as f64),
+                        text: source,
+                        mode,
+                        stroke: mode.strokes().then_some((&style, &ink)),
+                        ..TextRun::new(FontRef::new(1), 12.0, &Paint::hex(0x000000ff), &glyphs)
+                    })
                 }
                 Op::Image { alpha } => sb.draw_image(
                     ImageRef::new(0),
@@ -801,7 +851,12 @@ fn build_random(ops: &[Op]) -> Scene {
                     Sampling::Bilinear,
                     alpha,
                 ),
-                Op::PushLayer { clip, alpha } => {
+                Op::PushLayer {
+                    blend,
+                    group,
+                    clip,
+                    alpha,
+                } => {
                     let disc = PathBuilder::new().circle(Point::new(5.0, 5.0), 9.0).build();
                     let rect = square(-5.0, -5.0, 30.0, 25.0);
                     let (transform, path) = match clip {
@@ -810,7 +865,16 @@ fn build_random(ops: &[Op]) -> Scene {
                         2 => (Affine::rotate(0.5), Some(&rect)),
                         _ => (Affine::IDENTITY, Some(&disc)),
                     };
-                    sb.push_layer(BlendMode::SrcOver, alpha, transform, path)
+                    sb.push_layer_with(
+                        &LayerOptions {
+                            blend,
+                            alpha,
+                            isolated: group.0,
+                            knockout: group.1,
+                        },
+                        transform,
+                        path,
+                    )
                 }
                 Op::PopLayer => sb.pop_layer(),
                 Op::PushTag { role, alt } => {

@@ -7,8 +7,8 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
     Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder,
-    SceneUnit, StrokeStyle,
+    GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor, Sampling, Scene,
+    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -52,6 +52,128 @@ fn refused(result: Result<String, SvgError>) -> Unsupported {
     match result {
         Err(SvgError::Unsupported { feature, .. }) => feature,
         other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+// -------------------------------------------------------------- blend modes
+
+/// Layers nested in order, a square in the innermost.
+fn layers(list: &[(BlendMode, f32)]) -> Scene {
+    scene(|sb| {
+        for &(mode, alpha) in list {
+            sb.push_layer(mode, alpha, Affine::IDENTITY, None).unwrap();
+        }
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &red(), &square())
+            .unwrap();
+        for _ in list {
+            sb.pop_layer().unwrap();
+        }
+    })
+}
+
+#[test]
+fn a_blend_mode_is_mix_blend_mode() {
+    for mode in BlendMode::ALL {
+        let svg = write(&layers(&[(mode, 0.5)])).unwrap();
+        let style = format!(" style=\"mix-blend-mode:{}\"", mode.css_name());
+        assert_eq!(svg.contains(&style), mode != BlendMode::SrcOver, "{svg}");
+        assert!(svg.contains("opacity=\"0.5\""), "{svg}");
+    }
+}
+
+#[test]
+fn a_blend_through_a_group_svg_isolates_is_refused() {
+    let (plain, screen) = (BlendMode::SrcOver, BlendMode::Screen);
+    // A bare group isolates nothing.
+    assert!(write(&layers(&[(plain, 1.0), (screen, 0.5)])).is_ok());
+    for outer in [(plain, 0.5), (screen, 1.0)] {
+        let nested = layers(&[outer, (plain, 1.0), (screen, 1.0)]);
+        assert_eq!(refused(write(&nested)), Unsupported::BlendThroughGroup);
+    }
+}
+
+fn grouped(options: LayerOptions, inside: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
+    scene(|sb| {
+        sb.push_layer_with(&options, Affine::IDENTITY, None)
+            .unwrap();
+        inside(sb);
+        sb.pop_layer().unwrap();
+    })
+}
+
+fn blend_square(sb: &mut SceneBuilder<'_>, mode: BlendMode, alpha: u8) {
+    sb.push_layer(mode, 1.0, Affine::IDENTITY, None).unwrap();
+    fill_square(sb, alpha);
+    sb.pop_layer().unwrap();
+}
+
+fn fill_square(sb: &mut SceneBuilder<'_>, alpha: u8) {
+    let paint = Paint::Solid(Color::from_srgb8(9, 90, 200, alpha).into());
+    sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+        .unwrap();
+}
+
+#[test]
+fn an_isolated_group_is_isolation_isolate() {
+    let isolated = LayerOptions {
+        isolated: true,
+        ..LayerOptions::default()
+    };
+    let svg = write(&grouped(isolated, |sb| fill_square(sb, 255))).unwrap();
+    assert!(svg.contains("<g style=\"isolation:isolate\">"), "{svg}");
+    // SVG isolates it as the scene does, so a blend inside is exact.
+    let both = LayerOptions {
+        alpha: 0.5,
+        blend: BlendMode::Darken,
+        ..isolated
+    };
+    let svg = write(&grouped(both, |sb| {
+        blend_square(sb, BlendMode::Screen, 255)
+    }))
+    .unwrap();
+    assert!(
+        svg.contains("style=\"mix-blend-mode:darken;isolation:isolate\""),
+        "{svg}"
+    );
+}
+
+#[test]
+fn a_knockout_group_is_written_only_when_painting_over_is_the_same() {
+    let knockout = LayerOptions {
+        knockout: true,
+        ..LayerOptions::default()
+    };
+    type Draw = fn(&mut SceneBuilder<'_>);
+    let written: [Draw; 3] = [
+        // One element, whatever it is.
+        |sb| fill_square(sb, 90),
+        |sb| {
+            blend_square(sb, BlendMode::Screen, 90);
+            fill_square(sb, 255);
+        },
+        |_| {},
+    ];
+    for draw in written {
+        write(&grouped(knockout, draw)).expect("the same as an ordinary group");
+    }
+    let refused_ones: [Draw; 3] = [
+        |sb| {
+            fill_square(sb, 255);
+            fill_square(sb, 254);
+        },
+        |sb| {
+            fill_square(sb, 255);
+            blend_square(sb, BlendMode::SrcOver, 255);
+        },
+        |sb| {
+            fill_square(sb, 255);
+            sb.draw_image(ImageRef::new(0), Affine::IDENTITY, Sampling::Bilinear, 1.0)
+                .unwrap();
+        },
+    ];
+    for draw in refused_ones {
+        let svg = write(&grouped(knockout, draw));
+        assert_eq!(refused(svg), Unsupported::Knockout);
     }
 }
 
@@ -848,4 +970,154 @@ fn errors_describe_themselves() {
     for (error, text) in cases {
         assert!(error.to_string().contains(text), "{error}");
     }
+}
+
+// ----------------------------------------------------------- tiling patterns
+
+/// A square filled with a pattern of one square.
+fn tiled(tiling: Tiling, color: Option<Color>, transform: Affine) -> Scene {
+    scene(|sb| {
+        sb.push_pattern(&tiling).unwrap();
+        fill_square(sb, 102);
+        let paint = Paint::Pattern {
+            pattern: sb.pop_pattern().unwrap(),
+            transform: sb.intern_transform(transform).unwrap(),
+            color: color.map(Into::into),
+        };
+        for _ in 0..2 {
+            sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+                .unwrap();
+        }
+    })
+}
+
+#[test]
+fn a_pattern_is_written_once_with_its_transform() {
+    let tiling = Tiling::new(Rect::new(1.0, 2.0, 41.0, 37.5));
+    let svg = write(&tiled(tiling, None, Affine::scale(0.25))).unwrap();
+    assert_eq!(svg.matches("<pattern ").count(), 1, "{svg}");
+    assert!(
+        svg.contains(
+            "patternUnits=\"userSpaceOnUse\" x=\"1\" y=\"2\" width=\"40\" height=\"35.5\" \
+             patternTransform=\"matrix(0.25 0 0 0.25 0 0)\">"
+        ),
+        "{svg}"
+    );
+    assert_eq!(svg.matches("fill=\"url(#p0)\"").count(), 2, "{svg}");
+    assert!(!svg.contains("clip-path"), "tiles edge to edge: {svg}");
+}
+
+/// SVG has no step: the pattern's box is the step, and the tile is cut to
+/// its own box, once for each step it reaches over.
+#[test]
+fn gaps_and_overlaps_are_written_with_a_clip() {
+    let tiling = |x_step, y_step| Tiling {
+        x_step,
+        y_step,
+        ..Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0))
+    };
+    let count = |tiling| {
+        let svg = write(&tiled(tiling, None, Affine::IDENTITY)).unwrap();
+        svg.matches("<g").count()
+    };
+    assert_eq!(count(tiling(50.0, 60.0)), 1);
+    assert_eq!(count(tiling(30.0, 40.0)), 2);
+    assert_eq!(count(tiling(15.0, 25.0)), 6);
+}
+
+#[test]
+fn a_stencil_is_written_in_the_colour_it_is_used_with() {
+    let tiling = Tiling {
+        uncolored: true,
+        ..Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0))
+    };
+    let ink = Color::from_srgb8(200, 30, 60, 128);
+    let svg = write(&tiled(tiling, Some(ink), Affine::IDENTITY)).unwrap();
+    assert!(!svg.contains("#095ac8"), "its own colour: {svg}");
+    // 102/255 of 128/255.
+    assert!(
+        svg.contains("fill=\"#c81e3c\" fill-opacity=\"0.2008\""),
+        "{svg}"
+    );
+}
+
+#[test]
+fn what_svg_cannot_show_is_refused_inside_a_pattern_too() {
+    let scene = scene(|sb| {
+        sb.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0)))
+            .unwrap();
+        let image = Paint::Image {
+            image: ImageRef::new(0),
+            sampling: Sampling::Nearest,
+            transform: TransformRef::NONE,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &image, &square())
+            .unwrap();
+        let paint = Paint::Pattern {
+            pattern: sb.pop_pattern().unwrap(),
+            transform: TransformRef::NONE,
+            color: None,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+            .unwrap();
+    });
+    assert_eq!(refused(write(&scene)), Unsupported::ImagePaint);
+}
+
+// --------------------------------------------------------- text render modes
+
+/// One glyph in `mode`, and a clip to it when the mode clips.
+fn text_in(mode: TextRenderMode, options: GlyphOptions) -> Result<String, SvgError> {
+    let font = Font::from_bytes(fonts::bytes(fonts::HEBREW), 0).expect("font");
+    let scene = scene(|sb| {
+        sb.add_font(
+            FontRef::new(0),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .unwrap();
+        let (style, ink) = (StrokeStyle::new(1.5), Paint::hex(0x00ff00ff));
+        sb.draw_text_run(&TextRun {
+            options,
+            mode,
+            stroke: mode.strokes().then_some((&style, &ink)),
+            ..TextRun::new(FontRef::new(0), 20.0, &red(), &[Glyph::new(10, 5.0, 30.0)])
+        })
+        .unwrap();
+        if mode.clips() {
+            sb.push_text_clip().unwrap();
+            fill_square(sb, 255);
+            sb.pop_layer().unwrap();
+        }
+    });
+    let fonts = vec![font];
+    write_with(&scene, &SvgOptions::new().with_fonts(&fonts))
+}
+
+#[test]
+fn a_text_mode_is_a_fill_a_stroke_and_a_clip_path() {
+    for mode in TextRenderMode::ALL {
+        let svg = text_in(mode, GlyphOptions::default()).unwrap();
+        let has = |part: &str| svg.contains(part);
+        assert_eq!(has("fill=\"#ff0000\""), mode.fills(), "{mode:?}: {svg}");
+        assert_eq!(
+            has("fill=\"none\" stroke=\"#00ff00\" stroke-width=\"1.5\""),
+            mode.strokes(),
+            "{mode:?}: {svg}"
+        );
+        assert_eq!(has("<clipPath "), mode.clips(), "{mode:?}: {svg}");
+        assert_eq!(has("<g clip-path=\"url(#c0)\">"), mode.clips(), "{svg}");
+    }
+}
+
+#[test]
+fn a_clip_to_bold_text_is_refused() {
+    let bold = GlyphOptions {
+        synthetic_bold: GlyphOptions::SYNTHETIC_BOLD,
+        ..GlyphOptions::default()
+    };
+    let result = text_in(TextRenderMode::Clip, bold);
+    assert_eq!(refused(result), Unsupported::BoldTextClip);
+    // The bold is the fill's; the stroke keeps the outline.
+    let svg = text_in(TextRenderMode::FillStroke, bold).unwrap();
+    assert_eq!(svg.matches("<path ").count(), 2, "{svg}");
 }

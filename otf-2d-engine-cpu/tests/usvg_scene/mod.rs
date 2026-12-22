@@ -8,10 +8,10 @@
 #![allow(dead_code)]
 
 use otf_2d_engine_color::{BlendMode, Color};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point};
+use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{
     BlendSpace, Cap, ColorStop, Dash, DashPattern, Extend, FillRule, ImageRef, Join, Paint,
-    Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle, Tiling,
 };
 use resvg::tiny_skia;
 use resvg::usvg;
@@ -78,6 +78,29 @@ struct Cx<'a> {
     accept: Accept,
     images: &'a mut Vec<DecodedImage>,
 }
+
+fn blend_mode(mode: usvg::BlendMode) -> Result<BlendMode, Unsupported> {
+    Ok(match mode {
+        usvg::BlendMode::Normal => BlendMode::SrcOver,
+        usvg::BlendMode::Multiply => BlendMode::Multiply,
+        usvg::BlendMode::Screen => BlendMode::Screen,
+        usvg::BlendMode::Overlay => BlendMode::Overlay,
+        usvg::BlendMode::Darken => BlendMode::Darken,
+        usvg::BlendMode::Lighten => BlendMode::Lighten,
+        usvg::BlendMode::ColorDodge => BlendMode::ColorDodge,
+        usvg::BlendMode::ColorBurn => BlendMode::ColorBurn,
+        usvg::BlendMode::HardLight => BlendMode::HardLight,
+        usvg::BlendMode::SoftLight => BlendMode::SoftLight,
+        usvg::BlendMode::Difference => BlendMode::Difference,
+        usvg::BlendMode::Exclusion => BlendMode::Exclusion,
+        usvg::BlendMode::Hue => BlendMode::Hue,
+        usvg::BlendMode::Saturation => BlendMode::Saturation,
+        usvg::BlendMode::Color => BlendMode::Color,
+        usvg::BlendMode::Luminosity => BlendMode::Luminosity,
+        usvg::BlendMode::PlusLighter => return Err("plus-lighter".into()),
+    })
+}
+
 fn affine(t: tiny_skia::Transform) -> Affine {
     Affine::new([
         t.sx as f64,
@@ -103,9 +126,7 @@ fn group(
     if !group.filters().is_empty() {
         return Err("filter".into());
     }
-    if group.blend_mode() != usvg::BlendMode::Normal {
-        return Err("blend mode (M6)".into());
-    }
+    let blend = blend_mode(group.blend_mode())?;
     let space = affine(group.transform()).then(parent);
     let opacity = group.opacity().get();
 
@@ -129,15 +150,15 @@ fn group(
         .map_err(|e| format!("clip: {e}"))?;
         layers += 1;
     }
-    if opacity < 1.0 {
-        sb.push_layer(BlendMode::SrcOver, opacity, Affine::IDENTITY, None)
+    if opacity < 1.0 || blend != BlendMode::SrcOver {
+        sb.push_layer(blend, opacity, Affine::IDENTITY, None)
             .map_err(|e| format!("layer: {e}"))?;
         layers += 1;
     }
     for child in group.children() {
         match child {
             usvg::Node::Group(g) => self::group(sb, cx, g, space)?,
-            usvg::Node::Path(p) => path(sb, p, space)?,
+            usvg::Node::Path(p) => path(sb, cx, p, space)?,
             usvg::Node::Image(i) if cx.accept.images => image(sb, cx, i, space)?,
             usvg::Node::Image(_) => return Err("image".into()),
             usvg::Node::Text(_) => return Err("text".into()),
@@ -271,7 +292,12 @@ fn outline(data: &tiny_skia::Path) -> Path {
     b.build()
 }
 
-fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(), Unsupported> {
+fn path(
+    sb: &mut SceneBuilder<'_>,
+    cx: &mut Cx<'_>,
+    path: &usvg::Path,
+    space: Affine,
+) -> Result<(), Unsupported> {
     if !path.is_visible() {
         return Ok(());
     }
@@ -279,7 +305,7 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
         return Err("shape-rendering without antialiasing".into());
     }
     let shape = outline(path.data());
-    let fill = |sb: &mut SceneBuilder<'_>| -> Result<(), Unsupported> {
+    let fill = |sb: &mut SceneBuilder<'_>, cx: &mut Cx<'_>| -> Result<(), Unsupported> {
         let Some(fill) = path.fill() else {
             return Ok(());
         };
@@ -287,7 +313,7 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
             usvg::FillRule::NonZero => FillRule::NonZero,
             usvg::FillRule::EvenOdd => FillRule::EvenOdd,
         };
-        let (paint, shift) = paint(sb, fill.paint(), fill.opacity().get(), true)?;
+        let (paint, shift) = paint(sb, cx, fill.paint(), fill.opacity().get(), true)?;
         match shift {
             // The paint lives in a space the path is carried into: draw
             // the path there, under the transform that undoes it.
@@ -299,7 +325,7 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
         }
         .map_err(|e| format!("fill: {e}"))
     };
-    let stroke = |sb: &mut SceneBuilder<'_>| -> Result<(), Unsupported> {
+    let stroke = |sb: &mut SceneBuilder<'_>, cx: &mut Cx<'_>| -> Result<(), Unsupported> {
         let Some(stroke) = path.stroke() else {
             return Ok(());
         };
@@ -326,7 +352,7 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
                 offset: stroke.dashoffset(),
             }),
         };
-        let (paint, shift) = paint(sb, stroke.paint(), stroke.opacity().get(), false)?;
+        let (paint, shift) = paint(sb, cx, stroke.paint(), stroke.opacity().get(), false)?;
         if shift.is_some() {
             return Err("stroke with a skewed radial gradient".into());
         }
@@ -335,12 +361,12 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
     };
     match path.paint_order() {
         usvg::PaintOrder::FillAndStroke => {
-            fill(sb)?;
-            stroke(sb)
+            fill(sb, cx)?;
+            stroke(sb, cx)
         }
         usvg::PaintOrder::StrokeAndFill => {
-            stroke(sb)?;
-            fill(sb)
+            stroke(sb, cx)?;
+            fill(sb, cx)
         }
     }
 }
@@ -351,6 +377,7 @@ fn path(sb: &mut SceneBuilder<'_>, path: &usvg::Path, space: Affine) -> Result<(
 /// otherwise). `may_shift` is false for strokes, which cannot be carried.
 fn paint(
     sb: &mut SceneBuilder<'_>,
+    cx: &mut Cx<'_>,
     paint: &usvg::Paint,
     opacity: f32,
     may_shift: bool,
@@ -363,7 +390,31 @@ fn paint(
                 None,
             ))
         }
-        usvg::Paint::Pattern(_) => Err("pattern".into()),
+        usvg::Paint::Pattern(pattern) => {
+            if opacity < 1.0 {
+                return Err("pattern under an opacity".into());
+            }
+            let rect = pattern.rect();
+            let tiling = Tiling::new(Rect::new(
+                rect.x() as f64,
+                rect.y() as f64,
+                rect.x() as f64 + rect.width() as f64,
+                rect.y() as f64 + rect.height() as f64,
+            ));
+            sb.push_pattern(&tiling)
+                .map_err(|e| format!("pattern: {e}"))?;
+            group(sb, cx, pattern.root(), Affine::IDENTITY)?;
+            Ok((
+                Paint::Pattern {
+                    pattern: sb.pop_pattern().map_err(|e| format!("pattern: {e}"))?,
+                    transform: sb
+                        .intern_transform(affine(pattern.transform()))
+                        .map_err(|e| format!("pattern: {e}"))?,
+                    color: None,
+                },
+                None,
+            ))
+        }
         usvg::Paint::LinearGradient(g) => {
             let stops = stops(sb, g, opacity)?;
             let inverse = affine(g.transform())

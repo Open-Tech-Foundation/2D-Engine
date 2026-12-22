@@ -4,9 +4,13 @@
 //! a live object (Doc 05 D1). Every step carries all of its own style; groups
 //! are the only nesting (D2).
 
+use std::sync::Arc;
+
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
-use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
+use otf_2d_engine_scene::{
+    Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling, TextRenderMode,
+};
 use otf_fonts_core::{Family, Generic};
 use otf_fonts_layout::Align;
 
@@ -37,7 +41,7 @@ impl Drawing {
 
 /// One thing to draw.
 ///
-/// Non-exhaustive: shadows and other later phases join this list.
+/// Non-exhaustive: later phases join this list.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Step {
@@ -148,11 +152,17 @@ pub struct Style {
     /// `0..=1`; 1 is opaque. Fill and stroke fade together, so where they
     /// overlap the fill does not show through the stroke.
     pub opacity: f32,
-    /// Only source-over until blend modes arrive (DA.3).
+    /// How the step's colours mix with what is beneath it, as CSS
+    /// `mix-blend-mode` does: the step paints as one, then blends.
     pub blend: BlendMode,
     /// Applied to the shape and to its paint: a gradient turns with the
     /// shape it fills.
     pub transform: Affine,
+    /// Box shadows, as CSS `box-shadow` lists them: the first is on top.
+    /// Only a [`Step::Rect`] and a [`TextBox`] are boxes; on any other step
+    /// a shadow is an error. Outer shadows go under the box's fill and
+    /// background, inset ones over it and under the stroke and the text.
+    pub shadows: Vec<Shadow>,
     /// How the fill and stroke overprint in print (D-76). Carried to vector
     /// writers; rendering ignores it.
     pub overprint: Option<OverprintMode>,
@@ -166,6 +176,7 @@ impl Default for Style {
             opacity: 1.0,
             blend: BlendMode::SrcOver,
             transform: Affine::IDENTITY,
+            shadows: Vec::new(),
             overprint: None,
         }
     }
@@ -189,6 +200,43 @@ impl Style {
     }
 }
 
+/// One shadow of a CSS `box-shadow` list, with CSS's meanings.
+///
+/// It is cast by the box itself — a rect with its corner radii, or a text
+/// box's outer rectangle — whether or not the box is filled. An outer
+/// shadow shows only outside the box, an inset one only inside it. A stroke
+/// does not widen the box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shadow {
+    /// How far right the shadow is moved; negative is left.
+    pub offset_x: f32,
+    /// How far down the shadow is moved; negative is up.
+    pub offset_y: f32,
+    /// CSS's blur radius, twice the Gaussian's standard deviation. Zero is
+    /// a sharp edge; negative is an error.
+    pub blur: f32,
+    /// How far the shadow grows on every side before it is blurred;
+    /// negative shrinks it.
+    pub spread: f32,
+    pub color: Ink,
+    /// Cast inside the box instead of outside it.
+    pub inset: bool,
+}
+
+impl Shadow {
+    /// An outer shadow with no spread: CSS `offset_x offset_y blur color`.
+    pub fn new(offset_x: f32, offset_y: f32, blur: f32, color: impl Into<Ink>) -> Shadow {
+        Shadow {
+            offset_x,
+            offset_y,
+            blur,
+            spread: 0.0,
+            color: color.into(),
+            inset: false,
+        }
+    }
+}
+
 /// A paint.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fill {
@@ -207,6 +255,66 @@ pub enum Fill {
         stops: Vec<Stop>,
         extend: Extend,
     },
+    /// A drawing of its own, repeated across the shape (Canvas's
+    /// `createPattern`, SVG's `<pattern>`, PDF's tiling patterns). Fills
+    /// that share one `Arc` share it in the scene too.
+    Pattern {
+        pattern: Arc<Pattern>,
+        /// The pattern's space into the shape's.
+        transform: Affine,
+        /// The colour of an [`uncolored`](Pattern::uncolored) pattern, and
+        /// only of one.
+        color: Option<Ink>,
+    },
+}
+
+/// What a [`Fill::Pattern`] repeats: a tile, and the distance between
+/// tiles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    /// The tile's box, in the pattern's own space; steps are cut to it.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// From one tile to the next. Smaller than the box, tiles overlap, at
+    /// most eight times over; larger, there are gaps.
+    pub x_step: f32,
+    pub y_step: f32,
+    /// The steps are a stencil, coloured by each fill that uses it: only
+    /// their opacity counts. They may then hold no gradient, pattern or
+    /// image.
+    pub uncolored: bool,
+    /// What a tile shows. No step may carry a tag: the tile stands in many
+    /// places at once.
+    pub steps: Vec<Step>,
+}
+
+impl Pattern {
+    /// Tiles of `width` × `height` from the origin, edge to edge, in the
+    /// steps' own colours.
+    pub fn new(width: f32, height: f32, steps: Vec<Step>) -> Pattern {
+        Pattern {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            x_step: width,
+            y_step: height,
+            uncolored: false,
+            steps,
+        }
+    }
+}
+
+impl From<Pattern> for Fill {
+    fn from(pattern: Pattern) -> Fill {
+        Fill::Pattern {
+            pattern: Arc::new(pattern),
+            transform: Affine::IDENTITY,
+            color: None,
+        }
+    }
 }
 
 impl From<Ink> for Fill {
@@ -399,8 +507,19 @@ pub struct TextBox {
     /// Space between the box's edges and the text, on every side.
     pub padding: f32,
     /// The text's fill and stroke (outlined text), opacity, blend and
-    /// transform. The transform applies to the box, background included.
+    /// transform, and the box's shadows. The transform applies to the box,
+    /// background included.
     pub style: Style,
+    /// What is done with the glyphs (D-106). `None` paints them with what
+    /// [`style`](Self::style) has: its fill, its stroke, or the stroke over
+    /// the fill. A mode names it outright, and a paint it does not use is
+    /// left out: [`Invisible`](TextRenderMode::Invisible) text draws nothing
+    /// and is still there for a vector writer to make searchable.
+    ///
+    /// A mode that clips shows every later step of the same list, to the end
+    /// of its group, only through the text. The box's opacity and blend do
+    /// not touch the clip, and an empty text clips nothing.
+    pub mode: Option<TextRenderMode>,
     /// Marks the text for accessibility and vector writers, as on a group.
     pub tag: Option<Tag>,
 }
@@ -432,6 +551,7 @@ impl TextBox {
             background: None,
             padding: 0.0,
             style: Style::fill(fill),
+            mode: None,
             tag: None,
         }
     }
