@@ -69,6 +69,10 @@ pub fn grids(width: u32, height: u32) -> [Grid; 4] {
 /// "a fractional offset" can mean.
 pub const FRACTIONAL: Vec2 = Vec2::new(0.375, 0.625);
 
+/// What device pixel `(x, y)` holds before a render, in the target's format:
+/// its first `bytes_per_pixel` bytes. For `Backdrop::Target` (D-107).
+pub type Under<'a> = &'a dyn Fn(i32, i32) -> [u8; 16];
+
 /// Renders `scene` under `params` whole, into a `format` target, then in
 /// every grid of [`grids`], as it is and moved by [`FRACTIONAL`], and checks
 /// every tile's bytes against the matching region of the whole render. A
@@ -78,11 +82,22 @@ pub fn tiles_match(
     params: &RenderParams<'_>,
     format: PixelFormat,
 ) -> Result<(), String> {
+    tiles_match_onto(scene, params, format, None)
+}
+
+/// [`tiles_match`], each target holding `under` before it is drawn into. A
+/// tile's pixels outside the surface must be left as they were.
+pub fn tiles_match_onto(
+    scene: &Scene,
+    params: &RenderParams<'_>,
+    format: PixelFormat,
+    under: Option<Under<'_>>,
+) -> Result<(), String> {
     for shift in [Vec2::ZERO, FRACTIONAL] {
         let mut params = *params;
         params.transform = params.transform.then(Affine::translate(shift));
         for grid in grids(params.width, params.height) {
-            grid_matches(scene, &params, format, grid)
+            grid_matches(scene, &params, format, grid, under)
                 .map_err(|e| format!("shifted by {shift:?}: {e}"))?;
         }
     }
@@ -95,11 +110,20 @@ pub fn grid_matches(
     params: &RenderParams<'_>,
     format: PixelFormat,
     grid: Grid,
+    under: Option<Under<'_>>,
 ) -> Result<(), String> {
     let (width, height) = (params.width, params.height);
     let bytes = format.bytes_per_pixel();
     let mut renderer = CpuRenderer::new();
-    let whole = render(&mut renderer, scene, params, format, None, width, height)?;
+    let whole = render_onto(
+        &mut renderer,
+        scene,
+        params,
+        format,
+        None,
+        (width, height),
+        under,
+    )?;
     // A window wholly off the surface shows nothing but the clear.
     let base = render(
         &mut renderer,
@@ -115,14 +139,14 @@ pub fn grid_matches(
     while y < height as i32 {
         let mut x = grid.x;
         while x < width as i32 {
-            let tile = render(
+            let tile = render_onto(
                 &mut renderer,
                 scene,
                 params,
                 format,
                 Some((x, y)),
-                grid.width,
-                grid.height,
+                (grid.width, grid.height),
+                under,
             )?;
             for row in 0..grid.height {
                 for column in 0..grid.width {
@@ -131,9 +155,12 @@ pub fn grid_matches(
                     let got = &tile[at..at + bytes];
                     let inside =
                         (0..width as i32).contains(&dx) && (0..height as i32).contains(&dy);
+                    let kept = under.map(|under| under(dx, dy));
                     let want = if inside {
                         let at = (dy as usize * width as usize + dx as usize) * bytes;
                         &whole[at..at + bytes]
+                    } else if let Some(kept) = &kept {
+                        &kept[..bytes]
                     } else {
                         &base[..]
                     };
@@ -164,7 +191,39 @@ pub fn render(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
+    render_onto(
+        renderer,
+        scene,
+        params,
+        format,
+        origin,
+        (width, height),
+        None,
+    )
+}
+
+/// [`render`] into a target that holds `under` first.
+pub fn render_onto(
+    renderer: &mut CpuRenderer,
+    scene: &Scene,
+    params: &RenderParams<'_>,
+    format: PixelFormat,
+    origin: Option<(i32, i32)>,
+    (width, height): (u32, u32),
+    under: Option<Under<'_>>,
+) -> Result<Vec<u8>, String> {
     let mut pixmap = Pixmap::new(width, height, format);
+    if let Some(under) = under {
+        let (left, top) = origin.unwrap_or((0, 0));
+        let bytes = format.bytes_per_pixel();
+        let mut target = pixmap.as_target();
+        for y in 0..height {
+            let row = target.row_mut(y).expect("a row");
+            for (x, pixel) in row.chunks_exact_mut(bytes).enumerate() {
+                pixel.copy_from_slice(&under(left + x as i32, top + y as i32)[..bytes]);
+            }
+        }
+    }
     {
         let target = pixmap.as_target();
         let mut target = match origin {

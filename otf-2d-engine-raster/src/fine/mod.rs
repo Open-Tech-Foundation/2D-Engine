@@ -38,8 +38,9 @@ use otf_2d_engine_color::Color;
 
 pub use dispatch::Simd;
 pub use float::{
-    FloatSolid, composite_layer_f32, encode_f32, encode_f32_in, float_pixel_at,
-    render_gradient_f32, render_image_f32, render_pattern_f32, render_shadow_f32, render_solid_f32,
+    FloatSolid, composite_layer_f32, decode_f32_in, encode_f32, encode_f32_in, encode_f32_onto,
+    float_pixel_at, render_gradient_f32, render_image_f32, render_pattern_f32, render_shadow_f32,
+    render_solid_f32,
 };
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
 pub use group::{GroupComposite, composite_group, decode_premul};

@@ -15,16 +15,16 @@
 //! multiply-add, so neither the kernel choice nor the thread schedule can
 //! change a bit. A vectorised kernel is later work, measured against this one.
 
-use otf_2d_engine_color::{BlendSpace, Color, f32_to_alpha8, linear_to_srgb8};
+use otf_2d_engine_color::{
+    BlendSpace, Color, alpha8_to_f32, f32_to_alpha8, linear_to_srgb8, srgb8_to_linear,
+};
 
 use super::{
     FineStats, GradientPaint, ImagePaint, PatternPaint, ShadowPaint, Simd, Window, count,
     dispatch_bands,
 };
 use crate::mask::{CoverageMask, mul_coverage};
-#[cfg(any(doc, test))]
-use crate::pixels::PixelFormat;
-use crate::pixels::TargetMut;
+use crate::pixels::{PixelFormat, TargetMut};
 use crate::strips::{StripKind, Strips};
 use crate::threads::ThreadPool;
 
@@ -353,7 +353,66 @@ pub fn encode_f32(source: &[u8], target: &mut TargetMut<'_>) {
 /// target, whose pixels are linear light whatever the scene's space, they
 /// are decoded, extended values kept.
 pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpace) {
+    encode(source, target, space, false);
+}
+
+/// [`encode_f32_in`] for a picture drawn onto what [`decode_f32_in`] read
+/// from the same `target` (D-107): a pixel still as it was read is not
+/// written, so it keeps its exact bytes whatever the conversions round.
+pub fn encode_f32_onto(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpace) {
+    encode(source, target, space, true);
+}
+
+/// Reads `target`'s pixels into `out`, packed [`PixelFormat::Rgba32FPremul`]
+/// rows holding the values a scene blending in `space` draws onto (D-107):
+/// the inverse of [`encode_f32_in`]. `out` must hold every row.
+pub fn decode_f32_in(target: &TargetMut<'_>, out: &mut [u8], space: BlendSpace) {
     let format = target.format();
+    let width = target.width() as usize;
+    for y in 0..target.height() {
+        let start = y as usize * width * PIXEL;
+        let (Some(row), Some(out)) = (target.row(y), out.get_mut(start..start + width * PIXEL))
+        else {
+            continue;
+        };
+        let pixels = row.chunks_exact(format.bytes_per_pixel());
+        for (pixel, out) in pixels.zip(out.as_chunks_mut::<PIXEL>().0) {
+            store(out, decode(pixel, format, space));
+        }
+    }
+}
+
+/// One pixel of a target as the `f32` pipeline blends it in `space`.
+#[inline]
+fn decode(pixel: &[u8], format: PixelFormat, space: BlendSpace) -> [f32; 4] {
+    if format.is_float() {
+        let linear = pixel.first_chunk::<PIXEL>().map_or([0.0; 4], load);
+        return space.from_linear_premul(linear);
+    }
+    let Some(pixel) = pixel.first_chunk::<4>() else {
+        return [0.0; 4];
+    };
+    let decode: fn(u8) -> f32 = match space {
+        BlendSpace::LinearLight => srgb8_to_linear,
+        BlendSpace::Srgb => alpha8_to_f32,
+    };
+    let [r, g, b] = format.channel_order();
+    [
+        decode(pixel[r]),
+        decode(pixel[g]),
+        decode(pixel[b]),
+        alpha8_to_f32(pixel[3]),
+    ]
+}
+
+/// [`encode_f32_in`], leaving pixels alone that hold what `target` does
+/// when `keep` says so.
+fn encode(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpace, keep: bool) {
+    let format = target.format();
+    // By bits, so a NaN that was there stays there.
+    let kept = |source: &[u8; PIXEL], out: &[u8]| {
+        keep && load(source).map(f32::to_bits) == decode(out, format, space).map(f32::to_bits)
+    };
     if format.is_float() {
         if space == BlendSpace::LinearLight {
             return;
@@ -372,6 +431,9 @@ pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpac
                 .iter()
                 .zip(row.as_chunks_mut::<PIXEL>().0);
             for (source, out) in pairs {
+                if kept(source, out) {
+                    continue;
+                }
                 let linear = space.to_linear_premul(load(source));
                 for (channel, value) in linear.iter().enumerate() {
                     out[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
@@ -380,7 +442,7 @@ pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpac
         }
         return;
     }
-    let encode: fn(f32) -> u8 = match space {
+    let to_byte: fn(f32) -> u8 = match space {
         BlendSpace::LinearLight => linear_to_srgb8,
         BlendSpace::Srgb => f32_to_alpha8,
     };
@@ -399,12 +461,15 @@ pub fn encode_f32_in(source: &[u8], target: &mut TargetMut<'_>, space: BlendSpac
             .iter()
             .zip(row.as_chunks_mut::<4>().0);
         for (source, out) in pairs {
+            if kept(source, out) {
+                continue;
+            }
             let [r, g, b, a] = load(source);
             let a = if a.is_nan() { 0.0 } else { a.clamp(0.0, 1.0) };
             let channel = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, a) };
             let rgb = [channel(r), channel(g), channel(b)];
             for (channel, &slot) in order.iter().enumerate() {
-                out[slot] = encode(rgb[channel]);
+                out[slot] = to_byte(rgb[channel]);
             }
             out[3] = f32_to_alpha8(a);
         }

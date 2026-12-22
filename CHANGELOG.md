@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Drawing onto existing pixels (D-107). `RenderParams::backdrop` is
+  `Backdrop::BaseColor`, which clears the target as before and is the
+  default, or `Backdrop::Target`, which draws onto the pixels the target
+  holds. Blend modes and knockout groups see them as they do a Canvas's,
+  and isolated groups still start transparent. Works for 8-bit and float
+  targets, in both blend spaces and pipelines, and with a render origin,
+  where tiles equal the whole render byte for byte. A pixel nothing is
+  drawn on keeps its exact bytes. Multiply and screen over a photo match
+  Chrome's Canvas within 2 codes away from antialiased edges.
+- `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
+
+### Changed
+
+- **Breaking:** `RenderParams` has a `backdrop` field. Code that starts from
+  `RenderParams::new` is unaffected.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

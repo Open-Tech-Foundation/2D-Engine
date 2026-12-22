@@ -10,14 +10,15 @@ use otf_2d_engine_color::{
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
-    Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
-    GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge, ImagePaint,
-    ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend, RenderError,
-    RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint,
-    Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_group,
-    composite_layer, composite_layer_f32, decode_premul, encode_f32_in, render_gradient,
-    render_gradient_f32, render_image, render_image_f32, render_pattern, render_pattern_f32,
-    render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked, render_solid_paint,
+    Backdrop, Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
+    FloatSolid, GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge,
+    ImagePaint, ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend,
+    RenderError, RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd,
+    SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments,
+    composite_group, composite_layer, composite_layer_f32, decode_f32_in, decode_premul,
+    encode_f32_in, encode_f32_onto, render_gradient, render_gradient_f32, render_image,
+    render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
+    render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
     BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
@@ -998,6 +999,9 @@ impl RasterBackend for CpuBackend {
             check_patterns(scene, tags, params.transform, format.bytes_per_pixel())?;
             self.forget_cells();
         }
+        // Drawn onto the pixels already there (D-107): nothing else changes,
+        // since blends and knockout groups read the target anyway.
+        let onto = params.backdrop == Backdrop::Target;
         if stats.pipeline == Pipeline::F32
             && (!target.format().is_float() || space != BlendSpace::LinearLight)
         {
@@ -1006,11 +1010,15 @@ impl RasterBackend for CpuBackend {
             // end (D-87). So too a float target when the scene blends in
             // sRGB: its pixels are linear light, so the picture is decoded
             // into it at the end (D-100).
+            // Onto the target's own pixels, they are read into it first.
             let mut work = core::mem::take(&mut self.layers.float_work);
             let len = target.width() as usize
                 * target.height() as usize
                 * PixelFormat::Rgba32FPremul.bytes_per_pixel();
             work.resize(len, 0);
+            if onto {
+                decode_f32_in(target, &mut work, space);
+            }
             if let Ok(float_target) = TargetMut::new(
                 &mut work,
                 target.width(),
@@ -1021,13 +1029,21 @@ impl RasterBackend for CpuBackend {
                     Some((x, y)) => float_target.with_origin(x, y),
                     None => float_target,
                 };
-                float_target.clear(params.base_color, &self.tables);
+                if !onto {
+                    float_target.clear(params.base_color, &self.tables);
+                }
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
-            encode_f32_in(&work, target, space);
+            if onto {
+                encode_f32_onto(&work, target, space);
+            } else {
+                encode_f32_in(&work, target, space);
+            }
             self.layers.float_work = work;
         } else {
-            target.clear(params.base_color, &self.tables);
+            if !onto {
+                target.clear(params.base_color, &self.tables);
+            }
             self.draw_all(resolved, target, params, simd, &mut stats);
         }
 
@@ -1309,11 +1325,12 @@ fn choose_pipeline(
 }
 
 /// Whether any colour the render draws with is outside sRGB's own space: a
-/// paint or stop recorded in Display P3 or Rec.2020, the base colour, or a
+/// paint or stop recorded in Display P3 or Rec.2020, the base colour if it is
+/// used, or a
 /// CMYK table converting into one while the scene has print colours.
 fn wide_gamut(params: &RenderParams<'_>, scene: &Scene) -> bool {
     let wide = |code: u32| color_space_from_u32(code) != ColorSpace::Srgb;
-    params.base_color.space != ColorSpace::Srgb
+    (params.backdrop == Backdrop::BaseColor && params.base_color.space != ColorSpace::Srgb)
         || (params
             .cmyk
             .is_some_and(|table| table.space != ColorSpace::Srgb)

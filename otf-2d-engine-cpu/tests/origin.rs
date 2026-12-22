@@ -242,7 +242,7 @@ fn windows_tile_exactly_under_any_tile_geometry() {
                 step_y: 1,
             },
         ] {
-            tiles::grid_matches(&scene, &params, PixelFormat::Rgba8Premul, grid)
+            tiles::grid_matches(&scene, &params, PixelFormat::Rgba8Premul, grid, None)
                 .unwrap_or_else(|e| panic!("{width}×{height} tiles: {e}"));
         }
     }

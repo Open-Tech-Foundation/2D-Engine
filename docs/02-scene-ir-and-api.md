@@ -743,7 +743,13 @@ pub struct RenderParams {
     /// pixels from there, byte for byte as a whole render would (D-98).
     pub width:      u32,
     pub height:     u32,
+    /// What the target is cleared to. Unused with `Backdrop::Target`.
     pub base_color: Color,
+    /// `BaseColor` (default) clears the target first. `Target` draws onto
+    /// the pixels it holds, as a Canvas does: blend modes and knockout
+    /// groups see them, isolated groups do not. They are read in the
+    /// target's own convention, so a render can be drawn onto (D-107).
+    pub backdrop:   Backdrop,
     /// None = whole surface. Some = incremental redraw (Doc 03).
     pub damage:     Option<&[Rect]>,
     /// Caller-supplied. None = single-threaded.

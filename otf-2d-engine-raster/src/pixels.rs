@@ -155,7 +155,7 @@ impl<'a> TargetMut<'a> {
     /// exactly the bytes of the same region of a render of the whole
     /// surface. The origin may be negative, and the window may reach past
     /// the surface's edges; what lies outside the surface is the base
-    /// colour.
+    /// colour, or left as it is with [`Backdrop::Target`](crate::Backdrop).
     #[must_use]
     pub fn with_origin(mut self, x: i32, y: i32) -> TargetMut<'a> {
         self.origin = Some((x, y));
