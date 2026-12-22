@@ -12,18 +12,18 @@ use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
     GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge, ImagePaint,
-    ImageSource, Pipeline, PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats,
-    Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec,
-    SurfaceSize, TargetMut, clip_segments, composite_group, composite_layer, composite_layer_f32,
-    decode_premul, encode_f32_in, render_gradient, render_gradient_f32, render_image,
-    render_image_f32, render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked,
-    render_solid_paint,
+    ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend, RenderError,
+    RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint,
+    Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_group,
+    composite_layer, composite_layer_f32, decode_premul, encode_f32_in, render_gradient,
+    render_gradient_f32, render_image, render_image_f32, render_pattern, render_pattern_f32,
+    render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedLayer,
-    ResolvedScene, Sampling, Scene, StrokeDesc, TransformRef, color_from_record,
-    color_space_from_u32,
+    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
+    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, PatternRef, ResolveParams, ResolvedDraw,
+    ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene, StrokeDesc,
+    TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -70,6 +70,9 @@ pub struct CpuBackend {
     /// The glyph cache and its workspaces (T4.2). Boxed for the reason
     /// `mask` is.
     text: alloc::boxed::Box<Text>,
+    /// Draws the cells of tiling patterns (D-105); made by the first scene
+    /// that uses one.
+    pattern: Option<alloc::boxed::Box<PatternWorker>>,
 }
 
 impl Default for CpuBackend {
@@ -95,6 +98,7 @@ impl CpuBackend {
             shape: false,
             layers: alloc::boxed::Box::default(),
             text: alloc::boxed::Box::default(),
+            pattern: None,
         }
     }
 
@@ -154,12 +158,15 @@ impl CpuBackend {
             + self.mask.memory_usage()
             + self.layers.memory_usage()
             + self.text.memory_usage()
+            + self
+                .pattern
+                .as_ref()
+                .map_or(0, |pattern| pattern.memory_usage())
     }
 }
 
 impl CpuBackend {
-    /// Clears `target` and draws every resolved draw into it, layers and
-    /// all. The target's format picks the pipeline's stage 6: float for
+    /// Draws every resolved draw into `target`, layers and all. The target's format picks the pipeline's stage 6: float for
     /// [`PixelFormat::Rgba32FPremul`], bytes otherwise.
     fn draw_all(
         &mut self,
@@ -169,8 +176,6 @@ impl CpuBackend {
         simd: Simd,
         stats: &mut RenderStats,
     ) {
-        target.clear(params.base_color, &self.tables);
-
         self.mask_clip = None;
 
         let mut layers = core::mem::take(&mut *self.layers);
@@ -497,6 +502,21 @@ impl CpuBackend {
         ) else {
             return;
         };
+        if let DrawPaint::Pattern {
+            pattern, transform, ..
+        } = paint
+            && !self.shape
+            && !self.draw_cell(
+                scene,
+                pattern,
+                scene.transform(transform).then(draw_transform),
+                target.format(),
+                params,
+                simd,
+            )
+        {
+            return;
+        }
         let mut raster = Raster {
             flattener: &mut self.flattener,
             clipped: &mut self.clipped,
@@ -570,6 +590,7 @@ impl CpuBackend {
                 &self.tables,
                 &mut self.stops,
                 &mut self.shadows,
+                self.pattern.as_deref(),
                 resolved,
                 draw,
                 draw_transform,
@@ -774,6 +795,17 @@ impl CpuBackend {
             return;
         }
 
+        if let DrawPaint::Pattern {
+            pattern, transform, ..
+        } = paint
+        {
+            let scene = resolved.scene();
+            let to_device = scene.transform(transform).then(draw_transform);
+            if !self.draw_cell(scene, pattern, to_device, target.format(), params, simd) {
+                return;
+            }
+        }
+
         // Stages 4 and 5.
         let bins = self.binner.bin(&self.clipped, params.tile, surface);
         stats.tiles_rasterized += bins.stats().tiles;
@@ -792,6 +824,7 @@ impl CpuBackend {
             &self.tables,
             &mut self.stops,
             &mut self.shadows,
+            self.pattern.as_deref(),
             resolved,
             draw,
             draw_transform,
@@ -840,6 +873,17 @@ impl RasterBackend for CpuBackend {
         stats.draws_culled = resolved.stats().culled;
         let space = resolved.scene().blend_space();
         self.use_space(space);
+        if !resolved.scene().patterns().is_empty() {
+            let format = if stats.pipeline == Pipeline::F32 {
+                PixelFormat::Rgba32FPremul
+            } else {
+                target.format()
+            };
+            let scene = resolved.scene();
+            let tags = 0..scene.tags().len();
+            check_patterns(scene, tags, params.transform, format.bytes_per_pixel())?;
+            self.forget_cells();
+        }
         if stats.pipeline == Pipeline::F32
             && (!target.format().is_float() || space != BlendSpace::LinearLight)
         {
@@ -863,11 +907,13 @@ impl RasterBackend for CpuBackend {
                     Some((x, y)) => float_target.with_origin(x, y),
                     None => float_target,
                 };
+                float_target.clear(params.base_color, &self.tables);
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
             encode_f32_in(&work, target, space);
             self.layers.float_work = work;
         } else {
+            target.clear(params.base_color, &self.tables);
             self.draw_all(resolved, target, params, simd, &mut stats);
         }
 
@@ -893,6 +939,180 @@ impl RasterBackend for CpuBackend {
     fn memory_usage(&self) -> usize {
         CpuBackend::memory_usage(self)
     }
+}
+
+/// Draws the cell of one tiling pattern at a time (D-105): a backend of its
+/// own, since a pattern is drawn in the middle of the draw it paints, and
+/// the pixels it leaves. A pattern inside a pattern uses this one's own.
+/// Kept across frames, so a frame allocates nothing (I-9).
+#[derive(Debug)]
+struct PatternWorker {
+    backend: CpuBackend,
+    resolver: Resolver,
+    /// At most [`otf_2d_engine_raster::MAX_PATTERN_CELL_BYTES`].
+    pixels: Vec<u8>,
+    /// What `pixels` holds this frame, so draws that follow each other with
+    /// one pattern draw its cell once.
+    held: Option<(PatternRef, u32, u32, PixelFormat)>,
+    /// The cell as the current draw places it.
+    cell: Option<PatternCell>,
+}
+
+impl PatternWorker {
+    fn new() -> PatternWorker {
+        PatternWorker {
+            backend: CpuBackend::new(),
+            resolver: Resolver::new(),
+            pixels: Vec::new(),
+            held: None,
+            cell: None,
+        }
+    }
+
+    fn memory_usage(&self) -> usize {
+        self.backend.memory_usage() + self.resolver.memory_usage() + self.pixels.capacity()
+    }
+}
+
+impl CpuBackend {
+    /// Forgets the drawn cells: another scene may give the same handles
+    /// other patterns.
+    fn forget_cells(&mut self) {
+        let mut next = self.pattern.as_mut();
+        while let Some(worker) = next {
+            worker.held = None;
+            next = worker.backend.pattern.as_mut();
+        }
+    }
+
+    /// Draws the cell of `pattern` as `to_device` places it, for
+    /// [`paint_strips`] to read. False when there is nothing to paint with.
+    fn draw_cell(
+        &mut self,
+        scene: &Scene,
+        pattern: PatternRef,
+        to_device: Affine,
+        format: PixelFormat,
+        params: &RenderParams<'_>,
+        simd: Simd,
+    ) -> bool {
+        let bytes = format.bytes_per_pixel();
+        let Some(tiling) = scene.pattern(pattern) else {
+            return false;
+        };
+        // One too large was refused before anything was drawn.
+        let Ok(Some(cell)) = PatternCell::new(&tiling, to_device, bytes) else {
+            return false;
+        };
+        let worker = self
+            .pattern
+            .get_or_insert_with(|| alloc::boxed::Box::new(PatternWorker::new()));
+        worker.cell = Some(cell);
+        let held = Some((pattern, cell.width, cell.height, format));
+        if worker.held == held {
+            return true;
+        }
+        worker.held = held;
+        worker.pixels.clear();
+        worker.pixels.resize(cell.len(bytes), 0);
+        worker.backend.use_space(self.tables.space());
+        // One glyph cache, within one budget, whatever draws the text.
+        core::mem::swap(&mut self.text, &mut worker.backend.text);
+        let inside = RenderParams {
+            width: cell.width,
+            height: cell.height,
+            damage: None,
+            transform: Affine::IDENTITY,
+            ..*params
+        };
+        let whole = Rect::new(0.0, 0.0, cell.width as f64, cell.height as f64);
+        // The tiles that reach into the cell from the left and above, then
+        // the cell's own: further right and down is on top.
+        let (across, down) = tiling.overlap();
+        for row in (0..down).rev() {
+            for column in (0..across).rev() {
+                let back = Vec2::new(
+                    -(column as f64) * tiling.x_step,
+                    -(row as f64) * tiling.y_step,
+                );
+                let place = Affine::translate(back).then(cell.from_pattern);
+                let shown = place.transform_rect_bbox(tiling.rect).intersect(whole);
+                let resolved = worker.resolver.resolve_pattern(
+                    scene,
+                    pattern,
+                    &ResolveParams::new(shown).with_transform(place),
+                );
+                let Ok(mut target) =
+                    TargetMut::new(&mut worker.pixels, cell.width, cell.height, format)
+                else {
+                    continue;
+                };
+                // What the pattern costs is not counted as the scene's.
+                let mut stats = RenderStats::default();
+                worker
+                    .backend
+                    .draw_all(&resolved, &mut target, &inside, simd, &mut stats);
+            }
+        }
+        core::mem::swap(&mut self.text, &mut worker.backend.text);
+        true
+    }
+}
+
+/// Checks every pattern the draws in `tags` paint with, and the patterns
+/// those are painted with, before anything is drawn (I-8, D-105): a render
+/// that would need a cell over the limit fails whole. Read from the scene's
+/// tags, as [`check_images`] reads its paints, so culling cannot matter.
+fn check_patterns(
+    scene: &Scene,
+    tags: core::ops::Range<usize>,
+    to_device: Affine,
+    bytes_per_pixel: usize,
+) -> Result<(), RenderError> {
+    let mut next = tags.start;
+    while let Some(tag) = scene.tags().get(next).filter(|_| next < tags.end) {
+        next += 1;
+        if tag.kind == DrawKind::BeginPattern.to_u8() {
+            if let Some(desc) = scene.patterns().get(tag.payload as usize) {
+                next = next.max(desc.end_tag as usize);
+            }
+            continue;
+        }
+        let Some(paint) = scene
+            .paints()
+            .get(tag.paint as usize)
+            .filter(|paint| paint.kind == PaintKind::Pattern.to_u32())
+        else {
+            continue;
+        };
+        let pattern = PatternRef::new(paint.image);
+        let (Some(tiling), Some(desc)) = (
+            scene.pattern(pattern),
+            scene.patterns().get(paint.image as usize),
+        ) else {
+            continue;
+        };
+        let transform = scene
+            .transform(TransformRef::new(paint.transform))
+            .then(scene.transform(TransformRef::new(tag.transform)))
+            .then(to_device);
+        let cell =
+            PatternCell::new(&tiling, transform, bytes_per_pixel).map_err(|(width, height)| {
+                RenderError::PatternTooLarge {
+                    pattern,
+                    width: width as u32,
+                    height: height as u32,
+                }
+            })?;
+        // Patterns nest a fixed, small depth, which the scene checks.
+        if let Some(cell) = cell
+            && desc.depth > 1
+        {
+            let content = desc.begin_tag as usize + 1..desc.end_tag as usize;
+            check_patterns(scene, content, cell.from_pattern, bytes_per_pixel)?;
+        }
+    }
+    Ok(())
 }
 
 /// The stroke style, as stage 3 asks for it.
@@ -1507,6 +1727,7 @@ fn paint_strips(
     tables: &FineTables,
     stops: &mut Vec<GradientStop>,
     shadows: &mut ShadowTables,
+    pattern: Option<&PatternWorker>,
     resolved: &ResolvedScene<'_>,
     draw: &ResolvedDraw,
     draw_transform: Affine,
@@ -1516,6 +1737,20 @@ fn paint_strips(
     let transform = draw_transform;
     let float = target.format().is_float();
     match paint {
+        DrawPaint::Pattern { color, .. } => {
+            let paint = pattern.and_then(|worker| {
+                PatternPaint::new(worker.cell?, &worker.pixels, color, target.format(), tables)
+            });
+            match paint {
+                Some(paint) if float => {
+                    render_pattern_f32(target, strips, &paint, mask, simd, params.threads)
+                }
+                Some(paint) => {
+                    render_pattern(target, strips, &paint, mask, tables, simd, params.threads)
+                }
+                None => FineStats::default(),
+            }
+        }
         DrawPaint::Shadow { shadow, color } => {
             let paint = ShadowPaint::new(&shadow, transform, color, target.format(), tables);
             let surface = strips.surface();
@@ -1652,6 +1887,13 @@ enum DrawPaint<'a> {
         /// Image space to path space, for an image paint.
         transform: TransformRef,
     },
+    /// The cell is drawn before stage 6, by `CpuBackend::draw_cell`.
+    Pattern {
+        pattern: PatternRef,
+        transform: TransformRef,
+        /// An uncoloured pattern's colour.
+        color: Option<Color>,
+    },
 }
 
 /// A CMYK or spot colour as RGB: CMYK through `cmyk` (or the naive formula),
@@ -1667,6 +1909,21 @@ fn print_to_rgb(
 }
 
 /// The paint a draw uses, or `None` when it has none.
+/// The colour a paint record holds, in sRGB primaries, unclamped.
+#[inline]
+fn solid_color(
+    resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
+    desc: &PaintDesc,
+    cmyk: Option<&CmykConversion<'_>>,
+) -> Option<Color> {
+    let color = if desc.print_color == NO_REF {
+        color_from_record(desc.color, desc.color_space)
+    } else {
+        print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
+    };
+    Some(color.convert_to(ColorSpace::Srgb))
+}
+
 fn draw_paint<'a>(
     resolved: &otf_2d_engine_scene::ResolvedScene<'a>,
     draw: &otf_2d_engine_scene::ResolvedDraw,
@@ -1678,13 +1935,18 @@ fn draw_paint<'a>(
         .and_then(|index| resolved.scene().paints().get(index))?;
     let [g0, g1, g2, g3, g4, _] = desc.geometry;
     match PaintKind::from_u32(desc.kind)? {
-        PaintKind::Solid => {
-            let color = if desc.print_color == NO_REF {
-                color_from_record(desc.color, desc.color_space)
-            } else {
-                print_to_rgb(resolved.scene().paint_color(desc)?, cmyk)
+        PaintKind::Solid => Some(DrawPaint::Solid(solid_color(resolved, desc, cmyk)?)),
+        PaintKind::Pattern => {
+            let pattern = PatternRef::new(desc.image);
+            let color = match resolved.scene().pattern(pattern)?.uncolored {
+                true => Some(solid_color(resolved, desc, cmyk)?),
+                false => None,
             };
-            Some(DrawPaint::Solid(color.convert_to(ColorSpace::Srgb)))
+            Some(DrawPaint::Pattern {
+                pattern,
+                transform: TransformRef::new(desc.transform),
+                color,
+            })
         }
         PaintKind::LinearGradient => Some(DrawPaint::Gradient {
             geometry: GradientGeometry::Linear {

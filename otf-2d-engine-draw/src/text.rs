@@ -17,7 +17,7 @@ use otf_fonts_core::{Font, Pen, Query, Variations};
 use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 
-use crate::build::{Limits, finite, non_negative, paint, positive, shadows};
+use crate::build::{Encoding, Limits, finite, non_negative, paint, positive, shadows};
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{Direction, FontSpec, FontStyle, TextBox, VAlign};
 use crate::resources::Resources;
@@ -352,6 +352,7 @@ pub(crate) fn encode_text(
     text: &TextBox,
     laid: &Laid,
     outer: Affine,
+    enc: &Encoding<'_, '_>,
 ) -> Result<(), EncodeError> {
     let style = &text.style;
     let draws_text = style.fill.is_some() || style.stroke.is_some();
@@ -374,16 +375,16 @@ pub(crate) fn encode_text(
     shadows(sb, &style.shadows, false, boxed, transform)?;
     if let Some(background) = &text.background {
         let area = PathBuilder::new().rect(laid.outer).build();
-        let paint = paint(sb, background)?;
+        let paint = paint(sb, background, enc)?;
         sb.fill_with(FillRule::NonZero, transform, &paint, &area, &options)?;
     }
     shadows(sb, &style.shadows, true, boxed, transform)?;
     if let Some(fill) = &style.fill {
-        let paint = paint(sb, fill)?;
+        let paint = paint(sb, fill, enc)?;
         draw_runs(sb, text, laid, transform, &paint, &options)?;
     }
     if let Some(stroke) = &style.stroke {
-        let paint = paint(sb, &stroke.fill)?;
+        let paint = paint(sb, &stroke.fill, enc)?;
         let stroke_style = StrokeStyle {
             width: stroke.width,
             join: stroke.join,

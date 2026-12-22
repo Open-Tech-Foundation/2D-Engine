@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   knockout group that painting over would not reproduce
   (`Unsupported::Knockout`). `ResolvedLayer` and `DrawItem::BeginLayer`
   carry both flags.
+- Tiling patterns (D-105): `SceneBuilder::push_pattern(&Tiling)` and
+  `pop_pattern` record a tile, and `Paint::Pattern { pattern, transform,
+  color }` repeats it over any fill, stroke or glyph run. Coloured, or
+  uncoloured and taking each paint's colour; with gaps or overlaps; a
+  pattern may be painted with another. Drawn by the CPU backend, checked
+  against Ghostscript, and written by the SVG writer as `<pattern>`. A tile
+  over 64 MiB at the size it is drawn is `RenderError::PatternTooLarge`.
+  Vector front-ends read the content with `Resolver::resolve_pattern`.
+- `-draw`: `Fill::Pattern`, on every fill and stroke, with a `Pattern` of
+  steps.
+- `-raster`: `PatternCell`, `PatternPaint`, `render_pattern`,
+  `render_pattern_f32`, `MAX_PATTERN_CELL_BYTES`.
 - `-color`: `BlendMode::{ALL, from_u32, css_name, mix, over_backdrop}` and
   `blend_premul`. `-raster`: `composite_group`, `GroupComposite`,
   `decode_premul`, `TargetMut::{row, pixel_at}`. `-scene`:
@@ -33,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `Paint` and draw's `Fill` have a `Pattern` variant, and
+  `SceneMemory` a `patterns` field.
 - **Breaking:** the scene byte format is version 7. A layer with an unknown
   blend mode is refused rather than read as source-over. `LayerDesc` has a
   `flags` field.
@@ -42,7 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `-draw`'s `Style` has a `shadows` field and `Limits` a
   `shadows` limit (64 per box); struct literals need them or
   `..Default::default()`.
-
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` move from 0.7 to
   0.8 (D-101). Their types are part of the public API here, so a consumer
   that lends fonts must use 0.8 too. Nothing this engine uses changed.

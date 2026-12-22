@@ -7,8 +7,8 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef,
-    Items, Join, Paint, PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling,
-    Scene, SceneUnit, StrokeView, VectorBackend, VectorParams,
+    Items, Join, Paint, PaintColor, PathView, PatternRef, ResolveParams, ResolvedScene, Resolver,
+    Sampling, Scene, SceneUnit, StrokeView, Tiling, TransformRef, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -152,6 +152,8 @@ impl VectorBackend for SvgWriter<'_> {
             defs: String::new(),
             body: String::new(),
             gradients: HashMap::new(),
+            patterns: Vec::new(),
+            stencil: None,
             faces: Vec::new(),
             item: 0,
         };
@@ -257,6 +259,11 @@ struct Document<'r, 'o> {
     body: String,
     /// Each gradient written, by its definition, so a repeat shares it.
     gradients: HashMap<String, String>,
+    /// Each pattern written, with its placing and colour, and its ID.
+    patterns: Vec<(Paint, String)>,
+    /// The colour every solid paint takes, inside an uncoloured pattern
+    /// (D-105): its hex, and the alpha the paint's own scales.
+    stencil: Option<(String, f32)>,
     /// Fonts at a variation point, resolved once per write.
     faces: Vec<(FontRef, Vec<u32>, Outlines)>,
     /// Which item is being written, for errors.
@@ -578,7 +585,11 @@ impl Document<'_, '_> {
     fn paint(&mut self, attrs: &mut String, property: &str, paint: &Paint) -> Result<(), SvgError> {
         match *paint {
             Paint::Solid(color) => {
-                let (hex, alpha) = color_of(color);
+                let (mut hex, mut alpha) = color_of(color);
+                if let Some((color, scale)) = &self.stencil {
+                    hex.clone_from(color);
+                    alpha *= scale;
+                }
                 let _ = write!(attrs, " {property}=\"{hex}\"");
                 if alpha < 1.0 {
                     let _ = write!(
@@ -658,6 +669,14 @@ impl Document<'_, '_> {
                 let id = self.gradient(def);
                 let _ = write!(attrs, " {property}=\"url(#{id})\"");
             }
+            Paint::Pattern {
+                pattern,
+                transform,
+                color,
+            } => {
+                let id = self.pattern(paint, pattern, transform, color)?;
+                let _ = write!(attrs, " {property}=\"url(#{id})\"");
+            }
             Paint::Image { .. } => return Err(self.refuse(Unsupported::ImagePaint)),
         }
         Ok(())
@@ -710,6 +729,126 @@ impl Document<'_, '_> {
                     premultiplied_lerp(color, next, t),
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// The ID of a tiling pattern as `paint` places it (D-105), defining it
+    /// on first use.
+    ///
+    /// SVG shows a `<pattern>`'s box alone, one step wide, so tiles that
+    /// overlap are written once for each step they reach over, and a tile
+    /// narrower than its step under a clip.
+    fn pattern(
+        &mut self,
+        paint: &Paint,
+        pattern: PatternRef,
+        transform: TransformRef,
+        color: Option<PaintColor>,
+    ) -> Result<String, SvgError> {
+        if let Some((_, id)) = self.patterns.iter().find(|(held, _)| held == paint) {
+            return Ok(id.clone());
+        }
+        let scene = self.resolved.scene();
+        let Some(tiling) = scene.pattern(pattern).filter(Tiling::is_valid) else {
+            return Err(self.refuse(Unsupported::NonFinite));
+        };
+        let rect = tiling.rect;
+        let mut open = String::new();
+        let _ = write!(
+            open,
+            "<pattern id=\"{{id}}\" patternUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+             width=\"{}\" height=\"{}\"",
+            num(rect.x0, COORD_PLACES),
+            num(rect.y0, COORD_PLACES),
+            num(tiling.x_step, COORD_PLACES),
+            num(tiling.y_step, COORD_PLACES),
+        );
+        let mut placed = String::new();
+        self.transform(&mut placed, scene.transform(transform))?;
+        open.push_str(&placed.replacen(" transform=", " patternTransform=", 1));
+
+        let mut resolver = Resolver::new();
+        let params = ResolveParams::new(rect).without_culling();
+        let content = resolver.resolve_pattern(scene, pattern, &params);
+        let mut inside = Document {
+            resolved: &content,
+            options: self.options,
+            taken: core::mem::take(&mut self.taken),
+            next_id: self.next_id,
+            defs: core::mem::take(&mut self.defs),
+            body: String::new(),
+            gradients: core::mem::take(&mut self.gradients),
+            patterns: core::mem::take(&mut self.patterns),
+            stencil: color.map(color_of),
+            faces: core::mem::take(&mut self.faces),
+            item: self.item,
+        };
+        let written = inside.content(content.items());
+        let Document {
+            taken,
+            next_id,
+            defs,
+            body,
+            gradients,
+            patterns,
+            faces,
+            ..
+        } = inside;
+        self.taken = taken;
+        self.next_id = next_id;
+        self.defs = defs;
+        self.gradients = gradients;
+        self.patterns = patterns;
+        self.faces = faces;
+        written?;
+
+        let clip = if rect.width() == tiling.x_step && rect.height() == tiling.y_step {
+            None
+        } else {
+            let id = self.fresh("c");
+            let _ = writeln!(
+                self.defs,
+                "<clipPath id=\"{id}\" clipPathUnits=\"userSpaceOnUse\">\
+                 <path d=\"{}\"/></clipPath>",
+                rect_data(rect)
+            );
+            Some(id)
+        };
+        let id = self.fresh("p");
+        self.defs.push_str(&open.replacen("{id}", &id, 1));
+        self.defs.push_str(">\n");
+        let (across, down) = tiling.overlap();
+        for row in (0..down).rev() {
+            for column in (0..across).rev() {
+                let Some(clip) = &clip else {
+                    self.defs.push_str(&body);
+                    continue;
+                };
+                self.defs.push_str("<g");
+                if (row, column) != (0, 0) {
+                    let _ = write!(
+                        self.defs,
+                        " transform=\"translate({} {})\"",
+                        num(-f64::from(column) * tiling.x_step, COORD_PLACES),
+                        num(-f64::from(row) * tiling.y_step, COORD_PLACES),
+                    );
+                }
+                let _ = writeln!(self.defs, " clip-path=\"url(#{clip})\">");
+                self.defs.push_str(&body);
+                self.defs.push_str("</g>\n");
+            }
+        }
+        self.defs.push_str("</pattern>\n");
+        self.patterns.push((*paint, id.clone()));
+        Ok(id)
+    }
+
+    /// Writes the items of a pattern, for errors all counted as the item
+    /// that paints with it.
+    fn content(&mut self, mut items: Items<'_>) -> Result<(), SvgError> {
+        while let Some(item) = items.next() {
+            self.item(item, &items)?;
         }
         Ok(())
     }

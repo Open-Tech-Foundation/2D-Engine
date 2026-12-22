@@ -18,7 +18,8 @@
 use otf_2d_engine_color::{BlendSpace, Color, f32_to_alpha8, linear_to_srgb8};
 
 use super::{
-    FineStats, GradientPaint, ImagePaint, ShadowPaint, Simd, Window, count, dispatch_bands,
+    FineStats, GradientPaint, ImagePaint, PatternPaint, ShadowPaint, Simd, Window, count,
+    dispatch_bands,
 };
 use crate::mask::{CoverageMask, mul_coverage};
 #[cfg(any(doc, test))]
@@ -82,6 +83,28 @@ impl FloatSource for ShadowPaint<'_> {
     fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
         self.color_f32_at(x, y)
     }
+}
+
+impl FloatSource for PatternPaint<'_> {
+    #[inline]
+    fn color_at(&self, x: u32, y: u32) -> Option<[f32; 4]> {
+        self.color_f32_at(x, y)
+    }
+}
+
+/// Composites a tiling pattern into a float `target` (D-105).
+pub fn render_pattern_f32(
+    target: &mut TargetMut<'_>,
+    strips: &Strips<'_>,
+    paint: &PatternPaint<'_>,
+    mask: Option<&CoverageMask>,
+    simd: Simd,
+    pool: Option<&dyn ThreadPool>,
+) -> FineStats {
+    if paint.format() != target.format() {
+        return FineStats::default();
+    }
+    render(target, strips, paint, mask, simd, pool)
 }
 
 /// Composites a box shadow into a float `target` (D-99).

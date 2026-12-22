@@ -58,6 +58,7 @@ Glyph runs need the fonts the scene names, lent with
 - Solid colours; CMYK and spot inks as their sRGB values
 - Compositing: SVG composites in sRGB, so a scene that declares `BlendSpace::Srgb` (D-100) is drawn by a viewer as the engine draws it. A linear-light scene, the engine's default, differs in a viewer wherever it is translucent: a layer's opacity, a translucent colour, an antialiased edge
 - Linear and radial gradients, with pad, repeat and reflect
+- Tiling patterns, as `<pattern>`
 - Clips, layers with opacity, and transforms
 - Images as `data:` URIs, their PNG or JPEG bytes passed through
 - Glyph runs as outline paths read from `otf-fonts-core`, synthetic bold

@@ -17,7 +17,7 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
     GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle,
+    StrokeStyle, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
@@ -82,8 +82,21 @@ enum Op {
     },
 }
 
+/// A colour and a path.
+type Shape = ([u8; 4], Vec<(u8, f64, f64)>);
+
 #[derive(Debug, Clone)]
 enum PaintSpec {
+    /// A tiling pattern (D-105): tile size, overlap or gap, transform, an
+    /// uncoloured one's colour, and shapes; `nested` fills one more with it.
+    Pattern {
+        size: (f64, f64),
+        step: (f64, f64),
+        transform: [f64; 6],
+        color: Option<[u8; 4]>,
+        shapes: Vec<Shape>,
+        nested: bool,
+    },
     Solid([u8; 4]),
     Linear {
         a: (f64, f64),
@@ -137,8 +150,33 @@ fn stops() -> impl Strategy<Value = Vec<(f32, [u8; 4])>> {
         })
 }
 
+/// Boxed, so the nested strategy stays off a debug build's stack.
+fn pattern() -> BoxedStrategy<PaintSpec> {
+    let shape = prop::collection::vec((0u8..5, -4.0..34.0f64, -4.0..34.0f64), 2..7);
+    (
+        (1.0..30.0f64, 1.0..30.0f64),
+        (0.3..1.7f64, 0.3..1.7f64),
+        transform(),
+        prop::option::of(any::<[u8; 4]>()),
+        prop::collection::vec((any::<[u8; 4]>(), shape), 0..3),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(size, step, transform, color, shapes, nested)| PaintSpec::Pattern {
+                size,
+                step,
+                transform,
+                color,
+                shapes,
+                nested,
+            },
+        )
+        .boxed()
+}
+
 fn paint() -> impl Strategy<Value = PaintSpec> {
     prop_oneof![
+        1 => pattern(),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
         1 => ((number(), number()), (number(), number()), stops(), 0u8..3)
             .prop_map(|(a, b, stops, extend)| PaintSpec::Linear { a, b, stops, extend }),
@@ -248,7 +286,61 @@ fn extend(e: u8) -> Extend {
     [Extend::Pad, Extend::Repeat, Extend::Reflect][e as usize % 3]
 }
 
+fn make_pattern(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
+    let PaintSpec::Pattern {
+        size,
+        step,
+        transform,
+        color,
+        shapes,
+        nested,
+    } = spec
+    else {
+        return None;
+    };
+    // Whole steps now and then, where cells map to pixels one to one.
+    let along = |size: f64, step: f64| (size * step).max(0.5);
+    let tiling = Tiling {
+        x_step: along(size.0, step.0),
+        y_step: along(size.1, step.1).ceil(),
+        uncolored: color.is_some(),
+        ..Tiling::new(Rect::new(1.5, -2.0, 1.5 + size.0, -2.0 + size.1))
+    };
+    sb.push_pattern(&tiling).ok()?;
+    for (shade, shape) in shapes {
+        let paint = Paint::Solid(rgba(*shade).into());
+        let _ = sb.fill(
+            FillRule::EvenOdd,
+            Affine::IDENTITY,
+            &paint,
+            &build_path(shape),
+        );
+    }
+    let inner = Paint::Pattern {
+        pattern: sb.pop_pattern().ok()?,
+        transform: sb.intern_transform(Affine::new(*transform)).ok()?,
+        color: color.map(|c| rgba(c).into()),
+    };
+    if !nested {
+        return Some(inner);
+    }
+    sb.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 23.0, 17.5)))
+        .ok()?;
+    let disc = PathBuilder::new()
+        .circle(Point::new(11.0, 9.0), 8.0)
+        .build();
+    let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &inner, &disc);
+    Some(Paint::Pattern {
+        pattern: sb.pop_pattern().ok()?,
+        transform: TransformRef::NONE,
+        color: None,
+    })
+}
+
 fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
+    if matches!(spec, PaintSpec::Pattern { .. }) {
+        return make_pattern(sb, spec);
+    }
     let mut intern = |stops: &[(f32, [u8; 4])]| {
         let stops: Vec<ColorStop> = stops
             .iter()
@@ -257,6 +349,7 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
         sb.intern_stops(&stops).ok()
     };
     Some(match spec {
+        PaintSpec::Pattern { .. } => return None,
         PaintSpec::Solid(c) => Paint::Solid(rgba(*c).into()),
         PaintSpec::Linear {
             a,

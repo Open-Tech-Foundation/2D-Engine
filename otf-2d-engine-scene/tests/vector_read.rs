@@ -10,7 +10,7 @@ use otf_2d_engine_scene::{
     Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, Extend, FillRule,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor,
     ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle, UnitRequired, VectorBackend, VectorParams,
+    StrokeStyle, Tiling, UnitRequired, VectorBackend, VectorParams,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use proptest::prelude::*;
@@ -681,7 +681,7 @@ fn blend() -> impl Strategy<Value = BlendMode> {
 
 fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (any::<bool>(), 0u8..6, -50.0f64..50.0, any::<bool>(), 0u8..3).prop_map(
+        (any::<bool>(), 0u8..8, -50.0f64..50.0, any::<bool>(), 0u8..3).prop_map(
             |(curve, paint, x, even_odd, overprint)| Op::Fill {
                 curve,
                 paint,
@@ -690,7 +690,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 overprint
             }
         ),
-        (0.0f32..8.0, any::<bool>(), 0u8..6).prop_map(|(width, dash, paint)| Op::Stroke {
+        (0.0f32..8.0, any::<bool>(), 0u8..8).prop_map(|(width, dash, paint)| Op::Stroke {
             width,
             dash,
             paint
@@ -745,6 +745,28 @@ fn random_paint(sb: &mut SceneBuilder<'_>, which: u8, t: f32) -> Paint {
                     stops,
                     extend: Extend::Pad,
                 }
+            }
+        }
+        // A pattern (D-105): coloured with a gradient, or a stencil. Inside
+        // another there may be no room for it.
+        5 | 6 => {
+            let uncolored = which == 6;
+            let tiling = Tiling {
+                x_step: 6.0 + t as f64,
+                uncolored,
+                ..Tiling::new(Rect::new(0.0, 0.0, 9.0, 7.0))
+            };
+            let content = random_paint(sb, if uncolored { 0 } else { 3 }, t);
+            sb.push_pattern(&tiling).unwrap();
+            sb.push_layer(BlendMode::SrcOver, 0.5, Affine::IDENTITY, Some(&wave()))
+                .unwrap();
+            sb.fill(FillRule::NonZero, Affine::IDENTITY, &content, &wave())
+                .unwrap();
+            sb.pop_layer().unwrap();
+            Paint::Pattern {
+                pattern: sb.pop_pattern().unwrap(),
+                transform: sb.intern_transform(Affine::rotate(t as f64)).unwrap(),
+                color: uncolored.then(|| Cmyk::new(t, 0.0, 0.0, 0.0).into()),
             }
         }
         _ => Paint::hex(0x204080ff),

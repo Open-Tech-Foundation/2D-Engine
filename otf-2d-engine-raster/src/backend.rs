@@ -11,7 +11,7 @@ use core::fmt;
 use otf_2d_engine_color::{CmykConversion, CmykTableError, Color};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{
-    FontIdentity, FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene,
+    FontIdentity, FontRef, ImageRef, PatternRef, ResolveParams, ResolvedScene, Resolver, Scene,
 };
 
 use crate::{
@@ -135,6 +135,14 @@ pub enum RenderError {
     MissingImage(ImageRef),
     /// The pixels lent for an image cannot be read as described.
     InvalidImage { image: ImageRef, error: ImageError },
+    /// One step of a tiling pattern, at the size it is drawn, would take
+    /// more memory than [`crate::MAX_PATTERN_CELL_BYTES`] (D-105). `width`
+    /// and `height` are its pixels, saturated.
+    PatternTooLarge {
+        pattern: PatternRef,
+        width: u32,
+        height: u32,
+    },
     /// The scene draws text in a font [`RenderParams::fonts`] does not have,
     /// or there is no font registry at all.
     MissingFont(FontRef),
@@ -153,6 +161,14 @@ pub enum RenderError {
 impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PatternTooLarge {
+                pattern,
+                width,
+                height,
+            } => write!(
+                f,
+                "a step of pattern {pattern:?} is {width}×{height} pixels, over the memory limit"
+            ),
             Self::TargetSize { expected, found } => write!(
                 f,
                 "target is {}×{}, parameters say {}×{}",

@@ -213,6 +213,27 @@ fn repaint(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, paint: Paint
                 .intern_transform(resolved.transform(transform))
                 .expect("transform"),
         },
+        Paint::Pattern {
+            pattern,
+            transform,
+            color,
+        } => {
+            let scene = resolved.scene();
+            let tiling = scene.pattern(pattern).expect("a pattern");
+            let mut resolver = Resolver::new();
+            let content = resolver.resolve_pattern(scene, pattern, &keep_everything());
+            sb.push_pattern(&tiling).expect("pattern");
+            for item in content.items() {
+                rebuild_item(&content, sb, item);
+            }
+            Paint::Pattern {
+                pattern: sb.pop_pattern().expect("the content nests"),
+                transform: sb
+                    .intern_transform(resolved.transform(transform))
+                    .expect("transform"),
+                color: color.map(|color| recolor(resolved, sb, color)),
+            }
+        }
     }
 }
 
@@ -387,6 +408,22 @@ fn paint_text(resolved: &ResolvedScene<'_>, paint: Paint) -> String {
             "image({image:?},{sampling:?},{:?})",
             resolved.transform(transform)
         ),
+        Paint::Pattern {
+            pattern,
+            transform,
+            color: c,
+        } => {
+            let scene = resolved.scene();
+            let mut resolver = Resolver::new();
+            let content = resolver.resolve_pattern(scene, pattern, &keep_everything());
+            format!(
+                "pattern({:?},{:?},{:?},{:?})",
+                scene.pattern(pattern),
+                resolved.transform(transform),
+                c.map(color),
+                canonical(&content)
+            )
+        }
     }
 }
 

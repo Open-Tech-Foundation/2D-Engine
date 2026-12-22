@@ -16,8 +16,8 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
     FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
-    NodeId, OverprintMode, Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene,
-    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
+    NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver, Sampling, Scene,
+    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, Tiling, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -89,6 +89,13 @@ enum Op {
     InternStops(Vec<(f32, [u8; 4])>),
     InternVariations(Vec<f32>),
     Node(Vec<Op>),
+    /// Begins a pattern (D-105): a box and steps, sometimes invalid.
+    PushPattern {
+        rect: [f64; 4],
+        step: [f64; 2],
+        uncolored: bool,
+    },
+    PopPattern,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +120,11 @@ enum PaintSpec {
         stops: u32,
     },
     Image,
+    /// A pattern handle that may name nothing, coloured or not (D-105).
+    Pattern {
+        pattern: u32,
+        color: Option<[u8; 4]>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +190,11 @@ fn paint(spec: &PaintSpec) -> Paint {
             image: ImageRef::new(0),
             sampling: Sampling::Bilinear,
             transform: otf_2d_engine_scene::TransformRef::NONE,
+        },
+        PaintSpec::Pattern { pattern, color: c } => Paint::Pattern {
+            pattern: PatternRef::new(*pattern),
+            transform: otf_2d_engine_scene::TransformRef::NONE,
+            color: c.map(|c| color(c).into()),
         },
     }
 }
@@ -350,6 +367,19 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             })
         }
         Op::PopTag => sb.pop_tag(),
+        Op::PushPattern {
+            rect: [x, y, width, height],
+            step: [x_step, y_step],
+            uncolored,
+        } => sb.push_pattern(&Tiling {
+            rect: Rect::new(*x, *y, x + width, y + height),
+            x_step: *x_step,
+            y_step: *y_step,
+            uncolored: *uncolored,
+        }),
+        Op::PopPattern => sb.pop_pattern().map(|pattern| {
+            assert!(sb.scene().pattern(pattern).is_some_and(|t| t.is_valid()));
+        }),
         Op::InternStops(stops) => {
             let stops: Vec<ColorStop> = stops
                 .iter()
@@ -414,6 +444,8 @@ fn arb_paint() -> impl Strategy<Value = PaintSpec> {
                 stops
             }),
         Just(PaintSpec::Image),
+        (0u32..4, prop::option::of(any::<[u8; 4]>()))
+            .prop_map(|(pattern, color)| PaintSpec::Pattern { pattern, color }),
     ]
 }
 
@@ -516,6 +548,17 @@ fn arb_op() -> impl Strategy<Value = Op> {
             ),
         prop::array::uniform4(prop::option::of(any::<u8>())).prop_map(Op::PushTag),
         Just(Op::PopTag),
+        (
+            prop::array::uniform4(prop_oneof![9 => 1.0..30.0f64, 1 => any::<f64>()]),
+            prop::array::uniform2(prop_oneof![9 => 4.0..30.0f64, 1 => any::<f64>()]),
+            any::<bool>()
+        )
+            .prop_map(|(rect, step, uncolored)| Op::PushPattern {
+                rect,
+                step,
+                uncolored
+            }),
+        Just(Op::PopPattern),
         prop::collection::vec((arb_f32(), any::<[u8; 4]>()), 0..4).prop_map(Op::InternStops),
         prop::collection::vec(arb_f32(), 0..4).prop_map(Op::InternVariations),
     ];
@@ -544,16 +587,20 @@ fn assert_sound(scene: &Scene) {
     for layer in scene.layers() {
         assert_ne!(layer.pop_tag, NO_REF, "a layer was left open");
     }
-    // Layers and content tags nest strictly, each closing its own opening.
+    // Layers, content tags and patterns nest strictly, each closing its own opening.
     let mut open: Vec<(u8, u32)> = Vec::new();
     for tag in scene.tags() {
         match DrawKind::from_u8(tag.kind) {
-            Some(DrawKind::PushLayer) | Some(DrawKind::BeginTag) => {
+            Some(DrawKind::PushLayer | DrawKind::BeginTag | DrawKind::BeginPattern) => {
                 open.push((tag.kind, tag.payload))
             }
             Some(DrawKind::PopLayer) => {
                 assert_eq!(open.pop(), Some((DrawKind::PushLayer.to_u8(), tag.payload)))
             }
+            Some(DrawKind::EndPattern) => assert_eq!(
+                open.pop(),
+                Some((DrawKind::BeginPattern.to_u8(), tag.payload))
+            ),
             Some(DrawKind::EndTag) => {
                 assert_eq!(open.pop(), Some((DrawKind::BeginTag.to_u8(), tag.payload)))
             }
@@ -576,10 +623,13 @@ fn assert_sound(scene: &Scene) {
         );
     }
     let mut resolver = Resolver::new();
-    let resolved = resolver.resolve(
-        scene,
-        &ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 64.0, 64.0)),
-    );
+    let params = ResolveParams::new(otf_2d_engine_geom::Rect::new(0.0, 0.0, 64.0, 64.0));
+    for index in 0..scene.patterns().len() {
+        let resolved = resolver.resolve_pattern(scene, PatternRef::new(index as u32), &params);
+        assert_eq!(resolved.stats().repaired_tags, 0);
+        assert_eq!(resolved.stats().unclosed_layers, 0);
+    }
+    let resolved = resolver.resolve(scene, &params);
     assert_eq!(resolved.stats().repaired_tags, 0);
     assert_eq!(resolved.stats().unclosed_layers, 0);
     for node in scene.node_descs() {

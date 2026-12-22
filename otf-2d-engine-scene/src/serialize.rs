@@ -26,9 +26,9 @@ use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
-    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PRINT_CMYK,
-    PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, ShadowDesc, ShapeKind,
-    StrokeDesc, TransformRec,
+    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PATTERN_UNCOLORED,
+    PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec,
+    ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -46,7 +46,7 @@ const VERSION: u32 = 7;
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 24;
+const BUFFER_COUNT: usize = 25;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -77,6 +77,7 @@ fn layout_id() -> u32 {
         size_of::<ContentTagDesc>(),
         size_of::<FontDesc>(),
         size_of::<ShadowDesc>(),
+        size_of::<PatternDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -251,6 +252,7 @@ impl Scene {
             self.content_tags.len() as u64,
             self.fonts.len() as u64,
             self.shadows.len() as u64,
+            self.patterns.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -281,6 +283,7 @@ impl Scene {
         push_buffer(out, start, &self.content_tags);
         push_buffer(out, start, &self.fonts);
         push_buffer(out, start, &self.shadows);
+        push_buffer(out, start, &self.patterns);
     }
 }
 
@@ -420,11 +423,98 @@ impl Scene {
             content_tags: reader.buffer(counts[21])?,
             fonts: reader.buffer(counts[22])?,
             shadows: reader.buffer(counts[23])?,
+            patterns: reader.buffer(counts[24])?,
             unit,
             blend_space,
         };
         scene.validate()?;
         Ok(scene)
+    }
+
+    /// What the builder promises of patterns (D-105): each a valid tiling
+    /// whose content is one range of tags, the ranges nested, and painted
+    /// only with patterns shallower than itself, so none reaches itself.
+    fn validate_patterns(&self) -> Result<(), SceneDecodeError> {
+        let invalid = |buffer, index| Err(SceneDecodeError::InvalidValue { buffer, index });
+        for (i, desc) in self.patterns.iter().enumerate() {
+            if desc.flags & !PATTERN_UNCOLORED != 0 {
+                return Err(SceneDecodeError::UnknownDiscriminant {
+                    buffer: "patterns",
+                    index: i,
+                });
+            }
+            let valid = self
+                .pattern(crate::handles::PatternRef::new(i as u32))
+                .is_some_and(|tiling| tiling.is_valid());
+            if !valid || !(1..=crate::builder::MAX_PATTERN_DEPTH).contains(&desc.depth) {
+                return invalid("patterns", i);
+            }
+        }
+        for (i, paint) in self.paints.iter().enumerate() {
+            if paint.kind == PaintKind::Pattern.to_u32()
+                && (paint.image as usize) >= self.patterns.len()
+            {
+                return Err(SceneDecodeError::DanglingReference {
+                    buffer: "paints",
+                    index: i,
+                });
+            }
+        }
+
+        let mut open = [NO_REF; crate::builder::MAX_PATTERN_DEPTH as usize];
+        let mut depth = 0;
+        let mut seen = 0;
+        for (i, tag) in self.tags.iter().enumerate() {
+            let desc = |index: u32| self.patterns.get(index as usize);
+            match DrawKind::from_u8(tag.kind) {
+                Some(DrawKind::BeginPattern) => {
+                    let begins_here =
+                        desc(tag.payload).is_some_and(|desc| desc.begin_tag as usize == i);
+                    if depth == open.len() || !begins_here {
+                        return invalid("tags", i);
+                    }
+                    open[depth] = tag.payload;
+                    depth += 1;
+                }
+                Some(DrawKind::EndPattern) => {
+                    let ends_here =
+                        desc(tag.payload).is_some_and(|desc| desc.end_tag as usize == i);
+                    if depth == 0 || open[depth - 1] != tag.payload || !ends_here {
+                        return invalid("tags", i);
+                    }
+                    depth -= 1;
+                    seen += 1;
+                }
+                // A pattern stands in many places, so holds no tags.
+                Some(DrawKind::BeginTag | DrawKind::EndTag) if depth > 0 => {
+                    return invalid("tags", i);
+                }
+                _ => {
+                    let Some(paint) = self.paints.get(tag.paint as usize) else {
+                        continue;
+                    };
+                    let inside = depth.checked_sub(1).and_then(|top| desc(open[top]));
+                    let used = (paint.kind == PaintKind::Pattern.to_u32())
+                        .then(|| desc(paint.image))
+                        .flatten();
+                    let stencil = (0..depth).any(|level| {
+                        desc(open[level]).is_some_and(|desc| desc.flags & PATTERN_UNCOLORED != 0)
+                    });
+                    if stencil && paint.kind != PaintKind::Solid.to_u32() {
+                        return invalid("tags", i);
+                    }
+                    if let (Some(inside), Some(used)) = (inside, used)
+                        && used.depth >= inside.depth
+                    {
+                        return invalid("tags", i);
+                    }
+                }
+            }
+        }
+        if depth != 0 || seen != self.patterns.len() {
+            return invalid("patterns", seen.min(self.patterns.len().saturating_sub(1)));
+        }
+        Ok(())
     }
 
     /// Checks that every handle in the arena is in range.
@@ -640,6 +730,9 @@ impl Scene {
                     (tag.payload as usize) < self.content_tags.len()
                 }
                 DrawKind::Shadow => (tag.payload as usize) < self.shadows.len(),
+                DrawKind::BeginPattern | DrawKind::EndPattern => {
+                    (tag.payload as usize) < self.patterns.len()
+                }
             };
             let aux_ok = match kind {
                 DrawKind::Stroke => optional(tag.aux, self.strokes.len()),
@@ -649,6 +742,8 @@ impl Scene {
                 return dangling("tags", i);
             }
         }
+
+        self.validate_patterns()?;
 
         if self.node_hashes.len() != self.node_descs.len() {
             return dangling(

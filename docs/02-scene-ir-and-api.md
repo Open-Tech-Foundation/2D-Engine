@@ -242,6 +242,9 @@ pub enum Paint {
     RadialGradient { center: Point, radius: f32, focal: Option<Point>,
                      stops: StopsRef, extend: Extend },
     Image { image: ImageRef, sampling: Sampling, transform: TransformRef },
+    /// Repeats a pattern this scene defines (D-105). `color` for an
+    /// uncoloured one.
+    Pattern { pattern: PatternRef, transform: TransformRef, color: Option<PaintColor> },
 }
 
 pub enum Extend { Pad, Repeat, Reflect }
@@ -251,7 +254,25 @@ pub enum Sampling { Nearest, Bilinear }
 
 Gradient stops carry a `PaintColor` too, so a gradient between two CMYK colours reaches a PDF writer as one. `Paint::Solid` takes a `PaintColor`; `From<Color>` keeps the RGB case a one-word change.
 
-Deferred to P5: conic/sweep gradients, mesh gradients, pattern paints, `Sampling::Bicubic`, mipmapped image sampling.
+Deferred to P5: conic/sweep gradients, mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
+
+### Tiling patterns (D-105)
+
+```rust
+pub struct Tiling {
+    pub rect: Rect,          // the tile box, in pattern space; content is cut to it
+    pub x_step: f64,         // from one tile to the next
+    pub y_step: f64,
+    pub uncolored: bool,     // a stencil: each paint gives the colour
+}
+```
+
+`push_pattern(&Tiling)` begins a pattern, `pop_pattern()` ends it and returns its `PatternRef`. What is drawn between them is its content: ordinary draw tags between `BeginPattern` and `EndPattern` markers in the same arena, so the IR still holds no pointers (I-2). Stage 2 skips them where they stand; `Resolver::resolve_pattern(scene, pattern, params)` reads them as a scene of their own, which is how a renderer or a vector writer gets them.
+
+- `transform` maps pattern space into the space of the path being painted, before the draw's own transform, as for image paints (D-85).
+- A tile larger than its step overlaps its neighbours, up to `MAX_PATTERN_OVERLAP` times (8), tiles further right and down on top; a smaller one leaves gaps.
+- A pattern may be painted with patterns that are not, `MAX_PATTERN_DEPTH` (2) deep. An uncoloured one holds solid colours only, of which only the alpha counts. No pattern holds content tags.
+- One step at device size must fit `MAX_PATTERN_CELL_BYTES` (64 MiB); a render that needs more is `RenderError::PatternTooLarge`, before anything is drawn.
 
 ### Colour
 
@@ -446,6 +467,14 @@ impl<'a> SceneBuilder<'a> {
     ) -> Result<(), EncodeError>;
 
     pub fn pop_layer(&mut self) -> Result<(), EncodeError>;
+
+    // ---- Tiling patterns (D-105) ----
+
+    /// Until the matching `pop_pattern`, draws are the pattern's content,
+    /// drawn only where a `Paint::Pattern` uses it. Nests with layers.
+    pub fn push_pattern(&mut self, tiling: &Tiling) -> Result<(), EncodeError>;
+
+    pub fn pop_pattern(&mut self) -> Result<PatternRef, EncodeError>;
 
     // ---- Content tags (D-65) ----
 

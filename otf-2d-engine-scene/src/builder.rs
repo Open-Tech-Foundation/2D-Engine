@@ -27,12 +27,13 @@ use otf_2d_engine_color::{BlendMode, BlendSpace, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path};
 
 use crate::handles::{
-    FontRef, ImageRef, NO_REF, NodeHash, NodeId, SpotRef, StopsRef, TransformRef, VariationsRef,
+    FontRef, ImageRef, NO_REF, NodeHash, NodeId, PatternRef, SpotRef, StopsRef, TransformRef,
+    VariationsRef,
 };
 use crate::scene::Scene;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
-    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -50,6 +51,13 @@ pub const MAX_LAYER_DEPTH: u32 = 256;
 /// array so it allocates nothing (I-9). Structure trees nest a few levels;
 /// 256 is far past any real document.
 pub const MAX_TAG_DEPTH: u32 = 256;
+
+/// How deep patterns may nest (D-105): a pattern may be painted with
+/// patterns that are not.
+///
+/// Every use of a pattern may draw its content anew, so work multiplies with
+/// each level; two is what real documents use.
+pub const MAX_PATTERN_DEPTH: u32 = 2;
 
 /// The most points one path may contribute.
 ///
@@ -133,6 +141,22 @@ pub enum EncodeError {
     /// A [`BoxShadow`] with a non-finite value, an inverted box, or a
     /// negative radius or blur (D-99).
     InvalidShadow,
+    /// A [`Tiling`] that is not valid ([`Tiling::is_valid`]); a pattern paint
+    /// naming a pattern this scene has not finished; or a colour given for a
+    /// coloured pattern, or none for an uncoloured one (D-105).
+    InvalidPattern,
+    /// Something an uncoloured pattern cannot hold, a gradient, an image or
+    /// another pattern; or a content tag in any pattern (D-105).
+    InPattern,
+    /// [`SceneBuilder::pop_pattern`] with no pattern open, or one crossing a
+    /// layer; or [`SceneBuilder::finish`] with a pattern still open.
+    UnbalancedPattern,
+    /// Patterns painted with patterns, or defined inside each other, past
+    /// [`MAX_PATTERN_DEPTH`].
+    PatternDepthExceeded {
+        /// The limit that was hit.
+        max: u32,
+    },
     /// [`SceneBuilder::set_blend_space`] changed the space after something
     /// was drawn (D-100).
     BlendSpaceTooLate,
@@ -158,6 +182,12 @@ impl fmt::Display for EncodeError {
             }
             Self::FontConflict { font, .. } => {
                 write!(f, "font {font:?} was already added as another face")
+            }
+            Self::InvalidPattern => write!(f, "tiling pattern or its paint is invalid"),
+            Self::InPattern => write!(f, "content a tiling pattern cannot hold"),
+            Self::UnbalancedPattern => write!(f, "patterns and layers do not nest"),
+            Self::PatternDepthExceeded { max } => {
+                write!(f, "pattern nesting exceeds {max}")
             }
             Self::BlendSpaceTooLate => {
                 write!(f, "the blend space was changed after something was drawn")
@@ -202,8 +232,22 @@ pub struct SceneBuilder<'a> {
     /// depth it was opened at — which is how crossing is detected.
     open_tags: [OpenTag; MAX_TAG_DEPTH as usize],
     tag_depth: usize,
+    /// Patterns being defined, innermost last.
+    open_patterns: [OpenPattern; MAX_PATTERN_DEPTH as usize],
+    pattern_depth: usize,
     /// The innermost open node, or [`NO_REF`].
     current_node: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OpenPattern {
+    index: u32,
+    /// Layers and tags open where it began.
+    layers: usize,
+    tags: usize,
+    /// The deepest pattern its content is painted with.
+    uses: u32,
+    uncolored: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -231,6 +275,8 @@ impl<'a> SceneBuilder<'a> {
             depth: 0,
             open_tags: [OpenTag::default(); MAX_TAG_DEPTH as usize],
             tag_depth: 0,
+            open_patterns: [OpenPattern::default(); MAX_PATTERN_DEPTH as usize],
+            pattern_depth: 0,
             current_node: NO_REF,
         }
     }
@@ -265,7 +311,8 @@ impl<'a> SceneBuilder<'a> {
         self.tag_depth
     }
 
-    /// Closes any layers and tags still open and reports whether it had to:
+    /// Closes any layers, tags and patterns still open and reports whether
+    /// it had to: [`EncodeError::UnbalancedPattern`] if a pattern was open,
     /// [`EncodeError::UnbalancedLayer`] if a layer was open, otherwise
     /// [`EncodeError::UnbalancedTag`] if a tag was.
     ///
@@ -273,7 +320,10 @@ impl<'a> SceneBuilder<'a> {
     /// but it is the only way to learn that the consumer's pushes and pops did
     /// not match.
     pub fn finish(mut self) -> Result<(), EncodeError> {
-        let (layers, tags) = self.close_open();
+        let (layers, tags, patterns) = self.close_open();
+        if patterns {
+            return Err(EncodeError::UnbalancedPattern);
+        }
         if layers {
             return Err(EncodeError::UnbalancedLayer);
         }
@@ -283,12 +333,16 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    /// Closes every open layer and tag, innermost first, so what is encoded
-    /// still nests. Returns whether any layer, and any tag, was open.
-    fn close_open(&mut self) -> (bool, bool) {
-        let had = (self.depth > 0, self.tag_depth > 0);
+    /// Closes every open layer, tag and pattern, innermost first, so what is
+    /// encoded still nests. Returns whether any of each was open.
+    fn close_open(&mut self) -> (bool, bool, bool) {
+        let had = (self.depth > 0, self.tag_depth > 0, self.pattern_depth > 0);
         loop {
-            if self.innermost_is_tag() {
+            if self.innermost_is_pattern() {
+                self.pattern_depth -= 1;
+                let open = self.open_patterns[self.pattern_depth];
+                self.scene.encode_end_pattern(open.index, open.uses);
+            } else if self.innermost_is_tag() {
                 self.tag_depth -= 1;
                 let tag = self.open_tags[self.tag_depth];
                 self.scene.encode_end_tag(tag.index);
@@ -300,6 +354,23 @@ impl<'a> SceneBuilder<'a> {
                 return had;
             }
         }
+    }
+
+    /// True when the innermost open scope is a pattern.
+    fn innermost_is_pattern(&self) -> bool {
+        self.open_pattern()
+            .is_some_and(|open| open.layers == self.depth && open.tags == self.tag_depth)
+    }
+
+    /// True inside an uncoloured pattern, or one defined in it.
+    fn in_stencil(&self) -> bool {
+        self.open_patterns[..self.pattern_depth]
+            .iter()
+            .any(|open| open.uncolored)
+    }
+
+    fn open_pattern(&self) -> Option<&OpenPattern> {
+        self.open_patterns[..self.pattern_depth].last()
     }
 
     /// True when the innermost open scope is a tag rather than a layer.
@@ -576,6 +647,9 @@ impl<'a> SceneBuilder<'a> {
         if !alpha.is_finite() {
             return Err(EncodeError::NonFiniteCoordinate);
         }
+        if self.in_stencil() {
+            return Err(EncodeError::InPattern);
+        }
         let transform = self.scene.encode_transform(transform);
         self.scene.encode_image(image, transform, sampling, alpha);
         Ok(())
@@ -642,7 +716,9 @@ impl<'a> SceneBuilder<'a> {
     /// [`EncodeError::UnbalancedTag`] if a tag opened inside it is still
     /// open: tags and layers nest strictly (D-65).
     pub fn pop_layer(&mut self) -> Result<(), EncodeError> {
-        if self.depth == 0 {
+        // A layer opened outside the pattern being defined is not its to
+        // close.
+        if self.depth == self.open_pattern().map_or(0, |open| open.layers) {
             return Err(EncodeError::UnbalancedLayer);
         }
         if self.innermost_is_tag() {
@@ -661,6 +737,9 @@ impl<'a> SceneBuilder<'a> {
     pub fn push_tag(&mut self, tag: &ContentTag<'_>) -> Result<(), EncodeError> {
         if !tag.is_named() {
             return Err(EncodeError::EmptyTag);
+        }
+        if self.pattern_depth > 0 {
+            return Err(EncodeError::InPattern);
         }
         if self.tag_depth >= MAX_TAG_DEPTH as usize {
             return Err(EncodeError::TagDepthExceeded { max: MAX_TAG_DEPTH });
@@ -684,12 +763,109 @@ impl<'a> SceneBuilder<'a> {
     /// [`EncodeError::UnbalancedTag`] with no tag open, or if a layer opened
     /// inside the tag is still open.
     pub fn pop_tag(&mut self) -> Result<(), EncodeError> {
-        if !self.innermost_is_tag() {
+        if self.pattern_depth > 0 || !self.innermost_is_tag() {
             return Err(EncodeError::UnbalancedTag);
         }
         self.tag_depth -= 1;
         self.scene
             .encode_end_tag(self.open_tags[self.tag_depth].index);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ patterns
+
+    /// Begins defining a tiling pattern (D-105): everything drawn until the
+    /// matching [`SceneBuilder::pop_pattern`] is its content, in pattern
+    /// space, and is drawn only where [`Paint::Pattern`] paints with it.
+    ///
+    /// Patterns may be defined anywhere, inside layers and other patterns
+    /// too; layers opened inside one close inside it. Content tags cannot
+    /// be used in one: its content stands in many places at once.
+    ///
+    /// ```
+    /// use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
+    /// use otf_2d_engine_scene::{FillRule, Paint, Scene, SceneBuilder, Tiling, TransformRef};
+    ///
+    /// let mut scene = Scene::new();
+    /// let mut sb = SceneBuilder::new(&mut scene);
+    /// sb.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 8.0, 8.0)))?;
+    /// let dot = PathBuilder::new().circle(Point::new(4.0, 4.0), 2.0).build();
+    /// sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x336699ff), &dot)?;
+    /// let dots = Paint::Pattern {
+    ///     pattern: sb.pop_pattern()?,
+    ///     transform: TransformRef::NONE,
+    ///     color: None,
+    /// };
+    /// let page = PathBuilder::new().rect(Rect::new(0.0, 0.0, 200.0, 100.0)).build();
+    /// sb.fill(FillRule::NonZero, Affine::IDENTITY, &dots, &page)?;
+    /// sb.finish()?;
+    /// # Ok::<(), otf_2d_engine_scene::EncodeError>(())
+    /// ```
+    pub fn push_pattern(&mut self, tiling: &Tiling) -> Result<(), EncodeError> {
+        if !tiling.is_valid() {
+            return Err(EncodeError::InvalidPattern);
+        }
+        if self.pattern_depth >= MAX_PATTERN_DEPTH as usize {
+            return Err(EncodeError::PatternDepthExceeded {
+                max: MAX_PATTERN_DEPTH,
+            });
+        }
+        let index = self.scene.encode_begin_pattern(tiling);
+        self.open_patterns[self.pattern_depth] = OpenPattern {
+            index,
+            layers: self.depth,
+            tags: self.tag_depth,
+            uses: 0,
+            uncolored: tiling.uncolored,
+        };
+        self.pattern_depth += 1;
+        Ok(())
+    }
+
+    /// Finishes the innermost pattern being defined, for
+    /// [`Paint::Pattern`] to name from here on.
+    ///
+    /// [`EncodeError::UnbalancedPattern`] with none, or if a layer opened
+    /// inside it is still open.
+    pub fn pop_pattern(&mut self) -> Result<PatternRef, EncodeError> {
+        if !self.innermost_is_pattern() {
+            return Err(EncodeError::UnbalancedPattern);
+        }
+        self.pattern_depth -= 1;
+        let open = self.open_patterns[self.pattern_depth];
+        self.scene.encode_end_pattern(open.index, open.uses);
+        Ok(PatternRef::new(open.index))
+    }
+
+    /// Checks a pattern paint, and counts its depth against the pattern
+    /// being defined.
+    fn check_pattern(
+        &mut self,
+        pattern: PatternRef,
+        color: Option<PaintColor>,
+    ) -> Result<(), EncodeError> {
+        let finished = pattern
+            .get()
+            .and_then(|i| self.scene.patterns().get(i))
+            .filter(|desc| desc.end_tag != NO_REF)
+            .copied();
+        let (Some(desc), Some(tiling)) = (finished, self.scene.pattern(pattern)) else {
+            return Err(EncodeError::InvalidPattern);
+        };
+        if tiling.uncolored != color.is_some() {
+            return Err(EncodeError::InvalidPattern);
+        }
+        if let Some(color) = color {
+            self.check_color(color)?;
+        }
+        if let Some(open) = self.open_patterns[..self.pattern_depth].last_mut() {
+            if desc.depth >= MAX_PATTERN_DEPTH {
+                return Err(EncodeError::PatternDepthExceeded {
+                    max: MAX_PATTERN_DEPTH,
+                });
+            }
+            open.uses = open.uses.max(desc.depth);
+        }
         Ok(())
     }
 
@@ -738,7 +914,11 @@ impl<'a> SceneBuilder<'a> {
 
     // ------------------------------------------------------------ checks
 
-    fn check_paint(&self, paint: &Paint) -> Result<(), EncodeError> {
+    fn check_paint(&mut self, paint: &Paint) -> Result<(), EncodeError> {
+        let stencil = self.in_stencil();
+        if stencil && !matches!(paint, Paint::Solid(_)) {
+            return Err(EncodeError::InPattern);
+        }
         let finite = match *paint {
             Paint::Solid(color) => return self.check_color(color),
             Paint::LinearGradient { start, end, .. } => start.is_finite() && end.is_finite(),
@@ -749,6 +929,7 @@ impl<'a> SceneBuilder<'a> {
                 ..
             } => center.is_finite() && radius.is_finite() && focal.is_none_or(|f| f.is_finite()),
             Paint::Image { .. } => true,
+            Paint::Pattern { pattern, color, .. } => return self.check_pattern(pattern, color),
         };
         if finite {
             Ok(())

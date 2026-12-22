@@ -238,6 +238,7 @@ const ELEMENTS: &[&str] = &[
     "linearGradient",
     "radialGradient",
     "stop",
+    "pattern",
     "title",
     "filter",
     "feGaussianBlur",

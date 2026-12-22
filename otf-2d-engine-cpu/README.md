@@ -56,7 +56,7 @@ assert_eq!(stats.draws_resolved, 2);
 ## What is in it
 
 - `CpuRenderer` (`Renderer<CpuBackend>`): fills, strokes with dashes,
-  linear and radial gradients, rectangular and path clips, layers with group
+  linear and radial gradients, tiling patterns, rectangular and path clips, layers with group
   opacity, images, and glyph runs from `otf-fonts`, `COLR` colour glyphs
   included
 - `Pixmap`, or any caller-owned buffer through `TargetMut`, in premultiplied

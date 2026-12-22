@@ -9,8 +9,9 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
     Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef,
-    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Point, Problem, ProcessColor,
-    Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag, Vec2, build, check,
+    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Pattern, Point, Problem,
+    ProcessColor, Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag, Vec2, build,
+    check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -1271,9 +1272,50 @@ fn any_ink() -> BoxedStrategy<Ink> {
     .boxed()
 }
 
+/// A pattern of one or two rects (D-105), coloured or a stencil, mostly
+/// with the colour it needs.
+fn any_pattern(length: BoxedStrategy<f32>, ink: BoxedStrategy<Ink>) -> BoxedStrategy<Fill> {
+    (
+        prop::array::uniform4(prop_oneof![4 => 1.0f32..40.0, 1 => length]),
+        prop::bool::ANY,
+        prop::bool::weighted(0.9),
+        ink.clone(),
+        prop::collection::vec(ink, 1..3),
+        -3.0f64..3.0,
+    )
+        .prop_map(
+            |([width, height, x_step, y_step], uncolored, right, ink, inks, turn)| {
+                let steps = inks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, ink)| Step::Rect {
+                        x: 3.0 * index as f32,
+                        y: 0.0,
+                        width: 9.0,
+                        height: 5.0,
+                        radius: Radius::All(2.0),
+                        style: Style::fill(ink),
+                    })
+                    .collect();
+                Fill::Pattern {
+                    pattern: std::sync::Arc::new(Pattern {
+                        x_step: x_step.max(width / 4.0),
+                        y_step,
+                        uncolored,
+                        ..Pattern::new(width, height, steps)
+                    }),
+                    transform: Affine::rotate(turn),
+                    color: (uncolored == right).then_some(ink),
+                }
+            },
+        )
+        .boxed()
+}
+
 fn any_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
         any_ink().prop_map(Fill::Color),
+        any_pattern(any_f32().boxed(), any_ink().boxed()),
         (
             any_f32(),
             any_f32(),
@@ -1509,6 +1551,7 @@ fn sorted_stops(stops: Vec<(f32, Ink)>) -> Vec<Stop> {
 fn any_renderable_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
         any_ink().prop_map(Fill::Color),
+        any_pattern(any_side().boxed(), any_ink().boxed()),
         (
             any_sane_f32(),
             any_sane_f32(),

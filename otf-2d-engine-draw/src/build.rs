@@ -8,17 +8,20 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
-    MAX_LAYER_DEPTH, MAX_TAG_DEPTH, Paint, PaintColor, Scene, SceneBuilder, StopsRef, StrokeStyle,
+    MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint, PaintColor,
+    PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, Tiling, TransformRef,
 };
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Radius, Shadow, Step, Stop, Stroke, Style, Tag,
-    TextBox,
+    ClipShape, Drawing, Fill, Fit, Ink, PathData, Pattern, Radius, Shadow, Step, Stop, Stroke,
+    Style, Tag, TextBox,
 };
 use crate::resources::Resources;
 use crate::svg::{PathError, parse_path, parse_path_limited};
@@ -30,9 +33,10 @@ use crate::text::{Laid, encode_text, lay_out};
 /// can cause. Every limit is checked before anything is encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Steps in the whole drawing, those inside groups included.
+    /// Steps in the whole drawing, those inside groups included, and those
+    /// inside a pattern once for each fill that uses it.
     pub steps: usize,
-    /// How deep groups may nest. Never more than [`Limits::MAX_DEPTH`],
+    /// How deep groups and patterns may nest. Never more than [`Limits::MAX_DEPTH`],
     /// whatever is set here.
     pub depth: usize,
     /// Commands in one path, a line's points included.
@@ -104,7 +108,12 @@ pub fn build(
     // space.
     sb.set_blend_space(BlendSpace::Srgb)
         .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))?;
-    encode(drawing, resources, &laid, &mut sb)?;
+    let enc = Encoding {
+        resources,
+        laid: &laid,
+        patterns: RefCell::default(),
+    };
+    encode(drawing, &enc, &mut sb)?;
     sb.finish()
         .map_err(|error| Trail::ROOT.error(Problem::Encode(error)))
 }
@@ -131,22 +140,19 @@ fn check_and_lay_out(
     let root = Trail::ROOT;
     positive(drawing.width, &root.field("width"))?;
     positive(drawing.height, &root.field("height"))?;
-    if let Some(fill) = &drawing.background {
-        check_fill(fill, &root.field("background"), limits)?;
-    }
-    let mut count = 0;
     let mut walk = Walk {
         resources,
         limits,
         laid: HashMap::new(),
+        count: 0,
+        depth: 0,
+        patterns: 0,
+        uncolored: false,
     };
-    check_steps(
-        &drawing.steps,
-        &root.field("steps"),
-        0,
-        &mut count,
-        &mut walk,
-    )?;
+    if let Some(fill) = &drawing.background {
+        check_fill(fill, &root.field("background"), &mut walk)?;
+    }
+    check_steps(&drawing.steps, &root.field("steps"), &mut walk)?;
     Ok(walk.laid)
 }
 
@@ -155,6 +161,13 @@ struct Walk<'w, 'r> {
     resources: &'w Resources<'r>,
     limits: &'w Limits,
     laid: LaidOut,
+    /// Steps seen, those in groups and patterns included.
+    count: usize,
+    /// Groups and patterns around the current step.
+    depth: usize,
+    /// Patterns around it, and whether one is uncoloured.
+    patterns: usize,
+    uncolored: bool,
 }
 
 // ------------------------------------------------------------ checking
@@ -249,7 +262,10 @@ fn ink(value: &Ink, at: &Trail<'_>) -> Result<(), BuildError> {
     }
 }
 
-fn check_tag(tag: &Tag, at: &Trail<'_>) -> Result<(), BuildError> {
+fn check_tag(tag: &Tag, at: &Trail<'_>, walk: &Walk<'_, '_>) -> Result<(), BuildError> {
+    if walk.patterns > 0 {
+        return Err(at.error(Problem::NotInPattern { what: "tag" }));
+    }
     // Match `ContentTag::is_named`: a role or an ID must be present *and*
     // non-empty, or `SceneBuilder::push_tag` would refuse it after part of the
     // drawing was already encoded.
@@ -262,34 +278,22 @@ fn check_tag(tag: &Tag, at: &Trail<'_>) -> Result<(), BuildError> {
     }
 }
 
-fn check_steps(
-    steps: &[Step],
-    at: &Trail<'_>,
-    depth: usize,
-    count: &mut usize,
-    walk: &mut Walk<'_, '_>,
-) -> Result<(), BuildError> {
+fn check_steps(steps: &[Step], at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
     let limits = walk.limits;
     for (index, step) in steps.iter().enumerate() {
         let at = at.index(index);
-        *count += 1;
-        if *count > limits.steps {
+        walk.count += 1;
+        if walk.count > limits.steps {
             return Err(at.error(Problem::TooMany {
                 limit: limits.steps,
             }));
         }
-        check_step(step, &at, depth, count, walk)?;
+        check_step(step, &at, walk)?;
     }
     Ok(())
 }
 
-fn check_step(
-    step: &Step,
-    at: &Trail<'_>,
-    depth: usize,
-    count: &mut usize,
-    walk: &mut Walk<'_, '_>,
-) -> Result<(), BuildError> {
+fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
     let limits = walk.limits;
     match step {
         Step::Rect {
@@ -301,7 +305,7 @@ fn check_step(
             style,
         } => {
             check_rect(*x, *y, *width, *height, radius, at)?;
-            check_style(style, &at.field("style"), limits)
+            check_style(style, &at.field("style"), walk)
         }
         Step::Ellipse {
             cx,
@@ -312,7 +316,7 @@ fn check_step(
         } => {
             check_ellipse(*cx, *cy, *rx, *ry, at)?;
             no_shadows(style, "ellipse", at)?;
-            check_style(style, &at.field("style"), limits)
+            check_style(style, &at.field("style"), walk)
         }
         Step::Line { points, style } => {
             let at_points = at.field("points");
@@ -331,21 +335,21 @@ fn check_step(
                 return Err(at.field("style").field("fill").error(Problem::FillOnLine));
             }
             no_shadows(style, "line", at)?;
-            check_style(style, &at.field("style"), limits)
+            check_style(style, &at.field("style"), walk)
         }
         Step::Path { data, style } => {
             check_path_data(data, &at.field("data"), limits)?;
             no_shadows(style, "path", at)?;
-            check_style(style, &at.field("style"), limits)
+            check_style(style, &at.field("style"), walk)
         }
         Step::Text(text) => {
             let laid = lay_out(text, at, walk.resources, limits)?;
             if let Some(fill) = &text.background {
-                check_fill(fill, &at.field("background"), limits)?;
+                check_fill(fill, &at.field("background"), walk)?;
             }
-            check_style(&text.style, &at.field("style"), limits)?;
+            check_style(&text.style, &at.field("style"), walk)?;
             if let Some(tag) = &text.tag {
-                check_tag(tag, &at.field("tag"))?;
+                check_tag(tag, &at.field("tag"), walk)?;
             }
             walk.laid.insert(text, laid);
             Ok(())
@@ -362,6 +366,9 @@ fn check_step(
             sampling: _,
             tag,
         } => {
+            if walk.uncolored {
+                return Err(at.error(Problem::NotInUncolored { what: "an image" }));
+            }
             match walk.resources.image_size(*image) {
                 Some((w, h)) if w > 0 && h > 0 => {}
                 _ => return Err(at.field("image").error(Problem::NoImage)),
@@ -369,7 +376,7 @@ fn check_step(
             check_rect(*x, *y, *width, *height, radius, at)?;
             fraction(*opacity, &at.field("opacity"))?;
             if let Some(tag) = tag {
-                check_tag(tag, &at.field("tag"))?;
+                check_tag(tag, &at.field("tag"), walk)?;
             }
             Ok(())
         }
@@ -381,21 +388,30 @@ fn check_step(
             clip,
             tag,
         } => {
-            let limit = limits.depth.min(Limits::MAX_DEPTH);
-            if depth >= limit {
-                return Err(at.error(Problem::TooDeep { limit }));
-            }
+            check_depth(at, walk)?;
             transform(*group_transform, &at.field("transform"))?;
             fraction(*opacity, &at.field("opacity"))?;
             if let Some(clip) = clip {
                 check_clip(clip, &at.field("clip"), limits)?;
             }
             if let Some(tag) = tag {
-                check_tag(tag, &at.field("tag"))?;
+                check_tag(tag, &at.field("tag"), walk)?;
             }
-            check_steps(steps, &at.field("steps"), depth + 1, count, walk)
+            walk.depth += 1;
+            check_steps(steps, &at.field("steps"), walk)?;
+            walk.depth -= 1;
+            Ok(())
         }
     }
+}
+
+/// Whether the current step may hold steps of its own.
+fn check_depth(at: &Trail<'_>, walk: &Walk<'_, '_>) -> Result<(), BuildError> {
+    let limit = walk.limits.depth.min(Limits::MAX_DEPTH);
+    if walk.depth >= limit {
+        return Err(at.error(Problem::TooDeep { limit }));
+    }
+    Ok(())
 }
 
 fn check_rect(
@@ -486,12 +502,13 @@ fn check_clip(clip: &ClipShape, at: &Trail<'_>, limits: &Limits) -> Result<(), B
     }
 }
 
-fn check_style(style: &Style, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+fn check_style(style: &Style, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    let limits = walk.limits;
     if let Some(fill) = &style.fill {
-        check_fill(fill, &at.field("fill"), limits)?;
+        check_fill(fill, &at.field("fill"), walk)?;
     }
     if let Some(stroke) = &style.stroke {
-        check_stroke(stroke, &at.field("stroke"), limits)?;
+        check_stroke(stroke, &at.field("stroke"), walk)?;
     }
     fraction(style.opacity, &at.field("opacity"))?;
     transform(style.transform, &at.field("transform"))?;
@@ -524,8 +541,37 @@ fn no_shadows(style: &Style, step: &'static str, at: &Trail<'_>) -> Result<(), B
     }
 }
 
-fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
+fn check_fill(fill: &Fill, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    let limits = walk.limits;
+    if walk.uncolored {
+        let what = match fill {
+            Fill::Color(_) => None,
+            Fill::Linear { .. } | Fill::Radial { .. } => Some("a gradient"),
+            Fill::Pattern { .. } => Some("a pattern"),
+        };
+        if let Some(what) = what {
+            return Err(at.error(Problem::NotInUncolored { what }));
+        }
+    }
     match fill {
+        Fill::Pattern {
+            pattern,
+            transform: placed,
+            color,
+        } => {
+            transform(*placed, &at.field("transform"))?;
+            match color {
+                Some(_) if !pattern.uncolored => {
+                    return Err(at.field("color").error(Problem::ColorOnPattern));
+                }
+                None if pattern.uncolored => {
+                    return Err(at.field("color").error(Problem::NoPatternColor));
+                }
+                Some(color) => ink(color, &at.field("color"))?,
+                None => {}
+            }
+            check_pattern(pattern, &at.field("pattern"), walk)
+        }
         Fill::Color(value) => ink(value, at),
         Fill::Linear {
             from, to, stops, ..
@@ -544,6 +590,61 @@ fn check_fill(fill: &Fill, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildE
             non_negative(*radius, &at.field("radius"))?;
             check_stops(stops, &at.field("stops"), limits)
         }
+    }
+}
+
+fn check_pattern(
+    pattern: &Pattern,
+    at: &Trail<'_>,
+    walk: &mut Walk<'_, '_>,
+) -> Result<(), BuildError> {
+    finite(pattern.x, &at.field("x"))?;
+    finite(pattern.y, &at.field("y"))?;
+    positive(pattern.width, &at.field("width"))?;
+    positive(pattern.height, &at.field("height"))?;
+    positive(pattern.x_step, &at.field("x_step"))?;
+    positive(pattern.y_step, &at.field("y_step"))?;
+    if !tiling(pattern).is_valid() {
+        // The only thing left to be wrong is how far tiles overlap.
+        let across = Tiling {
+            y_step: f64::from(pattern.height),
+            ..tiling(pattern)
+        };
+        let (name, length, step) = if across.is_valid() {
+            ("height", pattern.height, pattern.y_step)
+        } else {
+            ("width", pattern.width, pattern.x_step)
+        };
+        debug_assert!(length > step);
+        return Err(at.field(name).error(Problem::OutOfRange {
+            min: 0.0,
+            max: step * MAX_PATTERN_OVERLAP as f32,
+        }));
+    }
+    let limit = MAX_PATTERN_DEPTH as usize;
+    if walk.patterns >= limit {
+        return Err(at.error(Problem::TooDeep { limit }));
+    }
+    check_depth(at, walk)?;
+    let uncolored = walk.uncolored;
+    walk.uncolored |= pattern.uncolored;
+    walk.patterns += 1;
+    walk.depth += 1;
+    check_steps(&pattern.steps, &at.field("steps"), walk)?;
+    walk.depth -= 1;
+    walk.patterns -= 1;
+    walk.uncolored = uncolored;
+    Ok(())
+}
+
+fn tiling(pattern: &Pattern) -> Tiling {
+    let (x, y) = (f64::from(pattern.x), f64::from(pattern.y));
+    let (width, height) = (f64::from(pattern.width), f64::from(pattern.height));
+    Tiling {
+        rect: Rect::new(x, y, x + width, y + height),
+        x_step: f64::from(pattern.x_step),
+        y_step: f64::from(pattern.y_step),
+        uncolored: pattern.uncolored,
     }
 }
 
@@ -570,8 +671,13 @@ fn check_stops(stops: &[Stop], at: &Trail<'_>, limits: &Limits) -> Result<(), Bu
     Ok(())
 }
 
-fn check_stroke(stroke: &Stroke, at: &Trail<'_>, limits: &Limits) -> Result<(), BuildError> {
-    check_fill(&stroke.fill, &at.field("fill"), limits)?;
+fn check_stroke(
+    stroke: &Stroke,
+    at: &Trail<'_>,
+    walk: &mut Walk<'_, '_>,
+) -> Result<(), BuildError> {
+    let limits = walk.limits;
+    check_fill(&stroke.fill, &at.field("fill"), walk)?;
     non_negative(stroke.width, &at.field("width"))?;
     if let Join::Miter { limit } = stroke.join {
         positive(limit, &at.field("join"))?;
@@ -594,10 +700,17 @@ fn check_stroke(stroke: &Stroke, at: &Trail<'_>, limits: &Limits) -> Result<(), 
 
 // ------------------------------------------------------------ encoding
 
+/// What every encoder needs: what checking laid out, and the patterns
+/// encoded so far, by the address of each.
+pub(crate) struct Encoding<'e, 'r> {
+    resources: &'e Resources<'r>,
+    laid: &'e LaidOut,
+    patterns: RefCell<HashMap<*const Pattern, PatternRef>>,
+}
+
 fn encode(
     drawing: &Drawing,
-    resources: &Resources<'_>,
-    laid: &LaidOut,
+    enc: &Encoding<'_, '_>,
     sb: &mut SceneBuilder<'_>,
 ) -> Result<(), BuildError> {
     let root = Trail::ROOT;
@@ -611,13 +724,13 @@ fn encode(
                 drawing.height as f64,
             ))
             .build();
-        let paint = paint(sb, fill).map_err(|e| at.error(Problem::Encode(e)))?;
+        let paint = paint(sb, fill, enc).map_err(|e| at.error(Problem::Encode(e)))?;
         sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &area)
             .map_err(|e| at.error(Problem::Encode(e)))?;
     }
     let at = root.field("steps");
     for (index, step) in drawing.steps.iter().enumerate() {
-        encode_step(step, Affine::IDENTITY, resources, laid, sb)
+        encode_step(step, Affine::IDENTITY, enc, sb)
             .map_err(|e| at.index(index).error(Problem::Encode(e)))?;
     }
     Ok(())
@@ -626,8 +739,7 @@ fn encode(
 fn encode_step(
     step: &Step,
     outer: Affine,
-    resources: &Resources<'_>,
-    laid: &LaidOut,
+    enc: &Encoding<'_, '_>,
     sb: &mut SceneBuilder<'_>,
 ) -> Result<(), EncodeError> {
     match step {
@@ -644,6 +756,7 @@ fn encode_step(
             Some(rect_box(*x, *y, *width, *height, radius)),
             style,
             outer,
+            enc,
         ),
         Step::Ellipse {
             cx,
@@ -651,7 +764,14 @@ fn encode_step(
             rx,
             ry,
             style,
-        } => shape(sb, &ellipse_path(*cx, *cy, *rx, *ry), None, style, outer),
+        } => shape(
+            sb,
+            &ellipse_path(*cx, *cy, *rx, *ry),
+            None,
+            style,
+            outer,
+            enc,
+        ),
         Step::Line { points, style } => {
             let mut builder = PathBuilder::with_capacity(points.len(), points.len());
             for (index, &p) in points.iter().enumerate() {
@@ -661,13 +781,13 @@ fn encode_step(
                     builder.line_to(p);
                 }
             }
-            shape(sb, &builder.build(), None, style, outer)
+            shape(sb, &builder.build(), None, style, outer, enc)
         }
-        Step::Path { data, style } => shape(sb, &path_of(data), None, style, outer),
+        Step::Path { data, style } => shape(sb, &path_of(data), None, style, outer, enc),
         // Checked, so laid out; a box missing here would be a bug, and
         // draws nothing rather than panic.
-        Step::Text(text) => match laid.get(&core::ptr::from_ref(text)) {
-            Some(laid) => encode_text(sb, text, laid, outer),
+        Step::Text(text) => match enc.laid.get(&core::ptr::from_ref(text)) {
+            Some(laid) => encode_text(sb, text, laid, outer, enc),
             None => Ok(()),
         },
         Step::Image {
@@ -683,7 +803,7 @@ fn encode_step(
             tag,
         } => {
             // Checked: the image is there and has pixels.
-            let Some(size) = resources.image_size(*image) else {
+            let Some(size) = enc.resources.image_size(*image) else {
                 return Ok(());
             };
             if *opacity <= 0.0 || *width <= 0.0 || *height <= 0.0 {
@@ -733,7 +853,7 @@ fn encode_step(
                 sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
             }
             for step in steps {
-                encode_step(step, inner, resources, laid, sb)?;
+                encode_step(step, inner, enc, sb)?;
             }
             if layered {
                 sb.pop_layer()?;
@@ -819,6 +939,7 @@ fn shape(
     boxed: Option<(Rect, RectRadii)>,
     style: &Style,
     outer: Affine,
+    enc: &Encoding<'_, '_>,
 ) -> Result<(), EncodeError> {
     let empty = style.fill.is_none() && style.stroke.is_none() && style.shadows.is_empty();
     if style.opacity <= 0.0 || empty {
@@ -836,14 +957,14 @@ fn shape(
         shadows(sb, &style.shadows, false, boxed, transform)?;
     }
     if let Some(fill) = &style.fill {
-        let paint = paint(sb, fill)?;
+        let paint = paint(sb, fill, enc)?;
         sb.fill_with(FillRule::NonZero, transform, &paint, path, &options)?;
     }
     if let Some(boxed) = boxed {
         shadows(sb, &style.shadows, true, boxed, transform)?;
     }
     if let Some(stroke) = &style.stroke {
-        let paint = paint(sb, &stroke.fill)?;
+        let paint = paint(sb, &stroke.fill, enc)?;
         let stroke_style = StrokeStyle {
             width: stroke.width,
             join: stroke.join,
@@ -859,8 +980,43 @@ fn shape(
     Ok(())
 }
 
-pub(crate) fn paint(sb: &mut SceneBuilder<'_>, fill: &Fill) -> Result<Paint, EncodeError> {
+pub(crate) fn paint(
+    sb: &mut SceneBuilder<'_>,
+    fill: &Fill,
+    enc: &Encoding<'_, '_>,
+) -> Result<Paint, EncodeError> {
     Ok(match fill {
+        Fill::Pattern {
+            pattern,
+            transform,
+            color,
+        } => {
+            let key = Arc::as_ptr(pattern);
+            let held = enc.patterns.borrow().get(&key).copied();
+            let pattern = match held {
+                Some(held) => held,
+                None => {
+                    sb.push_pattern(&tiling(pattern))?;
+                    for step in &pattern.steps {
+                        encode_step(step, Affine::IDENTITY, enc, sb)?;
+                    }
+                    let made = sb.pop_pattern()?;
+                    enc.patterns.borrow_mut().insert(key, made);
+                    made
+                }
+            };
+            Paint::Pattern {
+                pattern,
+                transform: match transform.is_identity() {
+                    true => TransformRef::NONE,
+                    false => sb.intern_transform(*transform)?,
+                },
+                color: match color {
+                    Some(color) => Some(paint_color(sb, color)?),
+                    None => None,
+                },
+            }
+        }
         Fill::Color(color) => Paint::Solid(paint_color(sb, color)?),
         Fill::Linear {
             from,

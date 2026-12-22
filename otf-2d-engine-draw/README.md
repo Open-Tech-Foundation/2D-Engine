@@ -71,7 +71,8 @@ writer such as `otf-pdf` unchanged.
 - `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
 - Box shadows on rects and text boxes, outer and inset, as CSS
   `box-shadow` lists them
-- Fills: colours, CMYK and spot inks, linear and radial gradients
+- Fills: colours, CMYK and spot inks, linear and radial gradients, and
+  repeating patterns
 - Compositing as Canvas 2D and CSS do it, in gamma-encoded sRGB
 - `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
   and `device-cmyk()`, as CSS and Canvas 2D write them

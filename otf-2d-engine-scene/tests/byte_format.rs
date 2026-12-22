@@ -16,12 +16,12 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint,
-    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle, Tiling,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
 const HEADER_COUNTS_AT: usize = 24;
-const BUFFER_COUNT: usize = 24;
+const BUFFER_COUNT: usize = 25;
 
 fn wave() -> Path {
     let mut b = PathBuilder::new();
@@ -157,6 +157,34 @@ fn every_buffer() -> Scene {
             Color::from_srgb8(0, 0, 0, 26).into(),
         )
         .unwrap();
+        sb.push_pattern(&Tiling {
+            rect: Rect::new(-1.0, 0.5, 7.0, 6.5),
+            x_step: 8.0,
+            y_step: 9.25,
+            uncolored: true,
+        })
+        .unwrap();
+        let blot = PathBuilder::new()
+            .rect(Rect::new(1.0, 1.0, 3.0, 4.0))
+            .build();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::hex(0x000000ff),
+            &blot,
+        )
+        .unwrap();
+        let hatch = Paint::Pattern {
+            pattern: sb.pop_pattern().unwrap(),
+            transform: sb.intern_transform(Affine::rotate(0.5)).unwrap(),
+            color: Some(PaintColor::Spot {
+                spot: gold,
+                tint: 0.5,
+                alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.2, 0.6, 0.0)),
+            }),
+        };
+        sb.fill(FillRule::EvenOdd, Affine::IDENTITY, &hatch, &blot)
+            .unwrap();
         sb.pop_layer().unwrap();
         sb.pop_tag().unwrap();
         sb.finish().unwrap();

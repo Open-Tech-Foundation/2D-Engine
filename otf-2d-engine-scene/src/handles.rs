@@ -79,6 +79,11 @@ handle! {
     /// A box shadow in the scene's shadow arena (D-99).
     ShadowRef
 }
+
+handle! {
+    /// A tiling pattern defined in this scene (D-105).
+    PatternRef
+}
 handle! {
     /// A run of variable-font axis coordinates in the scene's arena.
     VariationsRef

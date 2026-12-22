@@ -5,7 +5,7 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
 
-use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
+use crate::handles::{ImageRef, PatternRef, SpotRef, StopsRef, TransformRef, VariationsRef};
 
 /// Which points a fill considers inside the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -116,7 +116,7 @@ impl ColorStop {
 
 /// What a shape is filled or stroked with.
 ///
-/// Conic and sweep gradients, mesh gradients and pattern paints are deferred
+/// Conic and sweep gradients and mesh gradients are deferred
 /// to P5 (Doc 02 §4). Stops are interned into the scene first, which is why
 /// gradients carry a [`StopsRef`] rather than a slice — the IR holds no
 /// pointers (I-2).
@@ -141,6 +141,15 @@ pub enum Paint {
         image: ImageRef,
         sampling: Sampling,
         transform: TransformRef,
+    },
+    /// Repeats a pattern this scene defines (D-105).
+    Pattern {
+        pattern: PatternRef,
+        /// Pattern space into the space of the path being painted, before
+        /// the draw's own transform; [`TransformRef::NONE`] is the identity.
+        transform: TransformRef,
+        /// The colour of an uncoloured pattern; `None` for a coloured one.
+        color: Option<PaintColor>,
     },
 }
 
@@ -753,6 +762,70 @@ impl BoxShadow {
             }
             None => self.rect,
         }
+    }
+}
+
+/// A tiling pattern's geometry (D-105): a box of content, repeated at a
+/// step across the plane. PDF's tiling patterns and SVG's `<pattern>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tiling {
+    /// The tile box, in pattern space; content outside it is cut. One larger
+    /// than the step overlaps its neighbours, tiles further right and down
+    /// on top; a smaller one leaves gaps.
+    pub rect: otf_2d_engine_geom::Rect,
+    /// The distance from one tile to the next. Greater than zero.
+    pub x_step: f64,
+    pub y_step: f64,
+    /// The content is a stencil: it takes the colour of each paint that uses
+    /// the pattern, its own colours giving only their alpha. It may then
+    /// hold solid paints alone.
+    pub uncolored: bool,
+}
+
+/// How many times larger than its step a pattern's tile box may be, each
+/// way: every step it reaches over is drawn once more.
+pub const MAX_PATTERN_OVERLAP: f64 = 8.0;
+
+impl Tiling {
+    /// A coloured pattern whose tiles meet edge to edge.
+    pub fn new(rect: otf_2d_engine_geom::Rect) -> Tiling {
+        Tiling {
+            rect,
+            x_step: rect.width(),
+            y_step: rect.height(),
+            uncolored: false,
+        }
+    }
+
+    /// Finite, a box and steps greater than zero, and no more overlap than
+    /// [`MAX_PATTERN_OVERLAP`].
+    pub fn is_valid(&self) -> bool {
+        let along = |length: f64, step: f64| {
+            length.is_finite()
+                && step.is_finite()
+                && length > 0.0
+                && step > 0.0
+                && length <= step * MAX_PATTERN_OVERLAP
+        };
+        self.rect.is_finite()
+            && along(self.rect.width(), self.x_step)
+            && along(self.rect.height(), self.y_step)
+    }
+
+    /// How many tiles reach over any one step, across and down: 1 unless
+    /// tiles overlap.
+    pub fn overlap(&self) -> (u32, u32) {
+        let along = |length: f64, step: f64| {
+            let mut count = 1u32;
+            while f64::from(count) * step < length && f64::from(count) < MAX_PATTERN_OVERLAP {
+                count += 1;
+            }
+            count
+        };
+        (
+            along(self.rect.width(), self.x_step),
+            along(self.rect.height(), self.y_step),
+        )
     }
 }
 

@@ -21,12 +21,12 @@ mod unit;
 mod vector;
 
 pub use builder::{
-    EncodeError, MAX_GLYPHS_PER_RUN, MAX_LAYER_DEPTH, MAX_PATH_POINTS, MAX_TAG_DEPTH, NodeScope,
-    SceneBuilder,
+    EncodeError, MAX_GLYPHS_PER_RUN, MAX_LAYER_DEPTH, MAX_PATH_POINTS, MAX_PATTERN_DEPTH,
+    MAX_TAG_DEPTH, NodeScope, SceneBuilder,
 };
 pub use handles::{
     FontRef, GlyphRunRef, ImageRef, LayerRef, NO_REF, NodeHash, NodeId, PaintRef, PathRef,
-    ShadowRef, SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
+    PatternRef, ShadowRef, SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
 /// Where a scene's colours mix (D-100), from `otf-2d-engine-color`.
 pub use otf_2d_engine_color::BlendSpace;
@@ -34,8 +34,9 @@ pub use records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
     JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc,
-    PAINT_FLAG_HAS_FOCAL, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PrintColorDesc,
-    RunRec, SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
+    PAINT_FLAG_HAS_FOCAL, PATTERN_UNCOLORED, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
+    PathDesc, PatternDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc,
+    TransformRec,
 };
 pub use resolve::{
     ClipMask, ResolveParams, ResolveStats, ResolvedClip, ResolvedDraw, ResolvedKind, ResolvedLayer,
@@ -45,8 +46,8 @@ pub use scene::{Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DashPattern, DrawOptions, Extend, FillRule,
-    FontIdentity, Glyph, GlyphOptions, Hinting, Join, LayerOptions, OverprintMode, Paint,
-    PaintColor, Sampling, SourceText, StrokeStyle,
+    FontIdentity, Glyph, GlyphOptions, Hinting, Join, LayerOptions, MAX_PATTERN_OVERLAP,
+    OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
 };
 pub use unit::SceneUnit;
 pub use vector::{

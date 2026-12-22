@@ -8,7 +8,7 @@ use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
     Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
     GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor, Sampling, Scene,
-    SceneBuilder, SceneUnit, StrokeStyle,
+    SceneBuilder, SceneUnit, StrokeStyle, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -970,4 +970,96 @@ fn errors_describe_themselves() {
     for (error, text) in cases {
         assert!(error.to_string().contains(text), "{error}");
     }
+}
+
+// ----------------------------------------------------------- tiling patterns
+
+/// A square filled with a pattern of one square.
+fn tiled(tiling: Tiling, color: Option<Color>, transform: Affine) -> Scene {
+    scene(|sb| {
+        sb.push_pattern(&tiling).unwrap();
+        fill_square(sb, 102);
+        let paint = Paint::Pattern {
+            pattern: sb.pop_pattern().unwrap(),
+            transform: sb.intern_transform(transform).unwrap(),
+            color: color.map(Into::into),
+        };
+        for _ in 0..2 {
+            sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+                .unwrap();
+        }
+    })
+}
+
+#[test]
+fn a_pattern_is_written_once_with_its_transform() {
+    let tiling = Tiling::new(Rect::new(1.0, 2.0, 41.0, 37.5));
+    let svg = write(&tiled(tiling, None, Affine::scale(0.25))).unwrap();
+    assert_eq!(svg.matches("<pattern ").count(), 1, "{svg}");
+    assert!(
+        svg.contains(
+            "patternUnits=\"userSpaceOnUse\" x=\"1\" y=\"2\" width=\"40\" height=\"35.5\" \
+             patternTransform=\"matrix(0.25 0 0 0.25 0 0)\">"
+        ),
+        "{svg}"
+    );
+    assert_eq!(svg.matches("fill=\"url(#p0)\"").count(), 2, "{svg}");
+    assert!(!svg.contains("clip-path"), "tiles edge to edge: {svg}");
+}
+
+/// SVG has no step: the pattern's box is the step, and the tile is cut to
+/// its own box, once for each step it reaches over.
+#[test]
+fn gaps_and_overlaps_are_written_with_a_clip() {
+    let tiling = |x_step, y_step| Tiling {
+        x_step,
+        y_step,
+        ..Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0))
+    };
+    let count = |tiling| {
+        let svg = write(&tiled(tiling, None, Affine::IDENTITY)).unwrap();
+        svg.matches("<g").count()
+    };
+    assert_eq!(count(tiling(50.0, 60.0)), 1);
+    assert_eq!(count(tiling(30.0, 40.0)), 2);
+    assert_eq!(count(tiling(15.0, 25.0)), 6);
+}
+
+#[test]
+fn a_stencil_is_written_in_the_colour_it_is_used_with() {
+    let tiling = Tiling {
+        uncolored: true,
+        ..Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0))
+    };
+    let ink = Color::from_srgb8(200, 30, 60, 128);
+    let svg = write(&tiled(tiling, Some(ink), Affine::IDENTITY)).unwrap();
+    assert!(!svg.contains("#095ac8"), "its own colour: {svg}");
+    // 102/255 of 128/255.
+    assert!(
+        svg.contains("fill=\"#c81e3c\" fill-opacity=\"0.2008\""),
+        "{svg}"
+    );
+}
+
+#[test]
+fn what_svg_cannot_show_is_refused_inside_a_pattern_too() {
+    let scene = scene(|sb| {
+        sb.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 40.0, 40.0)))
+            .unwrap();
+        let image = Paint::Image {
+            image: ImageRef::new(0),
+            sampling: Sampling::Nearest,
+            transform: TransformRef::NONE,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &image, &square())
+            .unwrap();
+        let paint = Paint::Pattern {
+            pattern: sb.pop_pattern().unwrap(),
+            transform: TransformRef::NONE,
+            color: None,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+            .unwrap();
+    });
+    assert_eq!(refused(write(&scene)), Unsupported::ImagePaint);
 }

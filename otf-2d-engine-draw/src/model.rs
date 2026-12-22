@@ -4,6 +4,8 @@
 //! a live object (Doc 05 D1). Every step carries all of its own style; groups
 //! are the only nesting (D2).
 
+use std::sync::Arc;
+
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
 use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
@@ -251,6 +253,66 @@ pub enum Fill {
         stops: Vec<Stop>,
         extend: Extend,
     },
+    /// A drawing of its own, repeated across the shape (Canvas's
+    /// `createPattern`, SVG's `<pattern>`, PDF's tiling patterns). Fills
+    /// that share one `Arc` share it in the scene too.
+    Pattern {
+        pattern: Arc<Pattern>,
+        /// The pattern's space into the shape's.
+        transform: Affine,
+        /// The colour of an [`uncolored`](Pattern::uncolored) pattern, and
+        /// only of one.
+        color: Option<Ink>,
+    },
+}
+
+/// What a [`Fill::Pattern`] repeats: a tile, and the distance between
+/// tiles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pattern {
+    /// The tile's box, in the pattern's own space; steps are cut to it.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// From one tile to the next. Smaller than the box, tiles overlap, at
+    /// most eight times over; larger, there are gaps.
+    pub x_step: f32,
+    pub y_step: f32,
+    /// The steps are a stencil, coloured by each fill that uses it: only
+    /// their opacity counts. They may then hold no gradient, pattern or
+    /// image.
+    pub uncolored: bool,
+    /// What a tile shows. No step may carry a tag: the tile stands in many
+    /// places at once.
+    pub steps: Vec<Step>,
+}
+
+impl Pattern {
+    /// Tiles of `width` × `height` from the origin, edge to edge, in the
+    /// steps' own colours.
+    pub fn new(width: f32, height: f32, steps: Vec<Step>) -> Pattern {
+        Pattern {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            x_step: width,
+            y_step: height,
+            uncolored: false,
+            steps,
+        }
+    }
+}
+
+impl From<Pattern> for Fill {
+    fn from(pattern: Pattern) -> Fill {
+        Fill::Pattern {
+            pattern: Arc::new(pattern),
+            transform: Affine::IDENTITY,
+            color: None,
+        }
+    }
 }
 
 impl From<Ink> for Fill {

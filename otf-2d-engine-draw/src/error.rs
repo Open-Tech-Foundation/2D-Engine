@@ -46,6 +46,15 @@ pub enum Problem {
     },
     /// A gradient needs at least one stop.
     NoStops,
+    /// Something no pattern can hold: a tag.
+    NotInPattern { what: &'static str },
+    /// Something an uncoloured pattern cannot hold: it takes its colour from
+    /// the fill that uses it.
+    NotInUncolored { what: &'static str },
+    /// An uncoloured pattern used without a colour.
+    NoPatternColor,
+    /// A colour given for a pattern that has its own.
+    ColorOnPattern,
     /// A name that must not be empty, such as a spot colour's.
     Empty,
     /// A tag with neither a role nor an ID. `alt` and `lang` only qualify
@@ -96,6 +105,14 @@ impl fmt::Display for Problem {
                 )
             }
             Problem::NoStops => f.write_str("needs at least 1 stop"),
+            Problem::NotInPattern { what } => {
+                write!(f, "a pattern cannot hold a {what}")
+            }
+            Problem::NotInUncolored { what } => {
+                write!(f, "an uncoloured pattern cannot hold a step with {what}")
+            }
+            Problem::NoPatternColor => f.write_str("an uncoloured pattern needs a color"),
+            Problem::ColorOnPattern => f.write_str("the pattern has its own colours"),
             Problem::Empty => f.write_str("must not be empty"),
             Problem::EmptyTag => f.write_str("a tag needs a role or an id"),
             Problem::Syntax { offset, reason } => write!(f, "{reason} at byte {offset}"),

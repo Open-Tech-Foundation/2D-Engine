@@ -110,6 +110,8 @@ pub enum Fill {
     Color(Ink),
     Linear { from: Point, to: Point, stops: Vec<Stop>, extend: Extend },
     Radial { center: Point, radius: f32, stops: Vec<Stop>, extend: Extend },
+    /// A tile of steps, repeated (D-105); `color` for an uncoloured one.
+    Pattern { pattern: Arc<Pattern>, transform: Affine, color: Option<Ink> },
 }
 
 pub enum Ink {                         // also the colour of a gradient Stop
@@ -260,11 +262,27 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.3** | Blend modes beyond source-over: all sixteen, on `Style.blend` and `Group.blend` | T6.3, TD.2 (D-103) | Done |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
 | **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
+| **DA.7** | Pattern fills: `Fill::Pattern`, coloured and uncoloured, on every fill and stroke | TD.4 (D-105) | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.7 (2026-12-22)
+
+- **`Pattern`** is `{ x, y, width, height, x_step, y_step, uncolored, steps }`.
+  `Pattern::new(width, height, steps)` tiles edge to edge, and a `Pattern`
+  converts into a `Fill`.
+- It is held in an `Arc`: fills that share one share it in the scene, so an
+  uncoloured pattern in ten colours is encoded once.
+- `color` is required for an uncoloured pattern and refused for a coloured
+  one. An uncoloured pattern holds no gradient, pattern or image, and no
+  pattern holds a tag; each is a build error naming the step.
+- Its steps count towards `Limits::steps` once per fill that uses it, and it
+  nests like a group, at most two patterns deep.
+- How large a tile is in pixels depends on the render, so a tile over the
+  memory limit is the renderer's error, not `build`'s.
 
 ### Settled while building DA.1 (2026-12-08)
 

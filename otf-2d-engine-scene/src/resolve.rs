@@ -34,7 +34,7 @@ use alloc::vec::Vec;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Rect};
 
-use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, ShadowRef, StrokeRef};
+use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, PatternRef, ShadowRef, StrokeRef};
 use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
 use crate::scene::Scene;
 use crate::style::{Cap, FillRule, Sampling};
@@ -386,6 +386,35 @@ impl Resolver {
         scene: &'a Scene,
         params: &ResolveParams,
     ) -> ResolvedScene<'a> {
+        self.resolve_tags(scene, params, 0..scene.tags().len())
+    }
+
+    /// Resolves the content of one tiling pattern (D-105), as if it were a
+    /// scene of its own: `params.transform` maps pattern space to the
+    /// target. The tile box does not clip it here; pass it, mapped, as the
+    /// target. Nothing for a handle this scene does not hold.
+    pub fn resolve_pattern<'a>(
+        &'a mut self,
+        scene: &'a Scene,
+        pattern: PatternRef,
+        params: &ResolveParams,
+    ) -> ResolvedScene<'a> {
+        let tags = pattern
+            .get()
+            .and_then(|i| scene.patterns().get(i))
+            .map_or(0..0, |desc| {
+                let end = (desc.end_tag as usize).min(scene.tags().len());
+                (desc.begin_tag as usize).saturating_add(1).min(end)..end
+            });
+        self.resolve_tags(scene, params, tags)
+    }
+
+    fn resolve_tags<'a>(
+        &'a mut self,
+        scene: &'a Scene,
+        params: &ResolveParams,
+        tags: core::ops::Range<usize>,
+    ) -> ResolvedScene<'a> {
         self.draws.clear();
         self.layers.clear();
         self.clips.clear();
@@ -404,9 +433,11 @@ impl Resolver {
             mask_len: 0,
         });
 
-        self.stats.tags_in = scene.tags().len();
-        for index in 0..scene.tags().len() {
-            let tag = scene.tags()[index];
+        self.stats.tags_in = tags.len();
+        let mut next = tags.start;
+        while let Some(tag) = scene.tags().get(next).filter(|_| next < tags.end).copied() {
+            let index = next;
+            next += 1;
             let Some(kind) = DrawKind::from_u8(tag.kind) else {
                 self.stats.dangling += 1;
                 continue;
@@ -416,6 +447,12 @@ impl Resolver {
                 DrawKind::PopLayer => self.close_layer(),
                 DrawKind::BeginTag => self.begin_tag(scene, tag.payload),
                 DrawKind::EndTag => self.end_tag(tag.payload),
+                // A pattern's content is drawn where it is used, not here.
+                DrawKind::BeginPattern => {
+                    let end = scene.patterns().get(tag.payload as usize);
+                    next = end.map_or(next, |desc| next.max(desc.end_tag as usize));
+                }
+                DrawKind::EndPattern => {}
                 DrawKind::Fill
                 | DrawKind::Stroke
                 | DrawKind::Glyphs
@@ -680,7 +717,12 @@ impl Resolver {
                 };
                 (ResolvedKind::Shadow { shadow }, bounds)
             }
-            DrawKind::PushLayer | DrawKind::PopLayer | DrawKind::BeginTag | DrawKind::EndTag => {
+            DrawKind::PushLayer
+            | DrawKind::PopLayer
+            | DrawKind::BeginTag
+            | DrawKind::EndTag
+            | DrawKind::BeginPattern
+            | DrawKind::EndPattern => {
                 return;
             }
         };
