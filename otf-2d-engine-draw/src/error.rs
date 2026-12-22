@@ -46,6 +46,8 @@ pub enum Problem {
     },
     /// A gradient needs at least one stop.
     NoStops,
+    /// A text box's mode paints with something its style does not have.
+    ModeNeeds { what: &'static str },
     /// Something no pattern can hold: a tag.
     NotInPattern { what: &'static str },
     /// Something an uncoloured pattern cannot hold: it takes its colour from
@@ -105,6 +107,7 @@ impl fmt::Display for Problem {
                 )
             }
             Problem::NoStops => f.write_str("needs at least 1 stop"),
+            Problem::ModeNeeds { what } => write!(f, "the text's mode needs a {what}"),
             Problem::NotInPattern { what } => {
                 write!(f, "a pattern cannot hold a {what}")
             }

@@ -62,7 +62,7 @@ Glyph runs need the fonts the scene names, lent with
 - Clips, layers with opacity, and transforms
 - Images as `data:` URIs, their PNG or JPEG bytes passed through
 - Glyph runs as outline paths read from `otf-fonts-core`, synthetic bold
-  and skew included
+  and skew included; filled, stroked, as a clip, or left out when invisible
 - Layers as groups with their clip, opacity, `mix-blend-mode` and
   `isolation`
 - Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
@@ -71,7 +71,7 @@ Glyph runs need the fonts the scene names, lent with
 
 Refused with an error: a blend mode reaching through a group that SVG
 isolates (one with an opacity, clip or blend mode), a knockout group with
-a translucent element, overprint, image paints, different start and end caps, a radial focal point outside its
+a translucent element, overprint, image paints, a clip to synthetic bold text, different start and end caps, a radial focal point outside its
 circle, colour glyphs, and a tag's structure role (unless told to leave roles out).
 
 The output is safe to embed: every value is escaped, and the document has

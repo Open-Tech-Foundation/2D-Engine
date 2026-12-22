@@ -8,7 +8,7 @@ use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
     Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
     GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor, Sampling, Scene,
-    SceneBuilder, SceneUnit, StrokeStyle, Tiling, TransformRef,
+    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -1062,4 +1062,62 @@ fn what_svg_cannot_show_is_refused_inside_a_pattern_too() {
             .unwrap();
     });
     assert_eq!(refused(write(&scene)), Unsupported::ImagePaint);
+}
+
+// --------------------------------------------------------- text render modes
+
+/// One glyph in `mode`, and a clip to it when the mode clips.
+fn text_in(mode: TextRenderMode, options: GlyphOptions) -> Result<String, SvgError> {
+    let font = Font::from_bytes(fonts::bytes(fonts::HEBREW), 0).expect("font");
+    let scene = scene(|sb| {
+        sb.add_font(
+            FontRef::new(0),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .unwrap();
+        let (style, ink) = (StrokeStyle::new(1.5), Paint::hex(0x00ff00ff));
+        sb.draw_text_run(&TextRun {
+            options,
+            mode,
+            stroke: mode.strokes().then_some((&style, &ink)),
+            ..TextRun::new(FontRef::new(0), 20.0, &red(), &[Glyph::new(10, 5.0, 30.0)])
+        })
+        .unwrap();
+        if mode.clips() {
+            sb.push_text_clip().unwrap();
+            fill_square(sb, 255);
+            sb.pop_layer().unwrap();
+        }
+    });
+    let fonts = vec![font];
+    write_with(&scene, &SvgOptions::new().with_fonts(&fonts))
+}
+
+#[test]
+fn a_text_mode_is_a_fill_a_stroke_and_a_clip_path() {
+    for mode in TextRenderMode::ALL {
+        let svg = text_in(mode, GlyphOptions::default()).unwrap();
+        let has = |part: &str| svg.contains(part);
+        assert_eq!(has("fill=\"#ff0000\""), mode.fills(), "{mode:?}: {svg}");
+        assert_eq!(
+            has("fill=\"none\" stroke=\"#00ff00\" stroke-width=\"1.5\""),
+            mode.strokes(),
+            "{mode:?}: {svg}"
+        );
+        assert_eq!(has("<clipPath "), mode.clips(), "{mode:?}: {svg}");
+        assert_eq!(has("<g clip-path=\"url(#c0)\">"), mode.clips(), "{svg}");
+    }
+}
+
+#[test]
+fn a_clip_to_bold_text_is_refused() {
+    let bold = GlyphOptions {
+        synthetic_bold: GlyphOptions::SYNTHETIC_BOLD,
+        ..GlyphOptions::default()
+    };
+    let result = text_in(TextRenderMode::Clip, bold);
+    assert_eq!(refused(result), Unsupported::BoldTextClip);
+    // The bold is the fill's; the stroke keeps the outline.
+    let svg = text_in(TextRenderMode::FillStroke, bold).unwrap();
+    assert_eq!(svg.matches("<path ").count(), 2, "{svg}");
 }

@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, Point};
-use otf_2d_engine_scene::{Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling};
+use otf_2d_engine_scene::{
+    Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling, TextRenderMode,
+};
 use otf_fonts_core::{Family, Generic};
 use otf_fonts_layout::Align;
 
@@ -508,6 +510,16 @@ pub struct TextBox {
     /// transform, and the box's shadows. The transform applies to the box,
     /// background included.
     pub style: Style,
+    /// What is done with the glyphs (D-106). `None` paints them with what
+    /// [`style`](Self::style) has: its fill, its stroke, or the stroke over
+    /// the fill. A mode names it outright, and a paint it does not use is
+    /// left out: [`Invisible`](TextRenderMode::Invisible) text draws nothing
+    /// and is still there for a vector writer to make searchable.
+    ///
+    /// A mode that clips shows every later step of the same list, to the end
+    /// of its group, only through the text. The box's opacity and blend do
+    /// not touch the clip, and an empty text clips nothing.
+    pub mode: Option<TextRenderMode>,
     /// Marks the text for accessibility and vector writers, as on a group.
     pub tag: Option<Tag>,
 }
@@ -539,6 +551,7 @@ impl TextBox {
             background: None,
             padding: 0.0,
             style: Style::fill(fill),
+            mode: None,
             tag: None,
         }
     }

@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use otf_2d_engine_geom::{Affine, PathBuilder, Rect};
 use otf_2d_engine_scene::{
     ClipElement, ClipView, ColorStop, ContentTag, DrawItem, DrawOptions, GlyphOptions, Paint,
-    PaintColor, ResolveParams, ResolvedScene, Resolver, Scene, SceneBuilder, StopsRef,
+    PaintColor, ResolveParams, ResolvedScene, Resolver, Scene, SceneBuilder, StopsRef, TextRun,
 };
 
 /// Resolve parameters that keep everything: identity transform, a target far
@@ -99,16 +99,18 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 .expect("a recorded font");
             sb.add_font(run.font(), identity)
                 .expect("one face per font");
-            sb.draw_glyphs_with(
-                run.font(),
-                run.size(),
+            let stroke = run
+                .stroke()
+                .map(|(style, paint)| (style.to_style(), repaint(resolved, sb, paint)));
+            sb.draw_text_run(&TextRun {
                 transform,
-                &paint,
-                &glyphs,
-                glyph_options,
-                run.text(),
-                &options(overprint),
-            )
+                options: glyph_options,
+                text: run.text(),
+                draw: options(overprint),
+                mode: run.mode(),
+                stroke: stroke.as_ref().map(|(style, paint)| (style, paint)),
+                ..TextRun::new(run.font(), run.size(), &paint, &glyphs)
+            })
             .expect("glyphs");
         }
         DrawItem::Image {
@@ -129,6 +131,11 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             ..
         } => {
             let (transform, path) = match clip.own() {
+                // The builder finds the runs again, being the same ones.
+                Some(ClipElement::Text(_)) => {
+                    sb.push_text_clip().expect("text clip");
+                    return;
+                }
                 None => (Affine::IDENTITY, None),
                 Some(ClipElement::Rect(rect)) => (
                     Affine::IDENTITY,
@@ -310,7 +317,7 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     let options = run.options();
                     write!(
                         out,
-                        "glyphs {:?} {} {glyphs:?} {} {} {:?} {:?} {transform:?} {} {} {overprint:?}",
+                        "glyphs {:?} {} {glyphs:?} {} {} {:?} {:?} {transform:?} {} {} {overprint:?} {:?} {:?}",
                         run.font(),
                         run.size(),
                         options.synthetic_bold,
@@ -318,7 +325,12 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                         run.variations(),
                         run.text(),
                         paint_text(resolved, paint),
-                        clip_text(clip)
+                        clip_text(clip),
+                        run.mode(),
+                        run.stroke().map(|(style, paint)| (
+                            style.to_style(),
+                            paint_text(resolved, paint)
+                        ))
                     )
                 }
                 DrawItem::Image {
@@ -435,6 +447,16 @@ fn clip_text(clip: ClipView<'_>) -> String {
             ClipElement::Path { path, transform } => {
                 let elements: Vec<_> = path.elements().collect();
                 format!("path{elements:?}@{transform:?}")
+            }
+            ClipElement::Text(text) => {
+                let runs: Vec<_> = text
+                    .runs()
+                    .map(|(run, transform)| {
+                        let glyphs: Vec<_> = run.glyphs().collect();
+                        format!("{:?}{glyphs:?}{:?}@{transform:?}", run.font(), run.mode())
+                    })
+                    .collect();
+                format!("text{runs:?}")
             }
         })
         .collect();

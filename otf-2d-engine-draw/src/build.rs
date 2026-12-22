@@ -9,7 +9,7 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
     MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint, PaintColor,
-    PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, Tiling, TransformRef,
+    PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, TextRenderMode, Tiling, TransformRef,
 };
 
 use std::borrow::Cow;
@@ -280,6 +280,7 @@ fn check_tag(tag: &Tag, at: &Trail<'_>, walk: &Walk<'_, '_>) -> Result<(), Build
 
 fn check_steps(steps: &[Step], at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
     let limits = walk.limits;
+    let depth = walk.depth;
     for (index, step) in steps.iter().enumerate() {
         let at = at.index(index);
         walk.count += 1;
@@ -289,7 +290,15 @@ fn check_steps(steps: &[Step], at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Resul
             }));
         }
         check_step(step, &at, walk)?;
+        // The steps after a text clip are in a layer of its own.
+        if let Step::Text(text) = step
+            && text.mode.is_some_and(TextRenderMode::clips)
+        {
+            check_depth(&at, walk)?;
+            walk.depth += 1;
+        }
     }
+    walk.depth = depth;
     Ok(())
 }
 
@@ -347,7 +356,18 @@ fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
             if let Some(fill) = &text.background {
                 check_fill(fill, &at.field("background"), walk)?;
             }
-            check_style(&text.style, &at.field("style"), walk)?;
+            let at_style = at.field("style");
+            check_style(&text.style, &at_style, walk)?;
+            if let Some(mode) = text.mode {
+                if mode.fills() && text.style.fill.is_none() {
+                    let what = "fill";
+                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
+                }
+                if mode.strokes() && text.style.stroke.is_none() {
+                    let what = "stroke";
+                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
+                }
+            }
             if let Some(tag) = &text.tag {
                 check_tag(tag, &at.field("tag"), walk)?;
             }
@@ -728,20 +748,38 @@ fn encode(
         sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &area)
             .map_err(|e| at.error(Problem::Encode(e)))?;
     }
-    let at = root.field("steps");
-    for (index, step) in drawing.steps.iter().enumerate() {
-        encode_step(step, Affine::IDENTITY, enc, sb)
-            .map_err(|e| at.index(index).error(Problem::Encode(e)))?;
+    encode_steps(&drawing.steps, Affine::IDENTITY, enc, sb)
+        .map_err(|(index, e)| root.field("steps").index(index).error(Problem::Encode(e)))
+}
+
+/// Encodes a list of steps, each text clip in it lasting to its end; the
+/// error comes with the index of its step.
+fn encode_steps(
+    steps: &[Step],
+    outer: Affine,
+    enc: &Encoding<'_, '_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), (usize, EncodeError)> {
+    let mut clips = 0;
+    for (index, step) in steps.iter().enumerate() {
+        if encode_step(step, outer, enc, sb).map_err(|e| (index, e))? {
+            sb.push_text_clip().map_err(|e| (index, e))?;
+            clips += 1;
+        }
+    }
+    for _ in 0..clips {
+        sb.pop_layer().map_err(|e| (steps.len() - 1, e))?;
     }
     Ok(())
 }
 
+/// Encodes one step. True when what follows it is clipped to its text.
 fn encode_step(
     step: &Step,
     outer: Affine,
     enc: &Encoding<'_, '_>,
     sb: &mut SceneBuilder<'_>,
-) -> Result<(), EncodeError> {
+) -> Result<bool, EncodeError> {
     match step {
         Step::Rect {
             x,
@@ -787,7 +825,7 @@ fn encode_step(
         // Checked, so laid out; a box missing here would be a bug, and
         // draws nothing rather than panic.
         Step::Text(text) => match enc.laid.get(&core::ptr::from_ref(text)) {
-            Some(laid) => encode_text(sb, text, laid, outer, enc),
+            Some(laid) => return encode_text(sb, text, laid, outer, enc),
             None => Ok(()),
         },
         Step::Image {
@@ -804,10 +842,10 @@ fn encode_step(
         } => {
             // Checked: the image is there and has pixels.
             let Some(size) = enc.resources.image_size(*image) else {
-                return Ok(());
+                return Ok(false);
             };
             if *opacity <= 0.0 || *width <= 0.0 || *height <= 0.0 {
-                return Ok(());
+                return Ok(false);
             }
             let placed = place(size, (*x, *y, *width, *height), *fit);
             let clipped = placed.overflows || *radius != Radius::None;
@@ -837,7 +875,7 @@ fn encode_step(
         } => {
             if *opacity <= 0.0 {
                 // Faded to nothing: nothing inside can show.
-                return Ok(());
+                return Ok(false);
             }
             let inner = transform.then(outer);
             let clip = clip.as_ref().map(clip_path);
@@ -852,9 +890,7 @@ fn encode_step(
             if layered {
                 sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
             }
-            for step in steps {
-                encode_step(step, inner, enc, sb)?;
-            }
+            encode_steps(steps, inner, enc, sb).map_err(|(_, e)| e)?;
             if layered {
                 sb.pop_layer()?;
             }
@@ -864,6 +900,7 @@ fn encode_step(
             Ok(())
         }
     }
+    .map(|()| false)
 }
 
 pub(crate) fn push_tag(sb: &mut SceneBuilder<'_>, tag: &Tag) -> Result<(), EncodeError> {
@@ -997,9 +1034,7 @@ pub(crate) fn paint(
                 Some(held) => held,
                 None => {
                     sb.push_pattern(&tiling(pattern))?;
-                    for step in &pattern.steps {
-                        encode_step(step, Affine::IDENTITY, enc, sb)?;
-                    }
+                    encode_steps(&pattern.steps, Affine::IDENTITY, enc, sb).map_err(|(_, e)| e)?;
                     let made = sb.pop_pattern()?;
                     enc.patterns.borrow_mut().insert(key, made);
                     made

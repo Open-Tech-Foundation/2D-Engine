@@ -36,6 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Vector front-ends read the content with `Resolver::resolve_pattern`.
 - `-draw`: `Fill::Pattern`, on every fill and stroke, with a `Pattern` of
   steps.
+- Text render modes (D-106): PDF's `Tr` 0 to 7 as `TextRenderMode`, on
+  glyph runs through `SceneBuilder::draw_text_run(&TextRun)`: fill, stroke,
+  both, invisible, and the four that clip. `SceneBuilder::push_text_clip`
+  opens a layer clipped to the text drawn by those four. Invisible text
+  draws nothing and stays in the scene, with its source text, for a
+  searchable layer over a scan. Rendered by the CPU backend, checked against
+  Ghostscript, and written by the SVG writer, which refuses a clip to
+  synthetic bold text (`Unsupported::BoldTextClip`). Vector front-ends read
+  `GlyphRunView::{mode, stroke}` and `ClipElement::Text`.
+- `-draw`: `TextBox::mode`. A clipping mode clips the steps after the text,
+  to the end of its group. A mode without the paint it needs is a build
+  error (`Problem::ModeNeeds`).
 - `-raster`: `PatternCell`, `PatternPaint`, `render_pattern`,
   `render_pattern_f32`, `MAX_PATTERN_CELL_BYTES`.
 - `-color`: `BlendMode::{ALL, from_u32, css_name, mix, over_backdrop}` and
@@ -47,6 +59,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `Paint` and draw's `Fill` have a `Pattern` variant, and
   `SceneMemory` a `patterns` field.
+- **Breaking:** `ClipElement` has a `Text` variant, `GlyphRunDesc` has
+  `mode`, `stroke` and `stroke_paint`, `LayerDesc`, `ClipMask` and
+  `ResolvedLayer` have `text_clip` and `text_clip_len`, `SceneMemory` has
+  `clip_runs`, and draw's `TextBox` has `mode`.
+- `-draw`: a text box's stroke is part of its glyph run rather than separate
+  paths, so its glyphs sit at the same snapped positions as filled ones.
+  Outlined text moves by less than half a pixel.
 - **Breaking:** the scene byte format is version 7. A layer with an unknown
   blend mode is refused rather than read as source-over. `LayerDesc` has a
   `flags` field.

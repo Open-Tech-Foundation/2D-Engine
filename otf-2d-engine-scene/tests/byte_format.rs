@@ -16,12 +16,13 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint,
-    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle, Tiling,
+    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode,
+    TextRun, Tiling,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
 const HEADER_COUNTS_AT: usize = 24;
-const BUFFER_COUNT: usize = 25;
+const BUFFER_COUNT: usize = 26;
 
 fn wave() -> Path {
     let mut b = PathBuilder::new();
@@ -135,6 +136,23 @@ fn every_buffer() -> Scene {
             &DrawOptions::default(),
         )
         .unwrap();
+        // Text that strokes and clips, and what it clips (D-106).
+        sb.draw_text_run(&TextRun {
+            transform: Affine::scale(1.5),
+            mode: TextRenderMode::StrokeClip,
+            stroke: Some((&StrokeStyle::new(0.75), &Paint::hex(0x10203040))),
+            ..TextRun::new(
+                FontRef::new(3),
+                9.0,
+                &Paint::hex(0x000000ff),
+                &[Glyph::new(13, 1.0, 2.0)],
+            )
+        })
+        .unwrap();
+        sb.push_text_clip().unwrap();
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &radial, &wave())
+            .unwrap();
+        sb.pop_layer().unwrap();
         sb.draw_image(
             ImageRef::new(5),
             Affine::scale(32.0),

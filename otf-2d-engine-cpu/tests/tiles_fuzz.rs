@@ -23,7 +23,7 @@ use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
     GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle, Tiling, TransformRef,
+    StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -61,9 +61,14 @@ enum Op {
         nearest: bool,
         alpha: f32,
     },
+    /// A layer clipped to the text before it (D-106).
+    TextClip,
     Glyphs {
         ids: Vec<u32>,
         size: f32,
+        /// A text render mode, and its stroke's width and paint (D-106).
+        mode: u32,
+        stroke: (f32, PaintSpec),
         transform: [f64; 6],
     },
     /// A box shadow (D-99): box, radii, offset, blur and spread.
@@ -180,8 +185,14 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Pop),
         1 => (transform(), any::<bool>(), 0.1f32..1.0)
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
-        1 => (prop::collection::vec(0u32..300, 1..6), 4.0f32..40.0, transform())
-            .prop_map(|(ids, size, transform)| Op::Glyphs { ids, size, transform }),
+        2 => (
+            prop::collection::vec(0u32..300, 1..6), 4.0f32..40.0, transform(),
+            0u32..8, (0.1f32..5.0, paint()),
+        )
+            .prop_map(|(ids, size, transform, mode, stroke)| Op::Glyphs {
+                ids, size, transform, mode, stroke,
+            }),
+        2 => Just(Op::TextClip),
         2 => shadow(),
     ]
 }
@@ -397,6 +408,11 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                         layers += 1;
                     }
                 }
+                Op::TextClip => {
+                    if sb.push_text_clip().is_ok() {
+                        layers += 1;
+                    }
+                }
                 Op::Pop => {
                     if layers > 0 && sb.pop_layer().is_ok() {
                         layers -= 1;
@@ -439,6 +455,8 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                     ids,
                     size,
                     transform,
+                    mode,
+                    stroke,
                 } => {
                     let glyphs: Vec<Glyph> = ids
                         .iter()
@@ -450,15 +468,18 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                         })
                         .collect();
                     let paint = Paint::Solid(Color::from_srgb8(20, 30, 90, 255).into());
-                    let _ = sb.draw_glyphs(
-                        FontRef::new(0),
-                        *size,
-                        Affine::new(*transform),
-                        &paint,
-                        &glyphs,
-                        GlyphOptions::default(),
-                        None,
-                    );
+                    let mode = TextRenderMode::from_u32(*mode).expect("a mode");
+                    let style = StrokeStyle::new(stroke.0);
+                    let Some(ink) = make_paint(&mut sb, &stroke.1) else {
+                        continue;
+                    };
+                    let _ = sb.draw_text_run(&TextRun {
+                        transform: Affine::new(*transform),
+                        options: GlyphOptions::default(),
+                        mode,
+                        stroke: mode.strokes().then_some((&style, &ink)),
+                        ..TextRun::new(FontRef::new(0), *size, &paint, &glyphs)
+                    });
                 }
             }
         }

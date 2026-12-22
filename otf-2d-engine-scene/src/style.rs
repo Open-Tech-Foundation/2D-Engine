@@ -5,7 +5,9 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
 
-use crate::handles::{ImageRef, PatternRef, SpotRef, StopsRef, TransformRef, VariationsRef};
+use crate::handles::{
+    FontRef, ImageRef, PatternRef, SpotRef, StopsRef, TransformRef, VariationsRef,
+};
 
 /// Which points a fill considers inside the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -524,6 +526,118 @@ impl<'t> SourceText<'t> {
 pub enum Hinting {
     #[default]
     None = 0,
+}
+
+/// What a glyph run does with its glyphs (D-106): PDF's text rendering
+/// modes, `Tr` 0 to 7, whose numbers these are.
+///
+/// A mode that clips adds the run's glyphs, filled, to the text clip that
+/// [`SceneBuilder::push_text_clip`](crate::SceneBuilder::push_text_clip)
+/// then draws under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum TextRenderMode {
+    /// Fills the glyphs.
+    #[default]
+    Fill = 0,
+    /// Strokes their outlines.
+    Stroke = 1,
+    /// Fills them, then strokes their outlines on top.
+    FillStroke = 2,
+    /// Draws nothing. The run is still in the scene for vector writers: the
+    /// searchable text over a scanned page.
+    Invisible = 3,
+    /// Fills, and clips.
+    FillClip = 4,
+    /// Strokes, and clips.
+    StrokeClip = 5,
+    /// Fills, strokes, and clips.
+    FillStrokeClip = 6,
+    /// Draws nothing, and clips.
+    Clip = 7,
+}
+
+impl TextRenderMode {
+    /// Every mode, in PDF's order.
+    pub const ALL: [TextRenderMode; 8] = [
+        TextRenderMode::Fill,
+        TextRenderMode::Stroke,
+        TextRenderMode::FillStroke,
+        TextRenderMode::Invisible,
+        TextRenderMode::FillClip,
+        TextRenderMode::StrokeClip,
+        TextRenderMode::FillStrokeClip,
+        TextRenderMode::Clip,
+    ];
+
+    /// The mode PDF numbers `value`.
+    pub fn from_u32(value: u32) -> Option<TextRenderMode> {
+        Self::ALL.get(value as usize).copied()
+    }
+
+    /// Whether it fills the glyphs.
+    pub const fn fills(self) -> bool {
+        matches!(
+            self,
+            Self::Fill | Self::FillStroke | Self::FillClip | Self::FillStrokeClip
+        )
+    }
+
+    /// Whether it strokes their outlines.
+    pub const fn strokes(self) -> bool {
+        matches!(
+            self,
+            Self::Stroke | Self::FillStroke | Self::StrokeClip | Self::FillStrokeClip
+        )
+    }
+
+    /// Whether it adds them to the text clip.
+    pub const fn clips(self) -> bool {
+        self as u8 >= Self::FillClip as u8
+    }
+}
+
+/// A shaped glyph run with everything one can say of it, for
+/// [`SceneBuilder::draw_text_run`](crate::SceneBuilder::draw_text_run).
+/// Start from [`TextRun::new`] and set the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct TextRun<'a> {
+    pub font: FontRef,
+    /// Em size in the run's space.
+    pub size: f32,
+    /// The run's space to the scene's.
+    pub transform: Affine,
+    /// What the glyphs are filled with. A mode that does not fill keeps it
+    /// for vector writers and draws nothing with it.
+    pub paint: &'a Paint,
+    pub glyphs: &'a [Glyph],
+    pub options: GlyphOptions,
+    /// What the run was shaped from (D-63).
+    pub text: Option<SourceText<'a>>,
+    pub draw: DrawOptions,
+    pub mode: TextRenderMode,
+    /// How the outlines are stroked, in the run's space, and with what:
+    /// given exactly when the mode strokes. The stroke follows the glyphs'
+    /// own outlines; synthetic bold widens only the fill.
+    pub stroke: Option<(&'a StrokeStyle, &'a Paint)>,
+}
+
+impl<'a> TextRun<'a> {
+    /// `glyphs` filled with `paint`.
+    pub fn new(font: FontRef, size: f32, paint: &'a Paint, glyphs: &'a [Glyph]) -> TextRun<'a> {
+        TextRun {
+            font,
+            size,
+            transform: Affine::IDENTITY,
+            paint,
+            glyphs,
+            options: GlyphOptions::default(),
+            text: None,
+            draw: DrawOptions::default(),
+            mode: TextRenderMode::Fill,
+            stroke: None,
+        }
+    }
 }
 
 /// Options affecting how a glyph's outline is extracted.

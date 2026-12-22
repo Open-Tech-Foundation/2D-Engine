@@ -141,6 +141,7 @@ pub struct TextBox {
     pub background: Option<Fill>,      // label backgrounds (annotations)
     pub padding: f32,
     pub style: Style,                  // fill, stroke (outlined text), opacity, blend, transform
+    pub mode: Option<TextRenderMode>,  // PDF's Tr 0-7 (D-106); None: what style has
     pub tag: Option<Tag>,
 }
 
@@ -263,11 +264,30 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
 | **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
 | **DA.7** | Pattern fills: `Fill::Pattern`, coloured and uncoloured, on every fill and stroke | TD.4 (D-105) | Done |
+| **DA.8** | Text render modes: `TextBox.mode`, stroked, invisible and clipping text | TD.6 (D-106) | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.8 (2026-12-22)
+
+- **`TextBox::mode`** is an `Option`. `None` paints with what the style has:
+  its fill, its stroke, or both. A mode that needs a paint the style lacks
+  is a build error at `style.fill` or `style.stroke`
+  (`Problem::ModeNeeds`); a paint the mode leaves out is ignored.
+- **A clipping mode clips the steps after it**, to the end of the list it is
+  in: a group's, a pattern's or the drawing's. To end a clip sooner, put
+  the text and what it clips in a `Group`. Empty text clips nothing.
+- **It counts as nesting.** Each clip is a layer around the rest of its
+  list, so it counts one level of `Limits::depth`.
+- **Opacity and blend** are the text's, not the clip's: faded text still
+  clips fully. Invisible text keeps its source text at any opacity.
+- **Outlined text strokes the glyph run** instead of outline paths, so it
+  carries its source text, and its glyphs sit where filled ones do. Golden
+  `text_style` was regenerated for this: only its outlined word changed, by
+  less than half a pixel.
 
 ### Settled while building DA.7 (2026-12-22)
 
@@ -547,7 +567,7 @@ rounded bars.
 Written after the text goldens, `measure_text` and the text fuzz target
 (`tests/text.rs`).
 
-8. **`TextBox` has sixteen fields.** `TextBox::new` sets the defaults, and
+8. **`TextBox` has seventeen fields.** `TextBox::new` sets the defaults, and
    every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
    That reads well; a box with a width is common enough that
    `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.

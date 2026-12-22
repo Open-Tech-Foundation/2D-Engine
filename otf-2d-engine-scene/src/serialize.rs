@@ -24,6 +24,7 @@ use core::mem::size_of;
 
 use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
+use crate::records::ClipRunDesc;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
     GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PATTERN_UNCOLORED,
@@ -46,7 +47,7 @@ const VERSION: u32 = 7;
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 25;
+const BUFFER_COUNT: usize = 26;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -78,6 +79,7 @@ fn layout_id() -> u32 {
         size_of::<FontDesc>(),
         size_of::<ShadowDesc>(),
         size_of::<PatternDesc>(),
+        size_of::<ClipRunDesc>(),
     ];
     let mut hash: u32 = 0x811c_9dc5;
     for size in sizes {
@@ -253,6 +255,7 @@ impl Scene {
             self.fonts.len() as u64,
             self.shadows.len() as u64,
             self.patterns.len() as u64,
+            self.clip_runs.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -284,6 +287,7 @@ impl Scene {
         push_buffer(out, start, &self.fonts);
         push_buffer(out, start, &self.shadows);
         push_buffer(out, start, &self.patterns);
+        push_buffer(out, start, &self.clip_runs);
     }
 }
 
@@ -424,6 +428,7 @@ impl Scene {
             fonts: reader.buffer(counts[22])?,
             shadows: reader.buffer(counts[23])?,
             patterns: reader.buffer(counts[24])?,
+            clip_runs: reader.buffer(counts[25])?,
             unit,
             blend_space,
         };
@@ -490,23 +495,30 @@ impl Scene {
                     return invalid("tags", i);
                 }
                 _ => {
-                    let Some(paint) = self.paints.get(tag.paint as usize) else {
-                        continue;
-                    };
+                    // A stroked glyph run is painted twice (D-106).
+                    let stroke = (tag.kind == DrawKind::Glyphs.to_u8())
+                        .then(|| self.glyph_runs.get(tag.payload as usize))
+                        .flatten()
+                        .map_or(NO_REF, |run| run.stroke_paint);
                     let inside = depth.checked_sub(1).and_then(|top| desc(open[top]));
-                    let used = (paint.kind == PaintKind::Pattern.to_u32())
-                        .then(|| desc(paint.image))
-                        .flatten();
                     let stencil = (0..depth).any(|level| {
                         desc(open[level]).is_some_and(|desc| desc.flags & PATTERN_UNCOLORED != 0)
                     });
-                    if stencil && paint.kind != PaintKind::Solid.to_u32() {
-                        return invalid("tags", i);
-                    }
-                    if let (Some(inside), Some(used)) = (inside, used)
-                        && used.depth >= inside.depth
-                    {
-                        return invalid("tags", i);
+                    for paint in [tag.paint, stroke] {
+                        let Some(paint) = self.paints.get(paint as usize) else {
+                            continue;
+                        };
+                        let used = (paint.kind == PaintKind::Pattern.to_u32())
+                            .then(|| desc(paint.image))
+                            .flatten();
+                        if stencil && paint.kind != PaintKind::Solid.to_u32() {
+                            return invalid("tags", i);
+                        }
+                        if let (Some(inside), Some(used)) = (inside, used)
+                            && used.depth >= inside.depth
+                        {
+                            return invalid("tags", i);
+                        }
                     }
                 }
             }
@@ -673,6 +685,22 @@ impl Scene {
             {
                 return dangling("glyph_runs", i);
             }
+            // A mode, and a stroke exactly when it strokes (D-106).
+            let Some(mode) = crate::style::TextRenderMode::from_u32(run.mode) else {
+                return unknown("glyph_runs", i);
+            };
+            let stroked = [
+                (run.stroke, self.strokes.len()),
+                (run.stroke_paint, self.paints.len()),
+            ];
+            for (handle, total) in stroked {
+                if mode.strokes() == (handle == NO_REF) {
+                    return invalid("glyph_runs", i);
+                }
+                if !optional(handle, total) {
+                    return dangling("glyph_runs", i);
+                }
+            }
             if run.text_offset != NO_REF {
                 if !spans(run.text_offset, run.text_len, self.text.len())
                     || !spans(run.cluster_offset, run.cluster_len, self.clusters.len())
@@ -692,7 +720,26 @@ impl Scene {
             }
         }
 
+        for (i, clip) in self.clip_runs.iter().enumerate() {
+            let Some(run) = self.glyph_runs.get(clip.run as usize) else {
+                return dangling("clip_runs", i);
+            };
+            if !optional(clip.transform, self.transforms.len()) {
+                return dangling("clip_runs", i);
+            }
+            if !crate::style::TextRenderMode::from_u32(run.mode).is_some_and(|mode| mode.clips()) {
+                return invalid("clip_runs", i);
+            }
+        }
+
         for (i, layer) in self.layers.iter().enumerate() {
+            if !spans(layer.text_clip, layer.text_clip_len, self.clip_runs.len()) {
+                return dangling("layers", i);
+            }
+            // One clip or the other: the builder never gives a layer both.
+            if layer.text_clip_len > 0 && layer.clip_path != NO_REF {
+                return invalid("layers", i);
+            }
             if !optional(layer.clip_path, self.paths.len())
                 || !optional(layer.transform, self.transforms.len())
                 || !optional(layer.push_tag, self.tags.len())

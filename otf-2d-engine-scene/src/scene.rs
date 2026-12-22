@@ -25,6 +25,7 @@ use crate::handles::{
     ShadowRef, SpotRef, StopsRef, StrokeRef, TransformRef, VariationsRef,
 };
 use crate::hash::FxHasher;
+use crate::records::ClipRunDesc;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
@@ -33,6 +34,7 @@ use crate::records::{
     SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::style::FontIdentity;
+use crate::style::TextRenderMode;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, LayerOptions,
     OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
@@ -111,6 +113,8 @@ pub struct Scene {
     pub(crate) shadows: Vec<ShadowDesc>,
     /// Tiling patterns (D-105).
     pub(crate) patterns: Vec<PatternDesc>,
+    /// The glyph runs text clips are made of (D-106).
+    pub(crate) clip_runs: Vec<ClipRunDesc>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
     /// Where the scene's colours mix (D-100).
@@ -144,6 +148,7 @@ pub struct SceneMemory {
     pub content_tags: usize,
     pub shadows: usize,
     pub patterns: usize,
+    pub clip_runs: usize,
 }
 
 impl SceneMemory {
@@ -173,6 +178,7 @@ impl SceneMemory {
             + self.content_tags
             + self.shadows
             + self.patterns
+            + self.clip_runs
     }
 }
 
@@ -242,6 +248,7 @@ impl Scene {
         self.fonts.clear();
         self.shadows.clear();
         self.patterns.clear();
+        self.clip_runs.clear();
         self.glyphs.clear();
         self.variations.clear();
         self.variation_runs.clear();
@@ -285,6 +292,7 @@ impl Scene {
             fonts: bytes(&self.fonts),
             shadows: bytes(&self.shadows),
             patterns: bytes(&self.patterns),
+            clip_runs: bytes(&self.clip_runs),
             glyphs: bytes(&self.glyphs),
             variations: bytes(&self.variations),
             variation_runs: bytes(&self.variation_runs),
@@ -354,6 +362,12 @@ impl Scene {
     #[inline]
     pub fn glyph_runs(&self) -> &[GlyphRunDesc] {
         &self.glyph_runs
+    }
+
+    /// The glyph runs text clips are made of (D-106).
+    #[inline]
+    pub fn clip_runs(&self) -> &[ClipRunDesc] {
+        &self.clip_runs
     }
 
     /// The tiling patterns (D-105).
@@ -785,6 +799,7 @@ impl Scene {
         hash_buffer(&mut hasher, &self.fonts);
         hash_buffer(&mut hasher, &self.shadows);
         hash_buffer(&mut hasher, &self.patterns);
+        hash_buffer(&mut hasher, &self.clip_runs);
         hash_buffer(&mut hasher, &self.glyphs);
         hash_buffer(&mut hasher, &self.variations);
         hash_buffer(&mut hasher, &self.variation_runs);
@@ -1229,9 +1244,33 @@ impl Scene {
             text_len,
             cluster_offset,
             cluster_len,
-            reserved: 0,
+            mode: TextRenderMode::Fill as u32,
+            stroke: NO_REF,
+            stroke_paint: NO_REF,
         });
         GlyphRunRef::new((self.glyph_runs.len() - 1) as u32)
+    }
+
+    /// Sets what `run` does with its glyphs (D-106), and the stroke of a mode
+    /// that strokes.
+    pub(crate) fn set_run_mode(
+        &mut self,
+        run: GlyphRunRef,
+        mode: TextRenderMode,
+        stroke: Option<(&StrokeStyle, &Paint)>,
+    ) {
+        let (stroke, stroke_paint) = match stroke {
+            Some((style, paint)) => (
+                self.encode_stroke(style).index(),
+                self.encode_paint(paint).index(),
+            ),
+            None => (NO_REF, NO_REF),
+        };
+        if let Some(desc) = run.get().and_then(|i| self.glyph_runs.get_mut(i)) {
+            desc.mode = mode as u32;
+            desc.stroke = stroke;
+            desc.stroke_paint = stroke_paint;
+        }
     }
 
     /// Appends a fill command.
@@ -1417,6 +1456,8 @@ impl Scene {
             push_tag,
             pop_tag: NO_REF,
             flags: options.flags(),
+            text_clip: 0,
+            text_clip_len: 0,
         });
         self.tags.push(DrawTag {
             kind: DrawKind::PushLayer.to_u8(),
@@ -1428,6 +1469,62 @@ impl Scene {
             aux: NO_REF,
         });
         layer
+    }
+
+    /// Opens a layer clipped to the clipping runs drawn in the innermost
+    /// open layer since its last text clip (D-106). `None`, with nothing
+    /// encoded, when there are none.
+    pub(crate) fn encode_push_text_clip(&mut self) -> Option<u32> {
+        let start = self.clip_runs.len();
+        let mut at = self.tags.len();
+        while let Some(tag) = at.checked_sub(1).and_then(|i| self.tags.get(i)).copied() {
+            at -= 1;
+            // Back past what is closed, to where the open layer begins.
+            let begins = match DrawKind::from_u8(tag.kind) {
+                Some(DrawKind::Glyphs) => {
+                    let clips = self
+                        .glyph_runs
+                        .get(tag.payload as usize)
+                        .is_some_and(|run| {
+                            TextRenderMode::from_u32(run.mode).is_some_and(TextRenderMode::clips)
+                        });
+                    if clips {
+                        self.clip_runs.push(ClipRunDesc {
+                            run: tag.payload,
+                            transform: tag.transform,
+                        });
+                    }
+                    continue;
+                }
+                Some(DrawKind::PopLayer) => match self.layers.get(tag.payload as usize) {
+                    Some(layer) if layer.text_clip_len == 0 => layer.push_tag,
+                    // The runs before it went to that clip.
+                    _ => break,
+                },
+                Some(DrawKind::EndPattern) => match self.patterns.get(tag.payload as usize) {
+                    Some(pattern) => pattern.begin_tag,
+                    None => break,
+                },
+                Some(DrawKind::PushLayer | DrawKind::BeginPattern) => break,
+                _ => continue,
+            };
+            at = at.min(begins as usize);
+        }
+        let len = self.clip_runs.len() - start;
+        if len == 0 {
+            return None;
+        }
+        self.clip_runs[start..].reverse();
+        let layer = self.encode_push_layer_with(
+            &LayerOptions::default(),
+            TransformRef::NONE,
+            PathRef::NONE,
+        );
+        if let Some(desc) = self.layers.get_mut(layer as usize) {
+            desc.text_clip = start as u32;
+            desc.text_clip_len = len as u32;
+        }
+        Some(layer)
     }
 
     /// Closes the layer at `layer`, recording where its pop landed.

@@ -212,13 +212,17 @@ fn paints_over_exactly(resolved: &ResolvedScene<'_>, items: Items<'_>) -> bool {
             DrawItem::EndLayer { .. } if depth == 0 => return true,
             DrawItem::EndLayer { .. } => depth -= 1,
             DrawItem::BeginTag { .. } | DrawItem::EndTag => {}
+            DrawItem::Glyphs { run, .. } if !run.mode().fills() && !run.mode().strokes() => {}
             _ => {
                 if depth == 0 {
                     elements += 1;
                     let plain = match &item {
+                        DrawItem::Glyphs { run, paint, .. } => {
+                            (!run.mode().fills() || opaque(paint))
+                                && run.stroke().is_none_or(|(_, paint)| opaque(&paint))
+                        }
                         DrawItem::Fill { paint, .. }
                         | DrawItem::Stroke { paint, .. }
-                        | DrawItem::Glyphs { paint, .. }
                         | DrawItem::Shadow { paint, .. } => opaque(paint),
                         _ => false,
                     };
@@ -348,8 +352,20 @@ impl Document<'_, '_> {
                 overprint,
                 ..
             } => {
+                // A run that only clips, or stands for its text, draws
+                // nothing (D-106); the clip is written with its layer.
+                let mode = run.mode();
+                if !mode.fills() && !mode.strokes() {
+                    return Ok(());
+                }
                 if overprint.is_some() {
                     return Err(self.refuse(Unsupported::Overprint));
+                }
+                let stroke = run.stroke().filter(|(style, _)| style.width() > 0.0);
+                if let Some((style, _)) = &stroke
+                    && !style.width().is_finite()
+                {
+                    return Err(self.refuse(Unsupported::NonFinite));
                 }
                 let face = self.face(run.font(), run.variations())?;
                 let mut d = String::new();
@@ -357,25 +373,35 @@ impl Document<'_, '_> {
                 if d.is_empty() {
                     return Ok(());
                 }
-                let mut attrs = String::new();
-                self.transform(&mut attrs, transform)?;
-                self.paint(&mut attrs, "fill", &paint)?;
-                // Synthetic bold widens every stem by a stroke of the run's
-                // paint, round-joined, as the renderer does (D-94).
-                let bold = run.options().synthetic_bold;
-                if !bold.is_finite() {
-                    return Err(self.refuse(Unsupported::NonFinite));
+                let mut place = String::new();
+                self.transform(&mut place, transform)?;
+                if mode.fills() {
+                    let mut attrs = place.clone();
+                    self.paint(&mut attrs, "fill", &paint)?;
+                    // Synthetic bold widens every stem by a stroke of the run's
+                    // paint, round-joined, as the renderer does (D-94).
+                    let bold = run.options().synthetic_bold;
+                    if !bold.is_finite() {
+                        return Err(self.refuse(Unsupported::NonFinite));
+                    }
+                    if bold > 0.0 {
+                        let width = f64::from(bold.min(1.0)) * f64::from(run.size());
+                        self.paint(&mut attrs, "stroke", &paint)?;
+                        let _ = write!(
+                            attrs,
+                            " stroke-width=\"{}\" stroke-linejoin=\"round\"",
+                            num(width, COORD_PLACES)
+                        );
+                    }
+                    let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
                 }
-                if bold > 0.0 {
-                    let width = f64::from(bold.min(1.0)) * f64::from(run.size());
-                    self.paint(&mut attrs, "stroke", &paint)?;
-                    let _ = write!(
-                        attrs,
-                        " stroke-width=\"{}\" stroke-linejoin=\"round\"",
-                        num(width, COORD_PLACES)
-                    );
+                if let Some((style, paint)) = &stroke {
+                    let mut attrs = place;
+                    attrs.push_str(" fill=\"none\"");
+                    self.paint(&mut attrs, "stroke", paint)?;
+                    self.stroke_style(&mut attrs, style)?;
+                    let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
                 }
-                let _ = writeln!(self.body, "<path d=\"{d}\"{attrs}/>");
             }
             DrawItem::Image {
                 image,
@@ -969,6 +995,24 @@ impl Document<'_, '_> {
                 let mut attrs = String::new();
                 self.transform(&mut attrs, transform)?;
                 format!("<path d=\"{}\"{attrs}/>", self.path_data(&path)?)
+            }
+            ClipElement::Text(text) => {
+                let mut shapes = String::new();
+                for (run, transform) in text.runs() {
+                    if run.options().synthetic_bold > 0.0 {
+                        return Err(self.refuse(Unsupported::BoldTextClip));
+                    }
+                    let face = self.face(run.font(), run.variations())?;
+                    let mut d = String::new();
+                    self.faces[face].2.write_run(&run, self.item, &mut d)?;
+                    if d.is_empty() {
+                        continue;
+                    }
+                    let mut attrs = String::new();
+                    self.transform(&mut attrs, transform)?;
+                    let _ = write!(shapes, "<path d=\"{d}\"{attrs}/>");
+                }
+                shapes
             }
         };
         let id = self.fresh("c");

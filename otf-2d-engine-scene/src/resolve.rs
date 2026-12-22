@@ -35,8 +35,10 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Rect};
 
 use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, PatternRef, ShadowRef, StrokeRef};
+use crate::records::LayerDesc;
 use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
 use crate::scene::Scene;
+use crate::style::TextRenderMode;
 use crate::style::{Cap, FillRule, Sampling};
 
 /// What a resolved entry does.
@@ -129,6 +131,10 @@ pub struct ResolvedLayer {
     /// The layer's own clip path, or `PathRef::NONE`; its transform is the
     /// `BeginLayer` draw's.
     pub clip_path: PathRef,
+    /// The layer's text clip (D-106): a range of [`Scene::clip_runs`], empty
+    /// for none.
+    pub text_clip: u32,
+    pub text_clip_len: u32,
     /// Whether a layer inside, at any depth, blends with a mode other than
     /// source-over and no isolated layer between the two stops it there
     /// (D-103). Unless this layer is isolated itself, that blend sees what
@@ -174,8 +180,14 @@ impl ResolvedClip {
 /// One non-rectangular clip contributing to a [`ResolvedClip`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipMask {
+    /// The mask's path, or [`PathRef::NONE`] for a text clip.
     pub path: PathRef,
-    /// Absolute device-space transform for the mask path.
+    /// A text clip's runs (D-106): a range of [`Scene::clip_runs`], whose
+    /// union is the mask. Empty for a path.
+    pub text_clip: u32,
+    pub text_clip_len: u32,
+    /// Absolute device-space transform for the mask path; for text, what
+    /// follows each run's own.
     pub transform: Affine,
     /// Conservative device-space bounds of the mask.
     pub bounds: Rect,
@@ -544,7 +556,7 @@ impl Resolver {
             .transform(crate::handles::TransformRef::new(desc.transform))
             .then(params.transform);
 
-        let clip = self.push_clip(scene, parent_clip, PathRef::new(desc.clip_path), transform);
+        let clip = self.push_clip(scene, parent_clip, &desc, transform);
 
         let blend = blend_from_u32(desc.blend);
         if blend != BlendMode::SrcOver {
@@ -568,6 +580,8 @@ impl Resolver {
         self.layers.push(ResolvedLayer {
             parent,
             clip_path: PathRef::new(desc.clip_path),
+            text_clip: desc.text_clip,
+            text_clip_len: desc.text_clip_len,
             blend,
             mixes: false,
             isolated: desc.flags & LAYER_ISOLATED != 0,
@@ -637,6 +651,7 @@ impl Resolver {
             .transform(crate::handles::TransformRef::new(tag.transform))
             .then(params.transform);
 
+        let mut shows = true;
         let (resolved, bounds) = match kind {
             DrawKind::Fill => {
                 let path = PathRef::new(tag.payload);
@@ -672,10 +687,14 @@ impl Resolver {
             }
             DrawKind::Glyphs => {
                 let run = GlyphRunRef::new(tag.payload);
-                if run.get().and_then(|i| scene.glyph_runs().get(i)).is_none() {
+                let Some(desc) = run.get().and_then(|i| scene.glyph_runs().get(i)) else {
                     self.stats.dangling += 1;
                     return;
-                }
+                };
+                // Kept for vector writers, but nothing of it shows, so it
+                // does not widen the layer it is in.
+                shows = TextRenderMode::from_u32(desc.mode)
+                    .is_none_or(|mode| mode.fills() || mode.strokes());
                 // Bounds need the outlines, which arrive with the glyph cache
                 // in M4. Guessing an em box would risk culling a swash or an
                 // accent that reaches outside it, and dropped text is a worse
@@ -733,7 +752,9 @@ impl Resolver {
             return;
         }
 
-        self.accumulate(bounds);
+        if shows {
+            self.accumulate(bounds);
+        }
         self.draws.push(ResolvedDraw {
             kind: resolved,
             transform,
@@ -744,18 +765,31 @@ impl Resolver {
         });
     }
 
-    /// Intersects `parent` with a clip path, returning the new clip's index.
-    fn push_clip(&mut self, scene: &Scene, parent: u32, path: PathRef, transform: Affine) -> u32 {
+    /// Intersects `parent` with a layer's clip, returning the new clip's
+    /// index.
+    fn push_clip(
+        &mut self,
+        scene: &Scene,
+        parent: u32,
+        layer: &LayerDesc,
+        transform: Affine,
+    ) -> u32 {
         let parent_clip = self.clips[parent as usize];
-        let Some(view) = scene.path(path) else {
+        let path = PathRef::new(layer.clip_path);
+        let view = scene.path(path);
+        if view.is_none() && layer.text_clip_len == 0 {
             return parent;
-        };
-        let bounds = device_bounds(transform, view.bounds());
+        }
+        // Text has no bounds here, as a glyph run has none.
+        let bounds = view.map_or(Rect::EVERYTHING, |view| {
+            device_bounds(transform, view.bounds())
+        });
 
         // An axis-aligned rectangle under an axis-preserving transform is
         // exactly its bounding box, so it collapses into the rect and costs
         // stage 6 nothing. Anything else needs a mask.
-        let rectangular = matches!(view.shape(), otf_2d_engine_geom::PathShape::Rect(_))
+        let rectangular = view
+            .is_some_and(|view| matches!(view.shape(), otf_2d_engine_geom::PathShape::Rect(_)))
             && transform.preserves_axis_alignment();
 
         let (mask_offset, mask_len) = if rectangular {
@@ -772,6 +806,8 @@ impl Resolver {
             }
             self.masks.push(ClipMask {
                 path,
+                text_clip: layer.text_clip,
+                text_clip_len: layer.text_clip_len,
                 transform,
                 bounds,
             });

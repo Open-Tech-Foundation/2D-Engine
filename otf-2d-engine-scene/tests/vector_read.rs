@@ -10,7 +10,7 @@ use otf_2d_engine_scene::{
     Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, Extend, FillRule,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor,
     ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle, Tiling, UnitRequired, VectorBackend, VectorParams,
+    StrokeStyle, TextRenderMode, TextRun, Tiling, UnitRequired, VectorBackend, VectorParams,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use proptest::prelude::*;
@@ -652,7 +652,10 @@ enum Op {
     Glyphs {
         count: u8,
         text: bool,
+        /// A text render mode (D-106), stroked with a random paint.
+        mode: u32,
     },
+    TextClip,
     Image {
         alpha: f32,
     },
@@ -695,7 +698,12 @@ fn arb_op() -> impl Strategy<Value = Op> {
             dash,
             paint
         }),
-        (1u8..5, any::<bool>()).prop_map(|(count, text)| Op::Glyphs { count, text }),
+        (1u8..5, any::<bool>(), 0u32..8).prop_map(|(count, text, mode)| Op::Glyphs {
+            count,
+            text,
+            mode
+        }),
+        Just(Op::TextClip),
         (0.0f32..=1.0).prop_map(|alpha| Op::Image { alpha }),
         (blend(), any::<(bool, bool)>(), 0u8..4, 0.0f32..=1.0).prop_map(
             |(blend, group, clip, alpha)| Op::PushLayer {
@@ -814,7 +822,8 @@ fn build_random(ops: &[Op]) -> Scene {
                     }
                     sb.stroke(&style, Affine::IDENTITY, &paint, &wave())
                 }
-                Op::Glyphs { count, text } => {
+                Op::TextClip => sb.push_text_clip(),
+                Op::Glyphs { count, text, mode } => {
                     let glyphs: Vec<_> = (0..count)
                         .map(|i| Glyph::new(i as u32 + 1, i as f32 * 5.0, 0.0))
                         .collect();
@@ -825,15 +834,16 @@ fn build_random(ops: &[Op]) -> Scene {
                         otf_2d_engine_scene::FontIdentity::new(1, 0),
                     )
                     .unwrap();
-                    sb.draw_glyphs(
-                        FontRef::new(1),
-                        12.0,
-                        Affine::IDENTITY,
-                        &Paint::hex(0x000000ff),
-                        &glyphs,
-                        GlyphOptions::default(),
-                        source,
-                    )
+                    let mode = TextRenderMode::from_u32(mode).unwrap();
+                    let style = StrokeStyle::new(t).with_dash(Dash::new(&[2.0, 1.0], t));
+                    let ink = random_paint(&mut sb, mode as u8 % 7, t);
+                    sb.draw_text_run(&TextRun {
+                        transform: Affine::rotate(t as f64),
+                        text: source,
+                        mode,
+                        stroke: mode.strokes().then_some((&style, &ink)),
+                        ..TextRun::new(FontRef::new(1), 12.0, &Paint::hex(0x000000ff), &glyphs)
+                    })
                 }
                 Op::Image { alpha } => sb.draw_image(
                     ImageRef::new(0),

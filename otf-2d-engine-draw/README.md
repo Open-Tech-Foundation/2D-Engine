@@ -69,6 +69,7 @@ writer such as `otf-pdf` unchanged.
   laid out by `otf-fonts-layout` with fonts from an `otf-fonts-core`
   `Collection`; `measure_text` sizes a box before it is drawn
 - `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
+- Text render modes: stroked, invisible, and text that clips what follows
 - Box shadows on rects and text boxes, outer and inset, as CSS
   `box-shadow` lists them
 - Fills: colours, CMYK and spot inks, linear and radial gradients, and

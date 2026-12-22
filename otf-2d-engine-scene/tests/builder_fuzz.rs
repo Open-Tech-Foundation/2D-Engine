@@ -17,7 +17,8 @@ use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
     FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
     NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver, Sampling, Scene,
-    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, Tiling, VariationsRef,
+    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, TextRenderMode, TextRun,
+    Tiling, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -57,6 +58,9 @@ enum Op {
         /// Source text and cluster offsets, often deliberately wrong: offsets
         /// past the end, inside a multi-byte character, the wrong count.
         text: Option<(String, Vec<u32>)>,
+        /// A text render mode (D-106), and a stroke that may not go with it.
+        mode: u32,
+        stroke: Option<(StrokeSpec, PaintSpec)>,
     },
     Image {
         alpha: f32,
@@ -71,6 +75,8 @@ enum Op {
         clip: Option<PathSpec>,
     },
     PopLayer,
+    /// A layer clipped to the text before it (D-106).
+    PushTextClip,
     /// A box shadow (D-99): a box, radii, an offset, a blur and a spread,
     /// any of them invalid.
     Shadow {
@@ -278,24 +284,27 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             glyphs,
             variations,
             text,
+            mode,
+            stroke: outline,
         } => {
+            let mode = TextRenderMode::from_u32(*mode).expect("a mode");
+            let outline = outline.as_ref().map(|(s, p)| (stroke(s), paint(p)));
             let glyphs: Vec<Glyph> = glyphs
                 .iter()
                 .map(|&(id, x, y)| Glyph::new(id, x, y))
                 .collect();
-            sb.draw_glyphs(
-                FontRef::new(0),
-                *size,
-                Affine::IDENTITY,
-                &Paint::hex(0xffffffff),
-                &glyphs,
-                GlyphOptions {
+            sb.draw_text_run(&TextRun {
+                options: GlyphOptions {
                     variations: VariationsRef::new(*variations),
                     ..GlyphOptions::default()
                 },
-                text.as_ref()
+                text: text
+                    .as_ref()
                     .map(|(text, clusters)| SourceText::with_clusters(text, clusters)),
-            )
+                mode,
+                stroke: outline.as_ref().map(|(style, paint)| (style, paint)),
+                ..TextRun::new(FontRef::new(0), *size, &Paint::hex(0xffffffff), &glyphs)
+            })
         }
         Op::Image { alpha, transform } => sb.draw_image(
             ImageRef::new(0),
@@ -323,6 +332,12 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             )
         }
         Op::PopLayer => sb.pop_layer(),
+        Op::PushTextClip => {
+            let runs = sb.scene().clip_runs().len();
+            let result = sb.push_text_clip();
+            assert_eq!(result.is_ok(), sb.scene().clip_runs().len() > runs);
+            result
+        }
         Op::Shadow {
             rect,
             radii,
@@ -502,14 +517,39 @@ fn arb_op() -> impl Strategy<Value = Op> {
             prop::option::of((
                 "[a-zதமிழ்हिंदीعربي]{0,8}",
                 prop::collection::vec(0u32..24, 0..6)
-            ))
+            )),
+            0u32..8,
+            prop::option::of((arb_stroke(), arb_paint()))
         )
-            .prop_map(|(size, glyphs, variations, text)| Op::Glyphs {
-                size,
-                glyphs,
-                variations,
-                text
-            }),
+            .prop_map(
+                |(size, glyphs, variations, text, mode, stroke)| Op::Glyphs {
+                    size,
+                    glyphs,
+                    variations,
+                    text,
+                    mode,
+                    stroke
+                }
+            ),
+        // Short, sound runs, so that clips have something to clip to.
+        (0u32..8, 0.5f32..4.0).prop_map(|(mode, width)| Op::Glyphs {
+            size: 12.0,
+            glyphs: vec![(1, 0.0, 0.0)],
+            variations: 0,
+            text: None,
+            mode,
+            stroke: TextRenderMode::from_u32(mode)
+                .is_some_and(TextRenderMode::strokes)
+                .then(|| {
+                    let style = StrokeSpec {
+                        width,
+                        miter: None,
+                        dash: None,
+                    };
+                    (style, PaintSpec::Solid([1, 2, 3, 255]))
+                }),
+        }),
+        Just(Op::PushTextClip),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
         (
             blend(),

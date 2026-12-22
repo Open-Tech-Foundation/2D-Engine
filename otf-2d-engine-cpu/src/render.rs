@@ -21,9 +21,9 @@ use otf_2d_engine_raster::{
 };
 use otf_2d_engine_scene::{
     BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, PatternRef, ResolveParams, ResolvedDraw,
-    ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene, StrokeDesc,
-    TransformRef, color_from_record, color_space_from_u32,
+    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef, ResolveParams,
+    ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene,
+    StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -459,6 +459,7 @@ impl CpuBackend {
                     clipped: &mut self.clipped,
                     binner: &mut self.binner,
                     striper: &mut self.striper,
+                    text: &mut self.text,
                 },
                 resolved,
                 &resolved_clip,
@@ -466,6 +467,7 @@ impl CpuBackend {
                 shift,
                 params,
                 surface,
+                stats,
             );
             self.mask_clip = Some(draw.clip);
             stats.clip_masks += 1;
@@ -489,17 +491,96 @@ impl CpuBackend {
         stats: &mut RenderStats,
     ) {
         let scene = resolved.scene();
-        let Some(run) = run.filter(|&run| scene.glyph_runs().get(run).is_some()) else {
+        let desc = run.and_then(|run| Some((run, scene.glyph_runs().get(run)?)));
+        let Some((run, desc)) = desc else {
             stats.draws_skipped += 1;
             return;
         };
-        let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
-            stats.draws_skipped += 1;
+        let mode = TextRenderMode::from_u32(desc.mode).unwrap_or_default();
+        if !mode.fills() && !mode.strokes() {
+            // Only a vector writer, or a text clip, has a use for it.
             return;
-        };
-        let Some((cut, masked)) = self.prepare_clip(
+        }
+        let Some(clip) = self.prepare_clip(
             resolved, draw, offset, shift, bounds, params, surface, stats,
         ) else {
+            return;
+        };
+        if mode.fills() {
+            self.fill_glyphs(
+                resolved,
+                draw,
+                run,
+                clip,
+                target,
+                surface,
+                draw_transform,
+                params,
+                simd,
+                stats,
+            );
+        }
+        let stroke = scene.strokes().get(desc.stroke as usize);
+        if let (true, Some(stroke)) = (mode.strokes(), stroke) {
+            // The outlines, stroked like any path, over the fill.
+            let draw = &ResolvedDraw {
+                paint: PaintRef::new(desc.stroke_paint),
+                ..*draw
+            };
+            let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
+                stats.draws_skipped += 1;
+                return;
+            };
+            let paint = if self.shape {
+                DrawPaint::Solid(Color::WHITE)
+            } else {
+                paint
+            };
+            if !self.text.outline_run(scene, run, draw_transform, stats) {
+                return;
+            }
+            self.flattener.reset();
+            self.flattener.add_stroke(
+                &self.text.stroke_path.verbs,
+                &self.text.stroke_path.points,
+                draw_transform,
+                params.tolerance,
+                &stroke_spec(stroke, scene.stroke_dash(stroke)),
+            );
+            self.finish_outline(
+                resolved,
+                draw,
+                paint,
+                FillRule::NonZero,
+                clip,
+                target,
+                surface,
+                draw_transform,
+                params,
+                simd,
+                stats,
+            );
+        }
+    }
+
+    /// The fill of a glyph run whose clip is ready.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_glyphs(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draw: &ResolvedDraw,
+        run: usize,
+        (cut, masked): (Rect, bool),
+        target: &mut TargetMut<'_>,
+        surface: SurfaceSize,
+        draw_transform: Affine,
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
+        let scene = resolved.scene();
+        let Some(paint) = draw_paint(resolved, draw, params.cmyk) else {
+            stats.draws_skipped += 1;
             return;
         };
         if let DrawPaint::Pattern {
@@ -778,6 +859,39 @@ impl CpuBackend {
             ),
         }
 
+        self.finish_outline(
+            resolved,
+            draw,
+            paint,
+            rule,
+            (cut, masked),
+            target,
+            surface,
+            draw_transform,
+            params,
+            simd,
+            stats,
+        );
+    }
+
+    /// Stages 3 to 6 from the flattener on: what it holds, cut to the clip
+    /// and painted.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn finish_outline(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draw: &ResolvedDraw,
+        paint: DrawPaint<'_>,
+        rule: FillRule,
+        (cut, masked): (Rect, bool),
+        target: &mut TargetMut<'_>,
+        surface: SurfaceSize,
+        draw_transform: Affine,
+        params: &RenderParams<'_>,
+        simd: Simd,
+        stats: &mut RenderStats,
+    ) {
         // The rectangle clips exactly: fold the geometry into it and the
         // antialiasing of its edges falls out of the same coverage the
         // fill already computes. Stage 6 hears of a clip only when it has
@@ -1078,39 +1192,65 @@ fn check_patterns(
             }
             continue;
         }
-        let Some(paint) = scene
-            .paints()
-            .get(tag.paint as usize)
-            .filter(|paint| paint.kind == PaintKind::Pattern.to_u32())
-        else {
-            continue;
+        // A glyph run paints with what its mode uses, twice at most (D-106).
+        let run = (tag.kind == DrawKind::Glyphs.to_u8())
+            .then(|| scene.glyph_runs().get(tag.payload as usize))
+            .flatten();
+        let paints = match run {
+            Some(run) => {
+                let mode = TextRenderMode::from_u32(run.mode).unwrap_or_default();
+                let fill = if mode.fills() { tag.paint } else { NO_REF };
+                [fill, run.stroke_paint]
+            }
+            None => [tag.paint, NO_REF],
         };
-        let pattern = PatternRef::new(paint.image);
-        let (Some(tiling), Some(desc)) = (
-            scene.pattern(pattern),
-            scene.patterns().get(paint.image as usize),
-        ) else {
-            continue;
-        };
-        let transform = scene
-            .transform(TransformRef::new(paint.transform))
-            .then(scene.transform(TransformRef::new(tag.transform)))
-            .then(to_device);
-        let cell =
-            PatternCell::new(&tiling, transform, bytes_per_pixel).map_err(|(width, height)| {
-                RenderError::PatternTooLarge {
-                    pattern,
-                    width: width as u32,
-                    height: height as u32,
-                }
-            })?;
-        // Patterns nest a fixed, small depth, which the scene checks.
-        if let Some(cell) = cell
-            && desc.depth > 1
-        {
-            let content = desc.begin_tag as usize + 1..desc.end_tag as usize;
-            check_patterns(scene, content, cell.from_pattern, bytes_per_pixel)?;
+        for paint in paints {
+            check_pattern_paint(scene, paint, tag.transform, to_device, bytes_per_pixel)?;
         }
+    }
+    Ok(())
+}
+
+/// [`check_patterns`] for one paint of a draw under `transform`.
+fn check_pattern_paint(
+    scene: &Scene,
+    paint: u32,
+    transform: u32,
+    to_device: Affine,
+    bytes_per_pixel: usize,
+) -> Result<(), RenderError> {
+    let Some(paint) = scene
+        .paints()
+        .get(paint as usize)
+        .filter(|paint| paint.kind == PaintKind::Pattern.to_u32())
+    else {
+        return Ok(());
+    };
+    let pattern = PatternRef::new(paint.image);
+    let (Some(tiling), Some(desc)) = (
+        scene.pattern(pattern),
+        scene.patterns().get(paint.image as usize),
+    ) else {
+        return Ok(());
+    };
+    let transform = scene
+        .transform(TransformRef::new(paint.transform))
+        .then(scene.transform(TransformRef::new(transform)))
+        .then(to_device);
+    let cell =
+        PatternCell::new(&tiling, transform, bytes_per_pixel).map_err(|(width, height)| {
+            RenderError::PatternTooLarge {
+                pattern,
+                width: width as u32,
+                height: height as u32,
+            }
+        })?;
+    // Patterns nest a fixed, small depth, which the scene checks.
+    if let Some(cell) = cell
+        && desc.depth > 1
+    {
+        let content = desc.begin_tag as usize + 1..desc.end_tag as usize;
+        check_patterns(scene, content, cell.from_pattern, bytes_per_pixel)?;
     }
     Ok(())
 }
@@ -1663,15 +1803,17 @@ struct MaskWorkspace<'a> {
     clipped: &'a mut Vec<Segment>,
     binner: &'a mut Binner,
     striper: &'a mut Striper,
+    text: &'a mut Text,
 }
 
-/// Rasterizes the path clips of `resolved_clip` into `work.mask`, over
+/// Rasterizes the path and text clips of `resolved_clip` into `work.mask`, over
 /// the pixels of `rect`, which lies on whole pixels.
 ///
 /// Each path is filled non-zero (D-73) under its own transform by stages
 /// 3–5 and multiplied in: nested clips intersect. Cutting a path to `rect`
 /// changes no coverage inside it, because `rect` is pixel-aligned; the rect
 /// clips' own fractional edges are applied once, to the draw.
+#[allow(clippy::too_many_arguments)]
 fn build_mask(
     work: MaskWorkspace<'_>,
     resolved: &otf_2d_engine_scene::ResolvedScene<'_>,
@@ -1680,6 +1822,7 @@ fn build_mask(
     shift: Affine,
     params: &RenderParams<'_>,
     surface: SurfaceSize,
+    stats: &mut RenderStats,
 ) {
     // `rect` is whole pixels inside the target, so the casts are exact.
     let x0 = rect.x0 as u32;
@@ -1690,6 +1833,33 @@ fn build_mask(
         .reset(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0));
 
     for clip_mask in resolved.clip_masks(resolved_clip) {
+        if clip_mask.text_clip_len > 0 {
+            // Text (D-106): the glyphs' own coverage, from their cache.
+            let scene = resolved.scene();
+            let start = clip_mask.text_clip as usize;
+            let runs = scene
+                .clip_runs()
+                .get(start..start + clip_mask.text_clip_len as usize)
+                .unwrap_or(&[]);
+            let mut raster = Raster {
+                flattener: &mut *work.flattener,
+                clipped: &mut *work.clipped,
+                binner: &mut *work.binner,
+                striper: &mut *work.striper,
+            };
+            let strips = work.text.clip_strips(
+                scene,
+                runs,
+                clip_mask.transform.then(shift),
+                Rect::new(x0.into(), y0.into(), x1.into(), y1.into()),
+                params,
+                surface,
+                &mut raster,
+                stats,
+            );
+            work.mask.intersect(&strips);
+            continue;
+        }
         let Some(view) = resolved.scene().path(clip_mask.path) else {
             continue;
         };

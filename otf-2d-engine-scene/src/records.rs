@@ -316,7 +316,7 @@ pub const JOIN_MITER: u32 = 0;
 pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
-/// One glyph run. 56 bytes.
+/// One glyph run. 64 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRunDesc {
@@ -343,8 +343,22 @@ pub struct GlyphRunDesc {
     /// none at all (`cluster_len == 0`) when the run maps to its text whole.
     pub cluster_offset: u32,
     pub cluster_len: u32,
-    /// Reserved. Keeps the record a multiple of eight bytes.
-    pub reserved: u32,
+    /// A [`crate::TextRenderMode`] discriminant (D-106).
+    pub mode: u32,
+    /// `StrokeRef` of a mode that strokes, else `NO_REF`.
+    pub stroke: u32,
+    /// `PaintRef` the stroke is painted with, else `NO_REF`.
+    pub stroke_paint: u32,
+}
+
+/// One glyph run a text clip is made of (D-106). 8 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct ClipRunDesc {
+    /// `GlyphRunRef`, of a mode that clips.
+    pub run: u32,
+    /// `TransformRef` the run was drawn under.
+    pub transform: u32,
 }
 
 /// The face behind one [`crate::FontRef`]: what the producer recorded when
@@ -437,6 +451,10 @@ pub struct LayerDesc {
     pub pop_tag: u32,
     /// [`LAYER_ISOLATED`] and [`LAYER_KNOCKOUT`].
     pub flags: u32,
+    /// Offset into `clip_runs` of the text the layer is clipped to (D-106).
+    pub text_clip: u32,
+    /// How many runs that is: zero for a layer with no text clip.
+    pub text_clip_len: u32,
 }
 
 /// Bit 0 of [`LayerDesc::flags`]: an isolated group.
@@ -480,9 +498,10 @@ mod tests {
         assert_eq!(size_of::<PrintColorDesc>(), 36);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
-        assert_eq!(size_of::<GlyphRunDesc>(), 56);
+        assert_eq!(size_of::<GlyphRunDesc>(), 64);
+        assert_eq!(size_of::<ClipRunDesc>(), 8);
         assert_eq!(size_of::<GlyphRec>(), 12);
-        assert_eq!(size_of::<LayerDesc>(), 28);
+        assert_eq!(size_of::<LayerDesc>(), 36);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
         assert_eq!(size_of::<ShadowDesc>(), 104);

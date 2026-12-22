@@ -9,7 +9,7 @@ use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
     Affine, Align, BuildError, Collection, Color, Direction, Drawing, FaceId, Family, Fill,
     FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Shadow, Step, Stop,
-    Stroke, Style, Tag, TextBox, VAlign, build, check, measure_text,
+    Stroke, Style, Tag, TextBox, TextRenderMode, VAlign, build, check, measure_text,
 };
 use otf_2d_engine_scene::{
     DrawItem, EncodeError, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, ResolveParams,
@@ -369,6 +369,47 @@ fn text_style(_: bool) -> Result<Image, String> {
     )
 }
 
+/// Three rows of text: stroked, filled and stroked, and clipping the steps
+/// after it to a group's end; and stripes the clip does not reach.
+fn text_modes(_: bool) -> Result<Image, String> {
+    let in_mode = |y: f32, mode: TextRenderMode| TextBox {
+        mode: Some(mode),
+        style: Style {
+            stroke: Some(Stroke::new(accent(), 1.0)),
+            ..Style::fill(ink())
+        },
+        ..TextBox::new("Hamburg", 6.0, y, sans(36.0), ink())
+    };
+    let stripes = |x: f32, y: f32| {
+        (0..12).map(move |i| Step::Rect {
+            x,
+            y: y + 4.0 * i as f32,
+            width: 100.0,
+            height: 2.0,
+            radius: Radius::None,
+            style: Style::fill(accent()),
+        })
+    };
+    let mut clipped = in_mode(90.0, TextRenderMode::FillClip);
+    clipped.style.opacity = 0.3;
+    let mut inside = vec![Step::Text(clipped)];
+    inside.extend(stripes(0.0, 90.0));
+    let mut steps = vec![
+        Step::Text(in_mode(2.0, TextRenderMode::Stroke)),
+        Step::Text(in_mode(46.0, TextRenderMode::FillStroke)),
+        Step::Group {
+            steps: inside,
+            transform: Affine::IDENTITY,
+            opacity: 1.0,
+            blend: Default::default(),
+            clip: None,
+            tag: None,
+        },
+    ];
+    steps.extend(stripes(170.0, 90.0));
+    golden(180, 140, steps)
+}
+
 #[test]
 fn text_golden_corpus() {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
@@ -382,6 +423,7 @@ fn text_golden_corpus() {
     suite.register(GoldenCase::new("text_tamil", text_tamil));
     suite.register(GoldenCase::new("text_fallback", text_fallback));
     suite.register(GoldenCase::new("text_style", text_style));
+    suite.register(GoldenCase::new("text_modes", text_modes));
     suite.run_or_panic();
 }
 
@@ -1066,7 +1108,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
         (
             prop_oneof![3 => Just(0.0f32), 2 => mostly(0.0..6.0)],
             prop_oneof![4 => Just(1.0f32), 2 => 0.0f32..1.0, 1 => 1.0f32..1.5],
-            prop::bool::ANY,
+            (prop::bool::ANY, prop::option::of(0u32..8)),
             prop_oneof![2 => Just(None), 1 => (mostly(0.0..30.0), mostly(-10.0..10.0), prop::bool::ANY).prop_map(Some)],
             prop_oneof![4 => Just(Affine::IDENTITY), 1 => (-3.0f64..3.0).prop_map(|t| Affine::rotate_about(t, Point::new(32.0, 32.0)))],
         ),
@@ -1076,7 +1118,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                 (text, x, y, width, height),
                 (families, size, weight, italic),
                 (line_height, max_lines, ellipsis, direction, align),
-                (padding, opacity, stroke, shadow, transform),
+                (padding, opacity, (stroke, mode), shadow, transform),
             )| {
                 let mut style = Style::fill(ink());
                 style.opacity = opacity;
@@ -1105,6 +1147,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                         [align as usize],
                     padding,
                     style,
+                    mode: mode.and_then(TextRenderMode::from_u32),
                     ..TextBox::new(text, x, y, sans(16.0), ink())
                 }
             },
@@ -1120,6 +1163,8 @@ proptest! {
     fn any_text_box_builds_or_is_refused(text in any_text_box()) {
         let mut drawing = Drawing::new(64.0, 64.0);
         drawing.steps.push(Step::Text(text));
+        // Something for a clipping mode to clip.
+        drawing.steps.push(dot());
         let mut scene = Scene::new();
         match build(&drawing, &mut scene, &resources(), &Limits::default()) {
             Ok(()) => {
@@ -1183,4 +1228,213 @@ fn styled(family: &str, text: &str, weight: f32, style: FontStyle) -> (GlyphOpti
             })
             .expect("a run")
     }
+}
+
+// ---------------------------------------------------------- render modes
+
+fn in_mode(mode: Option<TextRenderMode>, style: Style) -> TextBox {
+    TextBox {
+        mode,
+        style,
+        ..TextBox::new("Hamburg", 4.0, 4.0, sans(20.0), ink())
+    }
+}
+
+fn dot() -> Step {
+    Step::Rect {
+        x: 4.0,
+        y: 4.0,
+        width: 90.0,
+        height: 30.0,
+        radius: Radius::None,
+        style: Style::fill(accent()),
+    }
+}
+
+fn drawn(steps: Vec<Step>) -> Scene {
+    let mut drawing = Drawing::new(100.0, 40.0);
+    drawing.steps = steps;
+    built(&drawing).expect("valid")
+}
+
+/// Each run's mode and whether it has its text, and `[`, `clip` and `]` for
+/// layers and `rect` for fills.
+fn outline_of(scene: &Scene) -> Vec<String> {
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(scene, &everything());
+    let mut out = Vec::new();
+    for item in resolved.items() {
+        out.push(match item {
+            DrawItem::Glyphs { run, .. } => {
+                format!(
+                    "{:?}{}",
+                    run.mode(),
+                    if run.text().is_some() { "+text" } else { "" }
+                )
+            }
+            DrawItem::Fill { .. } => "rect".into(),
+            DrawItem::BeginLayer { clip, .. } => {
+                if clip.own().is_some() { "clip" } else { "[" }.into()
+            }
+            DrawItem::EndLayer { .. } => "]".into(),
+            other => panic!("{other:?}"),
+        });
+    }
+    out
+}
+
+#[test]
+fn without_a_mode_a_box_paints_with_what_its_style_has() {
+    let stroke = || Some(Stroke::new(accent(), 1.0));
+    let both = Style {
+        stroke: stroke(),
+        ..Style::fill(ink())
+    };
+    let cases = [
+        (Style::fill(ink()), "Fill+text"),
+        (Style::stroke(Stroke::new(accent(), 1.0)), "Stroke+text"),
+        (both, "FillStroke+text"),
+    ];
+    for (style, want) in cases {
+        let scene = drawn(vec![Step::Text(in_mode(None, style))]);
+        assert_eq!(outline_of(&scene), [want]);
+    }
+}
+
+#[test]
+fn a_mode_takes_the_paints_it_uses_and_clips_to_the_end_of_its_list() {
+    let both = |opacity| Style {
+        stroke: Some(Stroke::new(accent(), 1.0)),
+        opacity,
+        ..Style::fill(ink())
+    };
+    let outline = |mode, opacity| {
+        outline_of(&drawn(vec![
+            Step::Group {
+                steps: vec![Step::Text(in_mode(Some(mode), both(opacity))), dot(), dot()],
+                transform: Affine::IDENTITY,
+                opacity: 1.0,
+                blend: Default::default(),
+                clip: None,
+                tag: None,
+            },
+            dot(),
+        ]))
+    };
+    use TextRenderMode as Mode;
+    assert_eq!(
+        outline(Mode::Fill, 1.0),
+        ["Fill+text", "rect", "rect", "rect"]
+    );
+    assert_eq!(
+        outline(Mode::StrokeClip, 1.0),
+        ["StrokeClip+text", "clip", "rect", "rect", "]", "rect"]
+    );
+    // Faded, the text draws in its own layer and clips outside it.
+    assert_eq!(
+        outline(Mode::FillClip, 0.5),
+        [
+            "[",
+            "Fill+text",
+            "]",
+            "Clip",
+            "clip",
+            "rect",
+            "rect",
+            "]",
+            "rect"
+        ]
+    );
+    // Neither the clip nor unseen text fades away.
+    for mode in [Mode::FillStrokeClip, Mode::Clip] {
+        assert_eq!(
+            outline(mode, 0.0),
+            ["Clip+text", "clip", "rect", "rect", "]", "rect"]
+        );
+    }
+    for opacity in [0.0, 0.5, 1.0] {
+        assert_eq!(
+            outline(Mode::Invisible, opacity),
+            ["Invisible+text", "rect", "rect", "rect"]
+        );
+    }
+}
+
+#[test]
+fn invisible_text_shows_only_its_box() {
+    let text = |mode| TextBox {
+        background: Some(paper().into()),
+        ..in_mode(mode, Style::fill(ink()))
+    };
+    let hidden = drawn(vec![Step::Text(text(Some(TextRenderMode::Invisible)))]);
+    let empty = TextBox {
+        style: Style::default(),
+        ..text(None)
+    };
+    let bare = drawn(vec![Step::Text(empty)]);
+    assert!(render(&hidden, 100, 40) == render(&bare, 100, 40));
+}
+
+#[test]
+fn an_empty_text_clips_nothing() {
+    let mut text = in_mode(Some(TextRenderMode::Clip), Style::fill(ink()));
+    text.text.clear();
+    assert_eq!(outline_of(&drawn(vec![Step::Text(text), dot()])), ["rect"]);
+}
+
+#[test]
+fn a_mode_without_its_paint_is_an_error_naming_it() {
+    let line = Style::stroke(Stroke::new(accent(), 1.0));
+    for (mode, style, field, what) in [
+        (TextRenderMode::Fill, line.clone(), "fill", "fill"),
+        (TextRenderMode::FillStroke, line, "fill", "fill"),
+        (
+            TextRenderMode::FillStroke,
+            Style::fill(ink()),
+            "stroke",
+            "stroke",
+        ),
+        (
+            TextRenderMode::StrokeClip,
+            Style::fill(ink()),
+            "stroke",
+            "stroke",
+        ),
+    ] {
+        let mut drawing = Drawing::new(100.0, 40.0);
+        drawing.steps = vec![dot(), Step::Text(in_mode(Some(mode), style))];
+        let error = built(&drawing).expect_err("refused");
+        assert_eq!(error.field, format!("steps[1].style.{field}"));
+        assert_eq!(error.problem, Problem::ModeNeeds { what });
+    }
+}
+
+/// Each text clip is a layer around the rest of its list, so it counts as
+/// nesting: as many as fit build, and one more is refused by `check`.
+#[test]
+fn text_clips_count_as_depth() {
+    let clips = |count: usize| {
+        let mut drawing = Drawing::new(100.0, 40.0);
+        let text = in_mode(
+            Some(TextRenderMode::FillClip),
+            Style {
+                opacity: 0.5,
+                ..Style::fill(ink())
+            },
+        );
+        drawing.steps = vec![Step::Text(text); count];
+        drawing.steps.push(dot());
+        drawing
+    };
+    let limits = Limits {
+        depth: usize::MAX,
+        ..Limits::default()
+    };
+    let mut scene = Scene::new();
+    build(&clips(Limits::MAX_DEPTH), &mut scene, &resources(), &limits).expect("fits");
+    let limit = Limits::MAX_DEPTH;
+    let error = check(&clips(limit + 1), &resources(), &limits).expect_err("too deep");
+    assert_eq!(error.problem, Problem::TooDeep { limit });
+    let error = check(&clips(33), &resources(), &Limits::default()).expect_err("too deep");
+    assert_eq!(error.field, "steps[32]");
 }

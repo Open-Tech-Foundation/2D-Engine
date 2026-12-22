@@ -17,6 +17,9 @@ pub enum Unsupported {
     /// layer lies among its elements after the first: SVG has no knockout
     /// groups, and painting over would show what the element should replace.
     Knockout,
+    /// A text clip (D-106) with synthetic bold: SVG clips to outlines alone,
+    /// and the bold is a stroke around them.
+    BoldTextClip,
     /// Overprint (D-76) is a print setting with no SVG form.
     Overprint,
     /// A fill or stroke painted with an image (`Paint::Image`).
@@ -52,6 +55,7 @@ impl fmt::Display for Unsupported {
                 f.write_str("a blend mode reaching through a group SVG isolates")
             }
             Self::Knockout => f.write_str("a knockout group with a translucent element"),
+            Self::BoldTextClip => f.write_str("a clip to text with synthetic bold"),
             Self::Overprint => f.write_str("overprint"),
             Self::ImagePaint => f.write_str("a path painted with an image"),
             Self::MixedCaps => f.write_str("a stroke with different start and end caps"),

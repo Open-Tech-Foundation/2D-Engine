@@ -33,7 +33,8 @@ use crate::handles::{
 use crate::scene::Scene;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
-    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
+    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    TextRenderMode, TextRun, Tiling,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -157,6 +158,11 @@ pub enum EncodeError {
         /// The limit that was hit.
         max: u32,
     },
+    /// A [`TextRun`] with a stroke its mode does not use, or without the one
+    /// it needs (D-106).
+    InvalidTextStroke,
+    /// [`SceneBuilder::push_text_clip`] with no run to clip to (D-106).
+    NoTextClip,
     /// [`SceneBuilder::set_blend_space`] changed the space after something
     /// was drawn (D-100).
     BlendSpaceTooLate,
@@ -189,6 +195,10 @@ impl fmt::Display for EncodeError {
             Self::PatternDepthExceeded { max } => {
                 write!(f, "pattern nesting exceeds {max}")
             }
+            Self::InvalidTextStroke => {
+                write!(f, "a glyph run is stroked exactly when its mode strokes")
+            }
+            Self::NoTextClip => write!(f, "no text was drawn in a clipping mode"),
             Self::BlendSpaceTooLate => {
                 write!(f, "the blend space was changed after something was drawn")
             }
@@ -584,12 +594,52 @@ impl<'a> SceneBuilder<'a> {
         text: Option<SourceText<'_>>,
         draw: &DrawOptions,
     ) -> Result<(), EncodeError> {
+        self.draw_text_run(&TextRun {
+            font,
+            size,
+            transform,
+            paint,
+            glyphs,
+            options,
+            text,
+            draw: *draw,
+            mode: TextRenderMode::Fill,
+            stroke: None,
+        })
+    }
+
+    /// Draws a glyph run in any of PDF's text rendering modes (D-106):
+    /// filled, stroked, both, or not at all, and added to the text clip or
+    /// not.
+    ///
+    /// [`EncodeError::InvalidTextStroke`] unless a stroke is given exactly
+    /// when the mode strokes.
+    pub fn draw_text_run(&mut self, run: &TextRun<'_>) -> Result<(), EncodeError> {
+        let TextRun {
+            font,
+            size,
+            transform,
+            paint,
+            glyphs,
+            options,
+            text,
+            draw,
+            mode,
+            stroke,
+        } = *run;
         if self.scene.font_identity(font).is_none() {
             return Err(EncodeError::UnknownFont(font));
         }
         check_transform(transform)?;
         self.check_paint(paint)?;
         check_glyph_run(size, glyphs, &options)?;
+        if mode.strokes() != stroke.is_some() {
+            return Err(EncodeError::InvalidTextStroke);
+        }
+        if let Some((style, paint)) = stroke {
+            check_stroke(style)?;
+            self.check_paint(paint)?;
+        }
         if self.scene.glyphs().len().saturating_add(glyphs.len()) > u32::MAX as usize {
             return Err(EncodeError::InvalidGlyphRun);
         }
@@ -606,6 +656,7 @@ impl<'a> SceneBuilder<'a> {
         let run = self
             .scene
             .encode_glyph_run(font, size, glyphs, &options, text);
+        self.scene.set_run_mode(run, mode, stroke);
         self.scene.encode_glyphs(run, transform, paint);
         self.scene.mark_overprint(draw.overprint);
         Ok(())
@@ -706,6 +757,30 @@ impl<'a> SceneBuilder<'a> {
         let layer = self
             .scene
             .encode_push_layer_with(options, transform_ref, clip_ref);
+        self.open_layers[self.depth] = layer;
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// Opens a layer clipped to text (D-106): to the union of the glyphs of
+    /// every run drawn in a clipping mode since this layer was opened, or
+    /// since its last text clip. Everything until the matching
+    /// [`SceneBuilder::pop_layer`] shows only through them. It is what PDF's
+    /// `ET` does with text shown in modes 4 to 7, with an explicit end.
+    ///
+    /// Runs in layers already closed do not count; runs in the enclosing
+    /// ones wait for their own clip. [`EncodeError::NoTextClip`] with no such
+    /// run.
+    pub fn push_text_clip(&mut self) -> Result<(), EncodeError> {
+        if self.depth >= MAX_LAYER_DEPTH as usize {
+            return Err(EncodeError::LayerDepthExceeded {
+                max: MAX_LAYER_DEPTH,
+            });
+        }
+        let layer = self
+            .scene
+            .encode_push_text_clip()
+            .ok_or(EncodeError::NoTextClip)?;
         self.open_layers[self.depth] = layer;
         self.depth += 1;
         Ok(())
