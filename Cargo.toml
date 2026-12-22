@@ -36,10 +36,10 @@ static_assertions = "1"
 # governs what the shipped crates link against.
 otf-2d-engine-testing = { path = "otf-2d-engine-testing" }
 png = "0.18"
-otf-fonts-core = { version = "0.7", default-features = false }
+otf-fonts-core = { version = "0.8", default-features = false }
 # Text boxes in the draw front-end only; never a core dependency (Doc 02 §1).
-otf-fonts-shape = "0.7"
-otf-fonts-layout = "0.7"
+otf-fonts-shape = "0.8"
+otf-fonts-layout = "0.8"
 criterion = { version = "0.7", default-features = false }
 proptest = "1"
 # Checks that the SVG writer's output is well-formed XML.
