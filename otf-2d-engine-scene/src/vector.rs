@@ -543,6 +543,9 @@ pub enum DrawItem<'a> {
         blend: BlendMode,
         /// Group opacity.
         alpha: f32,
+        /// Whether something inside blends with what is beneath this layer
+        /// ([`ResolvedLayer::mixes`](crate::ResolvedLayer::mixes)).
+        mixes: bool,
         /// The clips in effect inside the layer, its own last
         /// ([`ClipView::own`]).
         clip: ClipView<'a>,
@@ -673,6 +676,7 @@ impl<'a> Items<'a> {
                     layer,
                     blend: resolved.blend,
                     alpha: resolved.alpha,
+                    mixes: resolved.mixes,
                     clip: self.clip(),
                     bounds: resolved.bounds,
                 }

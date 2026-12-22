@@ -304,11 +304,12 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     layer,
                     blend,
                     alpha,
+                    mixes,
                     clip,
                     bounds,
                 } => write!(
                     out,
-                    "[ {layer} {blend:?} {alpha} {} {bounds:?}",
+                    "[ {layer} {blend:?} {alpha} {mixes} {} {bounds:?}",
                     clip_text(clip)
                 ),
                 DrawItem::EndLayer { layer } => write!(out, "] {layer}"),

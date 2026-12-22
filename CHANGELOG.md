@@ -13,9 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list of `Shadow { offset_x, offset_y, blur, spread, color, inset }`, on
   `Rect` steps and text boxes, painted in CSS's order. On any other step a
   shadow is a build error naming the step (`Problem::ShadowOnStep`).
+- Blend modes (D-103): `BlendMode` has all sixteen of CSS
+  `mix-blend-mode` and PDF, separable and not. They work on
+  `SceneBuilder::push_layer` and on draw's `Style::blend` and
+  `Group::blend`, in both blend spaces and both pipelines, and match
+  Chrome within 2 codes. A blend sees everything beneath it, through the
+  layers around it. The SVG writer writes `mix-blend-mode`.
+- `-color`: `BlendMode::{ALL, from_u32, css_name, mix, over_backdrop}` and
+  `blend_premul`. `-raster`: `composite_group`, `GroupComposite`,
+  `decode_premul`, `TargetMut::{row, pixel_at}`. `-scene`:
+  `ResolvedLayer::mixes` and `DrawItem::BeginLayer::mixes`.
 
 ### Changed
 
+- **Breaking:** the scene byte format is version 7. A layer with an unknown
+  blend mode is refused rather than read as source-over.
+- **Breaking:** `-svg`'s `Unsupported::BlendMode` is gone; blend modes are
+  written. `Unsupported::BlendThroughGroup` refuses a blend that reaches
+  through a group SVG would isolate.
 - **Breaking:** `-draw`'s `Style` has a `shadows` field and `Limits` a
   `shadows` limit (64 per box); struct literals need them or
   `..Default::default()`.

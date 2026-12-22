@@ -38,9 +38,10 @@
 //! default, differs in a viewer wherever it is translucent.
 //!
 //! Anything SVG 1.1 cannot express is an [`SvgError`], never dropped: a
-//! blend mode, overprint, an image paint, different start and end caps, a
-//! focal point outside its circle, a colour glyph, a tag's structure role
-//! (unless [`SvgOptions::omit_tag_roles`] is set).
+//! blend mode reaching through a group SVG isolates, overprint, an image
+//! paint, different start and end caps, a focal point outside its circle, a
+//! colour glyph, a tag's structure role (unless
+//! [`SvgOptions::omit_tag_roles`] is set).
 //!
 //! # Output
 //!

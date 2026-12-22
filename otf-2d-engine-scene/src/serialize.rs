@@ -38,7 +38,7 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
@@ -608,6 +608,9 @@ impl Scene {
                 || !optional(layer.pop_tag, self.tags.len())
             {
                 return dangling("layers", i);
+            }
+            if otf_2d_engine_color::BlendMode::from_u32(layer.blend).is_none() {
+                return unknown("layers", i);
             }
         }
 

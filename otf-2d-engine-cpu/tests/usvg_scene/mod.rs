@@ -78,6 +78,29 @@ struct Cx<'a> {
     accept: Accept,
     images: &'a mut Vec<DecodedImage>,
 }
+
+fn blend_mode(mode: usvg::BlendMode) -> Result<BlendMode, Unsupported> {
+    Ok(match mode {
+        usvg::BlendMode::Normal => BlendMode::SrcOver,
+        usvg::BlendMode::Multiply => BlendMode::Multiply,
+        usvg::BlendMode::Screen => BlendMode::Screen,
+        usvg::BlendMode::Overlay => BlendMode::Overlay,
+        usvg::BlendMode::Darken => BlendMode::Darken,
+        usvg::BlendMode::Lighten => BlendMode::Lighten,
+        usvg::BlendMode::ColorDodge => BlendMode::ColorDodge,
+        usvg::BlendMode::ColorBurn => BlendMode::ColorBurn,
+        usvg::BlendMode::HardLight => BlendMode::HardLight,
+        usvg::BlendMode::SoftLight => BlendMode::SoftLight,
+        usvg::BlendMode::Difference => BlendMode::Difference,
+        usvg::BlendMode::Exclusion => BlendMode::Exclusion,
+        usvg::BlendMode::Hue => BlendMode::Hue,
+        usvg::BlendMode::Saturation => BlendMode::Saturation,
+        usvg::BlendMode::Color => BlendMode::Color,
+        usvg::BlendMode::Luminosity => BlendMode::Luminosity,
+        usvg::BlendMode::PlusLighter => return Err("plus-lighter".into()),
+    })
+}
+
 fn affine(t: tiny_skia::Transform) -> Affine {
     Affine::new([
         t.sx as f64,
@@ -103,9 +126,7 @@ fn group(
     if !group.filters().is_empty() {
         return Err("filter".into());
     }
-    if group.blend_mode() != usvg::BlendMode::Normal {
-        return Err("blend mode (M6)".into());
-    }
+    let blend = blend_mode(group.blend_mode())?;
     let space = affine(group.transform()).then(parent);
     let opacity = group.opacity().get();
 
@@ -129,8 +150,8 @@ fn group(
         .map_err(|e| format!("clip: {e}"))?;
         layers += 1;
     }
-    if opacity < 1.0 {
-        sb.push_layer(BlendMode::SrcOver, opacity, Affine::IDENTITY, None)
+    if opacity < 1.0 || blend != BlendMode::SrcOver {
+        sb.push_layer(blend, opacity, Affine::IDENTITY, None)
             .map_err(|e| format!("layer: {e}"))?;
         layers += 1;
     }

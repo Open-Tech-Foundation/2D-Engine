@@ -63,6 +63,7 @@ enum Op {
         transform: [f64; 6],
     },
     PushLayer {
+        blend: BlendMode,
         alpha: f32,
         transform: [f64; 6],
         clip: Option<PathSpec>,
@@ -284,17 +285,13 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             *alpha,
         ),
         Op::PushLayer {
+            blend,
             alpha,
             transform,
             clip,
         } => {
             let clip = clip.as_ref().map(build_path);
-            sb.push_layer(
-                BlendMode::SrcOver,
-                *alpha,
-                Affine::new(*transform),
-                clip.as_ref(),
-            )
+            sb.push_layer(*blend, *alpha, Affine::new(*transform), clip.as_ref())
         }
         Op::PopLayer => sb.pop_layer(),
         Op::Shadow {
@@ -417,6 +414,14 @@ fn arb_stroke() -> impl Strategy<Value = StrokeSpec> {
         .prop_map(|(width, miter, dash)| StrokeSpec { width, miter, dash })
 }
 
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+}
+
 fn arb_op() -> impl Strategy<Value = Op> {
     let leaf = prop_oneof![
         (
@@ -462,13 +467,18 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 text
             }),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
-        (arb_f32(), arb_affine(), prop::option::of(arb_path())).prop_map(
-            |(alpha, transform, clip)| Op::PushLayer {
+        (
+            blend(),
+            arb_f32(),
+            arb_affine(),
+            prop::option::of(arb_path())
+        )
+            .prop_map(|(blend, alpha, transform, clip)| Op::PushLayer {
+                blend,
                 alpha,
                 transform,
                 clip
-            }
-        ),
+            }),
         Just(Op::PopLayer),
         (
             (

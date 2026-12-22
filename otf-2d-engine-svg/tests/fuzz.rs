@@ -42,6 +42,7 @@ enum Op {
         path: Vec<(u8, f64, f64)>,
     },
     Push {
+        blend: BlendMode,
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
         transform: [f64; 6],
@@ -169,6 +170,14 @@ fn shadow() -> BoxedStrategy<Op> {
         .boxed()
 }
 
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (any::<bool>(), transform(), paint(), path())
@@ -182,8 +191,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, limit, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, limit, caps, dash, transform, paint, path,
             }),
-        2 => (-0.5f32..1.5, prop::option::of(path()), transform())
-            .prop_map(|(alpha, clip, transform)| Op::Push { alpha, clip, transform }),
+        2 => (blend(), -0.5f32..1.5, prop::option::of(path()), transform())
+            .prop_map(|(blend, alpha, clip, transform)| Op::Push { blend, alpha, clip, transform }),
         2 => Just(Op::Pop),
         1 => (text(), text(), text(), text())
             .prop_map(|(role, id, alt, lang)| Op::Tag { role, id, alt, lang }),
@@ -334,18 +343,14 @@ fn scene(ops: &[Op]) -> Scene {
                     }
                 }
                 Op::Push {
+                    blend,
                     alpha,
                     clip,
                     transform,
                 } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer(
-                            BlendMode::SrcOver,
-                            *alpha,
-                            Affine::new(*transform),
-                            clip.as_ref(),
-                        )
+                        .push_layer(*blend, *alpha, Affine::new(*transform), clip.as_ref())
                         .is_ok()
                     {
                         layers += 1;

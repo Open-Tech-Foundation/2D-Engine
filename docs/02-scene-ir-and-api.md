@@ -425,6 +425,10 @@ impl<'a> SceneBuilder<'a> {
 
     // ---- Layers ----
 
+    /// Until the matching `pop_layer`, draws form one group, composited
+    /// with `blend` (the sixteen CSS and PDF modes, D-103) at `alpha`. A
+    /// blend sees everything painted beneath it, through the layers around
+    /// it.
     pub fn push_layer(
         &mut self,
         blend:     BlendMode,
@@ -808,7 +812,7 @@ pub enum DrawItem<'a> {
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
     Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, clip: ClipView<'a>, bounds: Rect },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
     EndTag,
@@ -817,6 +821,7 @@ pub enum DrawItem<'a> {
 
 - `PathView` yields `PathEl`s with cubics and quads intact (`elements()`), its recognised `shape()` and `bounds()`, and `to_path()`, which rebuilds the shape exactly.
 - `ClipView` yields the clips in effect as `ClipElement`s, outermost first: `Rect(Rect)` for a rectangular clip under scale and translation (device space), otherwise `Path { path, transform }`. `own()` is the clip the innermost layer adds itself — what a writer pairs with a `BeginLayer`.
+- `BeginLayer::mixes` says a layer inside this one blends with what is beneath both (D-103), for formats whose groups are always isolated.
 - `StrokeView` gives width, join, caps, and the dash pattern and offset as given.
 - `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
 - Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).

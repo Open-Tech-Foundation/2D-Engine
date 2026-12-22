@@ -55,6 +55,43 @@ fn refused(result: Result<String, SvgError>) -> Unsupported {
     }
 }
 
+// -------------------------------------------------------------- blend modes
+
+/// Layers nested in order, a square in the innermost.
+fn layers(list: &[(BlendMode, f32)]) -> Scene {
+    scene(|sb| {
+        for &(mode, alpha) in list {
+            sb.push_layer(mode, alpha, Affine::IDENTITY, None).unwrap();
+        }
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &red(), &square())
+            .unwrap();
+        for _ in list {
+            sb.pop_layer().unwrap();
+        }
+    })
+}
+
+#[test]
+fn a_blend_mode_is_mix_blend_mode() {
+    for mode in BlendMode::ALL {
+        let svg = write(&layers(&[(mode, 0.5)])).unwrap();
+        let style = format!(" style=\"mix-blend-mode:{}\"", mode.css_name());
+        assert_eq!(svg.contains(&style), mode != BlendMode::SrcOver, "{svg}");
+        assert!(svg.contains("opacity=\"0.5\""), "{svg}");
+    }
+}
+
+#[test]
+fn a_blend_through_a_group_svg_isolates_is_refused() {
+    let (plain, screen) = (BlendMode::SrcOver, BlendMode::Screen);
+    // A bare group isolates nothing.
+    assert!(write(&layers(&[(plain, 1.0), (screen, 0.5)])).is_ok());
+    for outer in [(plain, 0.5), (screen, 1.0)] {
+        let nested = layers(&[outer, (plain, 1.0), (screen, 1.0)]);
+        assert_eq!(refused(write(&nested)), Unsupported::BlendThroughGroup);
+    }
+}
+
 // ------------------------------------------------------------- the document
 
 #[test]

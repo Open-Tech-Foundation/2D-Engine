@@ -129,6 +129,11 @@ pub struct ResolvedLayer {
     /// The layer's own clip path, or `PathRef::NONE`; its transform is the
     /// `BeginLayer` draw's.
     pub clip_path: PathRef,
+    /// Whether something inside blends, with a mode other than source-over,
+    /// with what lies beneath this layer (D-103): a layer inside it, at any
+    /// depth. A front-end whose groups are always isolated from what is
+    /// beneath them cannot express such a layer as one.
+    pub mixes: bool,
 }
 
 /// A fully collapsed clip.
@@ -499,6 +504,15 @@ impl Resolver {
 
         let clip = self.push_clip(scene, parent_clip, PathRef::new(desc.clip_path), transform);
 
+        let blend = blend_from_u32(desc.blend);
+        if blend != BlendMode::SrcOver {
+            // Every layer open around it: what it blends with reaches past
+            // each of them.
+            for open in &self.stack {
+                self.layers[open.layer as usize].mixes = true;
+            }
+        }
+
         let layer = self.layers.len() as u32;
         let first_draw = self.draws.len() as u32;
         let parent = self
@@ -508,7 +522,8 @@ impl Resolver {
         self.layers.push(ResolvedLayer {
             parent,
             clip_path: PathRef::new(desc.clip_path),
-            blend: blend_from_u32(desc.blend),
+            blend,
+            mixes: false,
             alpha: desc.alpha,
             clip,
             bounds: Rect::NOTHING,
@@ -767,13 +782,11 @@ fn stroke_outset(desc: &crate::records::StrokeDesc, transform: Affine) -> f64 {
     half * join.max(cap) * transform.max_scale()
 }
 
-/// `BlendMode` is `#[non_exhaustive]`; an unrecognised discriminant falls back
-/// to the one mode v1 defines rather than refusing to resolve.
+/// The mode a record stores. The decoder refuses unknown ones, so only a
+/// hand-built scene holds one; it falls back to source-over rather than
+/// refusing to resolve.
 fn blend_from_u32(v: u32) -> BlendMode {
-    match v {
-        0 => BlendMode::SrcOver,
-        _ => BlendMode::SrcOver,
-    }
+    BlendMode::from_u32(v).unwrap_or_default()
 }
 
 fn sampling_from_u32(v: u32) -> Sampling {

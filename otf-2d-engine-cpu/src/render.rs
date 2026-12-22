@@ -4,17 +4,20 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_cache::{CacheBudgets, CacheStats};
-use otf_2d_engine_color::{BlendSpace, CmykConversion, Color, ColorSpace, linear_to_srgb8};
+use otf_2d_engine_color::{
+    BlendMode, BlendSpace, CmykConversion, Color, ColorSpace, linear_to_srgb8, src_over_premul,
+};
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
-    GradientGeometry, GradientPaint, GradientStop, ImageEdge, ImagePaint, ImageSource, Pipeline,
-    PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment,
-    ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize,
-    TargetMut, clip_segments, composite_layer, composite_layer_f32, encode_f32_in, render_gradient,
-    render_gradient_f32, render_image, render_image_f32, render_shadow, render_shadow_f32,
-    render_solid_f32, render_solid_masked, render_solid_paint,
+    GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge, ImagePaint,
+    ImageSource, Pipeline, PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats,
+    Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec,
+    SurfaceSize, TargetMut, clip_segments, composite_group, composite_layer, composite_layer_f32,
+    decode_premul, encode_f32_in, render_gradient, render_gradient_f32, render_image,
+    render_image_f32, render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked,
+    render_solid_paint,
 };
 use otf_2d_engine_scene::{
     BoxShadow, Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
@@ -206,7 +209,7 @@ impl CpuBackend {
                         index = past;
                         continue;
                     }
-                    if alpha >= 1.0 {
+                    if alpha >= 1.0 && desc.blend == BlendMode::SrcOver {
                         // Source-over at full opacity composites exactly as
                         // its draws would on their own: no buffer (D-86).
                         continue;
@@ -235,7 +238,7 @@ impl CpuBackend {
                         layer,
                         Frame::of(region),
                         Frame::of(buffer),
-                        alpha,
+                        (alpha, desc.blend),
                         target.format(),
                     );
                     self.mask_clip = None;
@@ -914,6 +917,8 @@ struct OpenLayer {
     /// is a window.
     buffer: Frame,
     alpha: f32,
+    /// How it composites onto its parent (D-103).
+    blend: BlendMode,
     /// Which of the stack's buffers it draws into.
     slot: usize,
     /// The destination's format, which the buffer shares: 8-bit or float.
@@ -927,9 +932,25 @@ impl OpenLayer {
 
     /// The buffer as a render target, a window onto the layer's region.
     fn target<'b>(&self, buffers: &'b mut [Vec<u8>]) -> TargetMut<'b> {
+        self.target_in(&mut buffers[self.slot])
+    }
+
+    /// The bytes of surface pixel `(x, y)`, or `None` outside the buffer.
+    fn pixel_at<'b>(&self, buffers: &'b [Vec<u8>], x: u32, y: u32) -> Option<&'b [u8]> {
+        let x = x.checked_sub(self.buffer.x)?;
+        let y = y.checked_sub(self.buffer.y)?;
+        if x >= self.buffer.width || y >= self.buffer.height {
+            return None;
+        }
+        let size = self.format.bytes_per_pixel();
+        let start = (y as usize * self.buffer.width as usize + x as usize) * size;
+        buffers[self.slot].get(start..start + size)
+    }
+
+    fn target_in<'b>(&self, buffer: &'b mut [u8]) -> TargetMut<'b> {
         let len = self.len();
         TargetMut::new(
-            &mut buffers[self.slot][..len],
+            &mut buffer[..len],
             self.buffer.width,
             self.buffer.height,
             self.format,
@@ -950,7 +971,7 @@ impl LayerStack {
         layer: u32,
         frame: Frame,
         buffer: Frame,
-        alpha: f32,
+        (alpha, blend): (f32, BlendMode),
         format: PixelFormat,
     ) {
         let slot = self.open.len();
@@ -962,6 +983,7 @@ impl LayerStack {
             frame,
             buffer,
             alpha,
+            blend,
             slot,
             format,
         };
@@ -987,6 +1009,56 @@ impl LayerStack {
                 composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
             }
         };
+        if child.blend != BlendMode::SrcOver {
+            let how = |beneath| GroupComposite {
+                blend: child.blend,
+                alpha: child.alpha,
+                beneath,
+            };
+            return match self.open.split_last() {
+                None => composite_group(
+                    target,
+                    child.buffer.x,
+                    child.buffer.y,
+                    pixels,
+                    width,
+                    height,
+                    &how(None),
+                    tables,
+                ),
+                Some((parent, around)) => {
+                    // The parent's own buffer starts empty, but the layer
+                    // blends with everything painted before it: the
+                    // parent's pixels over those of every layer around it,
+                    // over the target's.
+                    let (outer, own) = below.split_at_mut(parent.slot);
+                    let (outer, target) = (&*outer, &*target);
+                    let beneath = |x: u32, y: u32| {
+                        let (x, y) = (x + parent.frame.x, y + parent.frame.y);
+                        let mut color = target
+                            .pixel_at(x, y)
+                            .map_or([0.0; 4], |p| decode_premul(p, target.format(), tables));
+                        for layer in around {
+                            if let Some(over) = layer.pixel_at(outer, x, y) {
+                                let over = decode_premul(over, layer.format, tables);
+                                color = src_over_premul(over, color);
+                            }
+                        }
+                        color
+                    };
+                    composite_group(
+                        &mut parent.target_in(&mut own[0]),
+                        child.buffer.x.saturating_sub(parent.frame.x),
+                        child.buffer.y.saturating_sub(parent.frame.y),
+                        pixels,
+                        width,
+                        height,
+                        &how(Some(&beneath)),
+                        tables,
+                    )
+                }
+            };
+        }
         match self.open.last() {
             None => composite(target, child.buffer.x, child.buffer.y),
             Some(parent) => {

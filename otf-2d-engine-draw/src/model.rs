@@ -148,7 +148,8 @@ pub struct Style {
     /// `0..=1`; 1 is opaque. Fill and stroke fade together, so where they
     /// overlap the fill does not show through the stroke.
     pub opacity: f32,
-    /// Only source-over until blend modes arrive (DA.3).
+    /// How the step's colours mix with what is beneath it, as CSS
+    /// `mix-blend-mode` does: the step paints as one, then blends.
     pub blend: BlendMode,
     /// Applied to the shape and to its paint: a gradient turns with the
     /// shape it fills.

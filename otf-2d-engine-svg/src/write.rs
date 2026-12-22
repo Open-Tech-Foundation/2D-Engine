@@ -360,11 +360,12 @@ impl Document<'_, '_> {
                 self.body.push_str("\"/>\n");
             }
             DrawItem::BeginLayer {
-                blend, alpha, clip, ..
+                blend,
+                alpha,
+                clip,
+                mixes,
+                ..
             } => {
-                if blend != BlendMode::SrcOver {
-                    return Err(self.refuse(Unsupported::BlendMode));
-                }
                 if !alpha.is_finite() {
                     return Err(self.refuse(Unsupported::NonFinite));
                 }
@@ -374,6 +375,14 @@ impl Document<'_, '_> {
                 }
                 if alpha < 1.0 {
                     let _ = write!(attrs, " opacity=\"{}\"", num(f64::from(alpha.max(0.0)), 4));
+                }
+                // SVG isolates a group with any of these from what is
+                // beneath it, so a blend inside would stop at the group.
+                if mixes && (!attrs.is_empty() || blend != BlendMode::SrcOver) {
+                    return Err(self.refuse(Unsupported::BlendThroughGroup));
+                }
+                if blend != BlendMode::SrcOver {
+                    let _ = write!(attrs, " style=\"mix-blend-mode:{}\"", blend.css_name());
                 }
                 let _ = writeln!(self.body, "<g{attrs}>");
             }

@@ -257,7 +257,7 @@ Each phase is part of TF.1 and lands with its golden cases.
 |---|---|---|---|
 | **DA.1** | Data model, validation, limits, errors; `Rect`, `Ellipse`, `Line`, `Path`, `Group`; colour and gradient fills, strokes, opacity, transforms; CSS colour and SVG path parsers | M3 (strokes, gradients, clips, layers — done) | Done |
 | **DA.2** | `Image` with `fit` and `radius` | T3.5, T3.6 (done) | Done |
-| **DA.3** | Blend modes beyond source-over | T6.3 | Later |
+| **DA.3** | Blend modes beyond source-over: all sixteen, on `Style.blend` and `Group.blend` | T6.3, TD.2 (D-103) | Done |
 | **DA.4** | `Text` boxes, `measure_text`, CSS font shorthand | M4 + `otf-fonts` F3 | Done |
 | **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
@@ -521,8 +521,7 @@ changes raster output and needs a `tsr bench` first.
 
 ### Not yet expressible (known phases, not friction)
 
-Blend modes beyond source-over (DA.3), shadows (DA.5) and scene units are
-absent by plan. The gallery predates text and still stands in for it with
+Scene units are absent by plan. The gallery predates text and still stands in for it with
 rounded bars.
 
 ### Text, from first use (2026-12-16)

@@ -14,7 +14,7 @@ mod print;
 mod space;
 mod srgb;
 
-pub use blend::{BlendMode, BlendSpace, apply_coverage, src_over, src_over_premul};
+pub use blend::{BlendMode, BlendSpace, apply_coverage, blend_premul, src_over, src_over_premul};
 pub use color::Color;
 pub use print::{Cmyk, CmykConversion, CmykTableError, ProcessColor};
 pub use space::{ColorSpace, apply3, invert3};

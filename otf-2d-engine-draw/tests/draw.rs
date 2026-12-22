@@ -1324,6 +1324,15 @@ fn any_shadows(length: BoxedStrategy<f32>, blur: BoxedStrategy<f32>) -> BoxedStr
     .boxed()
 }
 
+/// Source-over half the time, else any mode.
+fn any_blend() -> BoxedStrategy<BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+    .boxed()
+}
+
 fn any_style() -> BoxedStrategy<Style> {
     (
         prop::option::of(any_fill()),
@@ -1331,9 +1340,11 @@ fn any_style() -> BoxedStrategy<Style> {
         any_f32(),
         any_f32(),
         any_shadows(any_f32().boxed(), any_f32().boxed()),
+        any_blend(),
     )
-        .prop_map(|(fill, stroke, opacity, turn, shadows)| Style {
+        .prop_map(|(fill, stroke, opacity, turn, shadows, blend)| Style {
             shadows,
+            blend,
             fill,
             stroke: stroke.map(|(fill, width)| Stroke::new(fill, width)),
             opacity,
@@ -1416,12 +1427,13 @@ fn any_step() -> BoxedStrategy<Step> {
             any_f32(),
             any_f32(),
             prop::option::of((any_f32(), any_f32())),
+            any_blend(),
         )
-            .prop_map(|(steps, opacity, scale, clip)| Step::Group {
+            .prop_map(|(steps, opacity, scale, clip, blend)| Step::Group {
                 steps,
                 transform: Affine::scale(scale as f64),
                 opacity,
-                blend: BlendMode::SrcOver,
+                blend,
                 clip: clip.map(|(rx, ry)| ClipShape::Ellipse {
                     cx: 40.0,
                     cy: 40.0,
@@ -1857,6 +1869,26 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
                 tag: None,
             },
         ]);
+        draw_blend_modes = {
+            // Sixteen discs over three bands, one per mode; the last row
+            // blends as a group.
+            let mut steps = vec![
+                rect(0.0, 0.0, 32.0, 96.0, Style::fill(accent())),
+                rect(32.0, 0.0, 32.0, 96.0, Style::fill(green())),
+                rect(64.0, 0.0, 32.0, 96.0, Style::fill(Color::from_srgb8(230, 230, 230, 255))),
+            ];
+            for (index, blend) in BlendMode::ALL.into_iter().enumerate() {
+                let (cx, cy) = (12.0 + (index % 4) as f32 * 24.0, 12.0 + (index / 4) as f32 * 24.0);
+                let fill = Color::from_srgb8(90, 110, 230, 255);
+                let disc = |blend| Step::Ellipse { cx, cy, rx: 10.0, ry: 10.0,
+                    style: Style { opacity: 0.9, blend, ..Style::fill(fill) } };
+                steps.push(if index < 12 { disc(blend) } else {
+                    Step::Group { steps: vec![disc(BlendMode::SrcOver)], transform: Affine::IDENTITY,
+                        opacity: 1.0, blend, clip: None, tag: None }
+                });
+            }
+            drawing(steps)
+        };
         draw_background_gradient = Drawing {
             background: Some(Fill::Linear { from: Point::new(0.0, 0.0), to: Point::new(0.0, 96.0),
                 stops: stops(), extend: Extend::Pad }),
@@ -1901,7 +1933,7 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
 #[test]
 fn draw_golden_corpus() {
     let (suite, _) = corpus();
-    assert_eq!(suite.len(), 8);
+    assert_eq!(suite.len(), 9);
     suite.run_or_panic();
 }
 

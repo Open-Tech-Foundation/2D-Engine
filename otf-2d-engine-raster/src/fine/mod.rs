@@ -26,6 +26,7 @@
 mod dispatch;
 mod float;
 mod gradient;
+mod group;
 mod image;
 mod tables;
 
@@ -40,6 +41,7 @@ pub use float::{
     render_gradient_f32, render_image_f32, render_shadow_f32, render_solid_f32,
 };
 pub use gradient::{GradientGeometry, GradientPaint, GradientStop};
+pub use group::{GroupComposite, composite_group, decode_premul};
 pub use image::{ImageEdge, ImagePaint};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 

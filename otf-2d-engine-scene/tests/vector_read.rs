@@ -657,6 +657,7 @@ enum Op {
         alpha: f32,
     },
     PushLayer {
+        blend: BlendMode,
         clip: u8,
         alpha: f32,
     },
@@ -666,6 +667,14 @@ enum Op {
         alt: bool,
     },
     PopTag,
+}
+
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
@@ -686,7 +695,11 @@ fn arb_op() -> impl Strategy<Value = Op> {
         }),
         (1u8..5, any::<bool>()).prop_map(|(count, text)| Op::Glyphs { count, text }),
         (0.0f32..=1.0).prop_map(|alpha| Op::Image { alpha }),
-        (0u8..4, 0.0f32..=1.0).prop_map(|(clip, alpha)| Op::PushLayer { clip, alpha }),
+        (blend(), 0u8..4, 0.0f32..=1.0).prop_map(|(blend, clip, alpha)| Op::PushLayer {
+            blend,
+            clip,
+            alpha
+        }),
         Just(Op::PopLayer),
         (any::<bool>(), any::<bool>()).prop_map(|(role, alt)| Op::PushTag { role, alt }),
         Just(Op::PopTag),
@@ -801,7 +814,7 @@ fn build_random(ops: &[Op]) -> Scene {
                     Sampling::Bilinear,
                     alpha,
                 ),
-                Op::PushLayer { clip, alpha } => {
+                Op::PushLayer { blend, clip, alpha } => {
                     let disc = PathBuilder::new().circle(Point::new(5.0, 5.0), 9.0).build();
                     let rect = square(-5.0, -5.0, 30.0, 25.0);
                     let (transform, path) = match clip {
@@ -810,7 +823,7 @@ fn build_random(ops: &[Op]) -> Scene {
                         2 => (Affine::rotate(0.5), Some(&rect)),
                         _ => (Affine::IDENTITY, Some(&disc)),
                     };
-                    sb.push_layer(BlendMode::SrcOver, alpha, transform, path)
+                    sb.push_layer(blend, alpha, transform, path)
                 }
                 Op::PopLayer => sb.pop_layer(),
                 Op::PushTag { role, alt } => {

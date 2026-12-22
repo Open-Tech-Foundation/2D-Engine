@@ -48,6 +48,7 @@ enum Op {
         path: Vec<(u8, f64, f64)>,
     },
     Push {
+        blend: BlendMode,
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
     },
@@ -113,6 +114,14 @@ fn paint() -> impl Strategy<Value = PaintSpec> {
     ]
 }
 
+/// Any blend mode, source-over half the time (D-103).
+fn blend() -> impl Strategy<Value = BlendMode> {
+    prop_oneof![
+        Just(BlendMode::SrcOver),
+        (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (any::<bool>(), transform(), paint(), path())
@@ -125,8 +134,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, caps, dash, transform, paint, path,
             }),
-        2 => (0.05f32..1.0, prop::option::of(path()))
-            .prop_map(|(alpha, clip)| Op::Push { alpha, clip }),
+        2 => (blend(), 0.05f32..1.2, prop::option::of(path()))
+            .prop_map(|(blend, alpha, clip)| Op::Push { blend, alpha: alpha.min(1.0), clip }),
         2 => Just(Op::Pop),
         1 => (transform(), any::<bool>(), 0.1f32..1.0)
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
@@ -269,10 +278,10 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                             sb.stroke(&style, Affine::new(*transform), &paint, &build_path(path));
                     }
                 }
-                Op::Push { alpha, clip } => {
+                Op::Push { blend, alpha, clip } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer(BlendMode::SrcOver, *alpha, Affine::IDENTITY, clip.as_ref())
+                        .push_layer(*blend, *alpha, Affine::IDENTITY, clip.as_ref())
                         .is_ok()
                     {
                         layers += 1;

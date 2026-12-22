@@ -9,9 +9,10 @@ use otf_2d_engine_scene::{FontIdentity, FontRef, ImageRef, UnitRequired};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Unsupported {
-    /// A layer with a blend mode other than source-over: SVG 1.1 has no
-    /// blend modes.
-    BlendMode,
+    /// A layer with a clip, opacity or blend mode of its own, holding a
+    /// layer that blends with what is beneath both. SVG isolates such a
+    /// group, so the inner blend would stop at it.
+    BlendThroughGroup,
     /// Overprint (D-76) is a print setting with no SVG form.
     Overprint,
     /// A fill or stroke painted with an image (`Paint::Image`).
@@ -43,7 +44,9 @@ pub enum Unsupported {
 impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BlendMode => f.write_str("a blend mode other than source-over"),
+            Self::BlendThroughGroup => {
+                f.write_str("a blend mode reaching through a group SVG isolates")
+            }
             Self::Overprint => f.write_str("overprint"),
             Self::ImagePaint => f.write_str("a path painted with an image"),
             Self::MixedCaps => f.write_str("a stroke with different start and end caps"),

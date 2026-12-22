@@ -227,7 +227,7 @@ fn render_band<P: FloatSource>(
 }
 
 #[inline]
-fn load(pixel: &[u8; PIXEL]) -> [f32; 4] {
+pub(super) fn load(pixel: &[u8; PIXEL]) -> [f32; 4] {
     let channel = |i: usize| {
         f32::from_ne_bytes([
             pixel[i * 4],
@@ -240,7 +240,7 @@ fn load(pixel: &[u8; PIXEL]) -> [f32; 4] {
 }
 
 #[inline]
-fn store(pixel: &mut [u8; PIXEL], color: [f32; 4]) {
+pub(super) fn store(pixel: &mut [u8; PIXEL], color: [f32; 4]) {
     for (channel, value) in color.iter().enumerate() {
         pixel[channel * 4..channel * 4 + 4].copy_from_slice(&value.to_ne_bytes());
     }

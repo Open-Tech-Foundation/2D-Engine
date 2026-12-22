@@ -40,7 +40,8 @@ assert!(preview.r > preview.b);
   functions and gamut conversion
 - `Cmyk`, `ProcessColor` and `CmykConversion`: CMYK as given, converted to RGB
   through the naive formula or a table built from an output-intent profile
-- `BlendMode` and the Porter-Duff source-over arithmetic, premultiplied
+- `BlendMode`: the sixteen CSS and PDF blend modes over Porter-Duff
+  source-over, premultiplied
 
 ## Status
 
