@@ -121,7 +121,12 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             .draw_image(image, transform, sampling, alpha)
             .expect("image"),
         DrawItem::BeginLayer {
-            blend, alpha, clip, ..
+            blend,
+            alpha,
+            isolated,
+            knockout,
+            clip,
+            ..
         } => {
             let (transform, path) = match clip.own() {
                 None => (Affine::IDENTITY, None),
@@ -131,7 +136,13 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 ),
                 Some(ClipElement::Path { path, transform }) => (transform, Some(path.to_path())),
             };
-            sb.push_layer(blend, alpha, transform, path.as_ref())
+            let options = otf_2d_engine_scene::LayerOptions {
+                blend,
+                alpha,
+                isolated,
+                knockout,
+            };
+            sb.push_layer_with(&options, transform, path.as_ref())
                 .expect("layer");
         }
         DrawItem::EndLayer { .. } => sb.pop_layer().expect("pop layer"),
@@ -305,11 +316,13 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     blend,
                     alpha,
                     mixes,
+                    isolated,
+                    knockout,
                     clip,
                     bounds,
                 } => write!(
                     out,
-                    "[ {layer} {blend:?} {alpha} {mixes} {} {bounds:?}",
+                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {} {bounds:?}",
                     clip_text(clip)
                 ),
                 DrawItem::EndLayer { layer } => write!(out, "] {layer}"),

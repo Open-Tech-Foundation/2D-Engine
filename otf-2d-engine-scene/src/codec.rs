@@ -198,7 +198,7 @@ records! {
     GlyphRec { id, x, y }
     FontDesc { font, index, fingerprint }
     ShadowDesc { rect, radii, offset, blur, spread, flags, reserved }
-    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag }
+    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag, flags }
     NodeDesc { id, tag_offset, tag_len, parent, reserved }
 }
 
@@ -324,6 +324,7 @@ mod tests {
             transform: 5,
             push_tag: 6,
             pop_tag: 7,
+            flags: 8,
         });
         round_trip(NodeDesc {
             id: u64::MAX - 1,

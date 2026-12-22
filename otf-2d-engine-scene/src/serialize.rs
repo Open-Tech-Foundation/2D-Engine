@@ -26,8 +26,9 @@ use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
-    GlyphRec, GlyphRunDesc, LayerDesc, NodeDesc, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
-    PathDesc, PrintColorDesc, RunRec, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
+    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PRINT_CMYK,
+    PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PrintColorDesc, RunRec, ShadowDesc, ShapeKind,
+    StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -610,6 +611,9 @@ impl Scene {
                 return dangling("layers", i);
             }
             if otf_2d_engine_color::BlendMode::from_u32(layer.blend).is_none() {
+                return unknown("layers", i);
+            }
+            if layer.flags & !(LAYER_ISOLATED | LAYER_KNOCKOUT) != 0 {
                 return unknown("layers", i);
             }
         }

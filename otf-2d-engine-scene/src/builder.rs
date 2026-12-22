@@ -32,7 +32,7 @@ use crate::handles::{
 use crate::scene::Scene;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
-    GlyphOptions, Join, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -592,13 +592,32 @@ impl<'a> SceneBuilder<'a> {
         transform: Affine,
         clip: Option<&Path>,
     ) -> Result<(), EncodeError> {
+        self.push_layer_with(
+            &LayerOptions {
+                blend,
+                alpha,
+                ..LayerOptions::default()
+            },
+            transform,
+            clip,
+        )
+    }
+
+    /// Opens a layer with every option one has: [`SceneBuilder::push_layer`]
+    /// with an isolated or a knockout group.
+    pub fn push_layer_with(
+        &mut self,
+        options: &LayerOptions,
+        transform: Affine,
+        clip: Option<&Path>,
+    ) -> Result<(), EncodeError> {
         if self.depth >= MAX_LAYER_DEPTH as usize {
             return Err(EncodeError::LayerDepthExceeded {
                 max: MAX_LAYER_DEPTH,
             });
         }
         check_transform(transform)?;
-        if !alpha.is_finite() {
+        if !options.alpha.is_finite() {
             return Err(EncodeError::NonFiniteCoordinate);
         }
         if let Some(path) = clip {
@@ -612,7 +631,7 @@ impl<'a> SceneBuilder<'a> {
         };
         let layer = self
             .scene
-            .encode_push_layer(blend, alpha, transform_ref, clip_ref);
+            .encode_push_layer_with(options, transform_ref, clip_ref);
         self.open_layers[self.depth] = layer;
         self.depth += 1;
         Ok(())

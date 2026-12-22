@@ -22,7 +22,8 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle,
+    GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
+    StrokeStyle,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -49,6 +50,8 @@ enum Op {
     },
     Push {
         blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
     },
@@ -134,8 +137,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, caps, dash, transform, paint, path,
             }),
-        2 => (blend(), 0.05f32..1.2, prop::option::of(path()))
-            .prop_map(|(blend, alpha, clip)| Op::Push { blend, alpha: alpha.min(1.0), clip }),
+        2 => (blend(), any::<(bool, bool)>(), 0.05f32..1.2, prop::option::of(path()))
+            .prop_map(|(blend, group, alpha, clip)| Op::Push { blend, group, alpha: alpha.min(1.0), clip }),
         2 => Just(Op::Pop),
         1 => (transform(), any::<bool>(), 0.1f32..1.0)
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
@@ -278,10 +281,24 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                             sb.stroke(&style, Affine::new(*transform), &paint, &build_path(path));
                     }
                 }
-                Op::Push { blend, alpha, clip } => {
+                Op::Push {
+                    blend,
+                    group,
+                    alpha,
+                    clip,
+                } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer(*blend, *alpha, Affine::IDENTITY, clip.as_ref())
+                        .push_layer_with(
+                            &LayerOptions {
+                                blend: *blend,
+                                alpha: *alpha,
+                                isolated: group.0,
+                                knockout: group.1,
+                            },
+                            Affine::IDENTITY,
+                            clip.as_ref(),
+                        )
                         .is_ok()
                     {
                         layers += 1;

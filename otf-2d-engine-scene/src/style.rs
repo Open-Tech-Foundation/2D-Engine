@@ -2,7 +2,7 @@
 //! the encoder. These are public API (Doc 02 §4, §5, §6); the arena records
 //! they encode into are not.
 
-use otf_2d_engine_color::{Cmyk, CmykConversion, Color, ProcessColor};
+use otf_2d_engine_color::{BlendMode, Cmyk, CmykConversion, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
 
 use crate::handles::{ImageRef, SpotRef, StopsRef, TransformRef, VariationsRef};
@@ -753,5 +753,63 @@ impl BoxShadow {
             }
             None => self.rect,
         }
+    }
+}
+
+/// How a layer composites as a group: PDF's transparency groups (D-104).
+///
+/// ```
+/// use otf_2d_engine_color::BlendMode;
+/// use otf_2d_engine_scene::LayerOptions;
+///
+/// let options = LayerOptions {
+///     blend: BlendMode::Multiply,
+///     isolated: true,
+///     ..LayerOptions::default()
+/// };
+/// assert_eq!(options.alpha, 1.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerOptions {
+    /// How the group's colour mixes with what is beneath it.
+    pub blend: BlendMode,
+    /// The group's constant opacity.
+    pub alpha: f32,
+    /// Blends inside see only the group's own content, as if it began on
+    /// nothing: PDF's `I`, CSS `isolation: isolate`. Otherwise they see
+    /// what is beneath the group too.
+    pub isolated: bool,
+    /// Each element inside — a draw, or a layer as a whole — replaces the
+    /// earlier ones where it lies instead of painting over them, and
+    /// composites with what was there before the group began: PDF's `K`.
+    /// How much it replaces is its shape: the coverage of its outline and
+    /// clip, whatever its colour's alpha. A shadow's blur and a colour
+    /// glyph's alpha count as shape.
+    pub knockout: bool,
+}
+
+impl Default for LayerOptions {
+    /// Source-over at full opacity, neither isolated nor knockout.
+    fn default() -> LayerOptions {
+        LayerOptions {
+            blend: BlendMode::SrcOver,
+            alpha: 1.0,
+            isolated: false,
+            knockout: false,
+        }
+    }
+}
+
+impl LayerOptions {
+    /// The flags a [`LayerDesc`](crate::LayerDesc) stores.
+    pub(crate) fn flags(&self) -> u32 {
+        let mut flags = 0;
+        if self.isolated {
+            flags |= crate::records::LAYER_ISOLATED;
+        }
+        if self.knockout {
+            flags |= crate::records::LAYER_KNOCKOUT;
+        }
+        flags
     }
 }

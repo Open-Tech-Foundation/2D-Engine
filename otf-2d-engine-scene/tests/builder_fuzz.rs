@@ -15,9 +15,9 @@ use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
-    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeId,
-    OverprintMode, Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene, SceneBuilder,
-    ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
+    NodeId, OverprintMode, Paint, PaintColor, ResolveParams, Resolver, Sampling, Scene,
+    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -64,6 +64,8 @@ enum Op {
     },
     PushLayer {
         blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         alpha: f32,
         transform: [f64; 6],
         clip: Option<PathSpec>,
@@ -286,12 +288,22 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
         ),
         Op::PushLayer {
             blend,
+            group,
             alpha,
             transform,
             clip,
         } => {
             let clip = clip.as_ref().map(build_path);
-            sb.push_layer(*blend, *alpha, Affine::new(*transform), clip.as_ref())
+            sb.push_layer_with(
+                &LayerOptions {
+                    blend: *blend,
+                    alpha: *alpha,
+                    isolated: group.0,
+                    knockout: group.1,
+                },
+                Affine::new(*transform),
+                clip.as_ref(),
+            )
         }
         Op::PopLayer => sb.pop_layer(),
         Op::Shadow {
@@ -469,12 +481,14 @@ fn arb_op() -> impl Strategy<Value = Op> {
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
         (
             blend(),
+            any::<(bool, bool)>(),
             arb_f32(),
             arb_affine(),
             prop::option::of(arb_path())
         )
-            .prop_map(|(blend, alpha, transform, clip)| Op::PushLayer {
+            .prop_map(|(blend, group, alpha, transform, clip)| Op::PushLayer {
                 blend,
+                group,
                 alpha,
                 transform,
                 clip

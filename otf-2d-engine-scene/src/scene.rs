@@ -34,8 +34,8 @@ use crate::records::{
 };
 use crate::style::FontIdentity;
 use crate::style::{
-    BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, OverprintMode,
-    Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, LayerOptions,
+    OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 use crate::vector::{GlyphRunView, PathView, StrokeView};
@@ -1288,15 +1288,34 @@ impl Scene {
         transform: TransformRef,
         clip: PathRef,
     ) -> u32 {
+        self.encode_push_layer_with(
+            &LayerOptions {
+                blend,
+                alpha,
+                ..LayerOptions::default()
+            },
+            transform,
+            clip,
+        )
+    }
+
+    /// The same, with every option a layer has.
+    pub fn encode_push_layer_with(
+        &mut self,
+        options: &LayerOptions,
+        transform: TransformRef,
+        clip: PathRef,
+    ) -> u32 {
         let push_tag = self.tags.len() as u32;
         let layer = self.layers.len() as u32;
         self.layers.push(LayerDesc {
-            blend: blend as u32,
-            alpha,
+            blend: options.blend as u32,
+            alpha: options.alpha,
             clip_path: clip.index(),
             transform: transform.index(),
             push_tag,
             pop_tag: NO_REF,
+            flags: options.flags(),
         });
         self.tags.push(DrawTag {
             kind: DrawKind::PushLayer.to_u8(),

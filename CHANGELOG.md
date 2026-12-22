@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Group::blend`, in both blend spaces and both pipelines, and match
   Chrome within 2 codes. A blend sees everything beneath it, through the
   layers around it. The SVG writer writes `mix-blend-mode`.
+- Isolated and knockout groups (D-104), as PDF defines them:
+  `SceneBuilder::push_layer_with(&LayerOptions { blend, alpha, isolated,
+  knockout }, ..)`. Rendered by the CPU backend and checked against
+  Ghostscript. The SVG writer writes `isolation:isolate`, and refuses a
+  knockout group that painting over would not reproduce
+  (`Unsupported::Knockout`). `ResolvedLayer` and `DrawItem::BeginLayer`
+  carry both flags.
 - `-color`: `BlendMode::{ALL, from_u32, css_name, mix, over_backdrop}` and
   `blend_premul`. `-raster`: `composite_group`, `GroupComposite`,
   `decode_premul`, `TargetMut::{row, pixel_at}`. `-scene`:
@@ -27,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** the scene byte format is version 7. A layer with an unknown
-  blend mode is refused rather than read as source-over.
+  blend mode is refused rather than read as source-over. `LayerDesc` has a
+  `flags` field.
 - **Breaking:** `-svg`'s `Unsupported::BlendMode` is gone; blend modes are
   written. `Unsupported::BlendThroughGroup` refuses a blend that reaches
   through a group SVG would isolate.

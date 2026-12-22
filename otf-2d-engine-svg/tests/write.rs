@@ -7,8 +7,8 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
     Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder,
-    SceneUnit, StrokeStyle,
+    GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor, Sampling, Scene,
+    SceneBuilder, SceneUnit, StrokeStyle,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -89,6 +89,91 @@ fn a_blend_through_a_group_svg_isolates_is_refused() {
     for outer in [(plain, 0.5), (screen, 1.0)] {
         let nested = layers(&[outer, (plain, 1.0), (screen, 1.0)]);
         assert_eq!(refused(write(&nested)), Unsupported::BlendThroughGroup);
+    }
+}
+
+fn grouped(options: LayerOptions, inside: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
+    scene(|sb| {
+        sb.push_layer_with(&options, Affine::IDENTITY, None)
+            .unwrap();
+        inside(sb);
+        sb.pop_layer().unwrap();
+    })
+}
+
+fn blend_square(sb: &mut SceneBuilder<'_>, mode: BlendMode, alpha: u8) {
+    sb.push_layer(mode, 1.0, Affine::IDENTITY, None).unwrap();
+    fill_square(sb, alpha);
+    sb.pop_layer().unwrap();
+}
+
+fn fill_square(sb: &mut SceneBuilder<'_>, alpha: u8) {
+    let paint = Paint::Solid(Color::from_srgb8(9, 90, 200, alpha).into());
+    sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+        .unwrap();
+}
+
+#[test]
+fn an_isolated_group_is_isolation_isolate() {
+    let isolated = LayerOptions {
+        isolated: true,
+        ..LayerOptions::default()
+    };
+    let svg = write(&grouped(isolated, |sb| fill_square(sb, 255))).unwrap();
+    assert!(svg.contains("<g style=\"isolation:isolate\">"), "{svg}");
+    // SVG isolates it as the scene does, so a blend inside is exact.
+    let both = LayerOptions {
+        alpha: 0.5,
+        blend: BlendMode::Darken,
+        ..isolated
+    };
+    let svg = write(&grouped(both, |sb| {
+        blend_square(sb, BlendMode::Screen, 255)
+    }))
+    .unwrap();
+    assert!(
+        svg.contains("style=\"mix-blend-mode:darken;isolation:isolate\""),
+        "{svg}"
+    );
+}
+
+#[test]
+fn a_knockout_group_is_written_only_when_painting_over_is_the_same() {
+    let knockout = LayerOptions {
+        knockout: true,
+        ..LayerOptions::default()
+    };
+    type Draw = fn(&mut SceneBuilder<'_>);
+    let written: [Draw; 3] = [
+        // One element, whatever it is.
+        |sb| fill_square(sb, 90),
+        |sb| {
+            blend_square(sb, BlendMode::Screen, 90);
+            fill_square(sb, 255);
+        },
+        |_| {},
+    ];
+    for draw in written {
+        write(&grouped(knockout, draw)).expect("the same as an ordinary group");
+    }
+    let refused_ones: [Draw; 3] = [
+        |sb| {
+            fill_square(sb, 255);
+            fill_square(sb, 254);
+        },
+        |sb| {
+            fill_square(sb, 255);
+            blend_square(sb, BlendMode::SrcOver, 255);
+        },
+        |sb| {
+            fill_square(sb, 255);
+            sb.draw_image(ImageRef::new(0), Affine::IDENTITY, Sampling::Bilinear, 1.0)
+                .unwrap();
+        },
+    ];
+    for draw in refused_ones {
+        let svg = write(&grouped(knockout, draw));
+        assert_eq!(refused(svg), Unsupported::Knockout);
     }
 }
 

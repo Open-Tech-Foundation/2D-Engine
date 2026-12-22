@@ -437,6 +437,14 @@ impl<'a> SceneBuilder<'a> {
         clip:      Option<&Path>,
     ) -> Result<(), EncodeError>;
 
+    /// The same with every option: an isolated or a knockout group (D-104).
+    pub fn push_layer_with(
+        &mut self,
+        options:   &LayerOptions,
+        transform: Affine,
+        clip:      Option<&Path>,
+    ) -> Result<(), EncodeError>;
+
     pub fn pop_layer(&mut self) -> Result<(), EncodeError>;
 
     // ---- Content tags (D-65) ----
@@ -812,7 +820,7 @@ pub enum DrawItem<'a> {
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
     Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, clip: ClipView<'a>, bounds: Rect },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
     EndTag,
@@ -821,7 +829,7 @@ pub enum DrawItem<'a> {
 
 - `PathView` yields `PathEl`s with cubics and quads intact (`elements()`), its recognised `shape()` and `bounds()`, and `to_path()`, which rebuilds the shape exactly.
 - `ClipView` yields the clips in effect as `ClipElement`s, outermost first: `Rect(Rect)` for a rectangular clip under scale and translation (device space), otherwise `Path { path, transform }`. `own()` is the clip the innermost layer adds itself — what a writer pairs with a `BeginLayer`.
-- `BeginLayer::mixes` says a layer inside this one blends with what is beneath both (D-103), for formats whose groups are always isolated.
+- `BeginLayer::mixes` says a layer inside this one blends past its own edge, with no isolated layer between (D-103). A format whose groups are always isolated cannot express such a layer unless it is `isolated` itself.
 - `StrokeView` gives width, join, caps, and the dash pattern and offset as given.
 - `GlyphRunView` gives font, size, glyphs, options, and `text() -> Option<SourceText>`.
 - Paints carry `PaintColor`, so CMYK and spot colours arrive as given (D-64).

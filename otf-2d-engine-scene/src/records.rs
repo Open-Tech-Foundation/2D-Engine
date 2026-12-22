@@ -381,7 +381,7 @@ pub struct GlyphRec {
     pub y: f32,
 }
 
-/// One layer boundary. 24 bytes.
+/// One layer boundary. 28 bytes.
 ///
 /// A push and its pop share a record; `pop_tag` is filled in when the pop is
 /// encoded, which is what lets stage 2 resolve layer extents without walking
@@ -401,7 +401,14 @@ pub struct LayerDesc {
     pub push_tag: u32,
     /// Index of the `PopLayer` tag that closed it, or `NO_REF` while open.
     pub pop_tag: u32,
+    /// [`LAYER_ISOLATED`] and [`LAYER_KNOCKOUT`].
+    pub flags: u32,
 }
+
+/// Bit 0 of [`LayerDesc::flags`]: an isolated group.
+pub const LAYER_ISOLATED: u32 = 1 << 0;
+/// Bit 1 of [`LayerDesc::flags`]: a knockout group.
+pub const LAYER_KNOCKOUT: u32 = 1 << 1;
 
 /// One reusable subtree (Doc 03 §3).
 ///
@@ -441,7 +448,7 @@ mod tests {
         assert_eq!(size_of::<StrokeDesc>(), 32);
         assert_eq!(size_of::<GlyphRunDesc>(), 56);
         assert_eq!(size_of::<GlyphRec>(), 12);
-        assert_eq!(size_of::<LayerDesc>(), 24);
+        assert_eq!(size_of::<LayerDesc>(), 28);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
         assert_eq!(size_of::<ShadowDesc>(), 104);

@@ -13,6 +13,10 @@ pub enum Unsupported {
     /// layer that blends with what is beneath both. SVG isolates such a
     /// group, so the inner blend would stop at it.
     BlendThroughGroup,
+    /// A knockout layer (D-104) where something translucent, an image or a
+    /// layer lies among its elements after the first: SVG has no knockout
+    /// groups, and painting over would show what the element should replace.
+    Knockout,
     /// Overprint (D-76) is a print setting with no SVG form.
     Overprint,
     /// A fill or stroke painted with an image (`Paint::Image`).
@@ -47,6 +51,7 @@ impl fmt::Display for Unsupported {
             Self::BlendThroughGroup => {
                 f.write_str("a blend mode reaching through a group SVG isolates")
             }
+            Self::Knockout => f.write_str("a knockout group with a translucent element"),
             Self::Overprint => f.write_str("overprint"),
             Self::ImagePaint => f.write_str("a path painted with an image"),
             Self::MixedCaps => f.write_str("a stroke with different start and end caps"),

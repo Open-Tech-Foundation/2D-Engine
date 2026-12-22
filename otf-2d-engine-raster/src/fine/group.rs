@@ -1,5 +1,5 @@
 //! Compositing a finished layer onto what is beneath it when source-over is
-//! not enough: with a blend mode (D-103).
+//! not enough: with a blend mode (D-103), or into a knockout group (D-104).
 //!
 //! One scalar `f32` implementation for both pipelines and every kernel
 //! choice, so I-5 holds by construction. A pixel is a function of the
@@ -24,6 +24,11 @@ pub struct GroupComposite<'a> {
     /// under a layer whose buffer the target is, when the layer is not
     /// isolated from them. `None` when the target holds all there is.
     pub beneath: Option<&'a dyn Fn(u32, u32) -> [f32; 4]>,
+    /// The layer's shape, when `target` is a knockout group's buffer: as
+    /// many pixels as the layer, whose alpha is how much of each the layer
+    /// lies on, whatever its opacity. The layer then replaces that much of
+    /// what the target holds, and mixes with `beneath` alone.
+    pub shape: Option<&'a [u8]>,
 }
 
 impl core::fmt::Debug for GroupComposite<'_> {
@@ -32,6 +37,7 @@ impl core::fmt::Debug for GroupComposite<'_> {
             .field("blend", &self.blend)
             .field("alpha", &self.alpha)
             .field("beneath", &self.beneath.is_some())
+            .field("shape", &self.shape.is_some())
             .finish()
     }
 }
@@ -53,10 +59,15 @@ pub fn composite_group(
     how: &GroupComposite<'_>,
     tables: &FineTables,
 ) -> usize {
-    if how.alpha.is_nan() || how.alpha <= 0.0 {
+    // Written so NaN becomes 0. A layer faded to nothing still knocks out.
+    let alpha = if how.alpha > 0.0 {
+        how.alpha.min(1.0)
+    } else {
+        0.0
+    };
+    if alpha == 0.0 && how.shape.is_none() {
         return 0;
     }
-    let alpha = how.alpha.min(1.0);
     let format = target.format();
     let size = format.bytes_per_pixel();
     let window = Window::of(target);
@@ -83,18 +94,41 @@ pub fn composite_group(
         let pairs = source
             .chunks_exact(size)
             .zip(destination.chunks_exact_mut(size));
+        let mut shape = how
+            .shape
+            .and_then(|shape| shape.get(start..start + columns * size))
+            .map(|row| row.chunks_exact(size));
         for (index, (source, pixel)) in pairs.enumerate() {
-            if source.iter().all(|&byte| byte == 0) {
+            let shape = shape.as_mut().and_then(Iterator::next);
+            let blank = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0);
+            if blank(source) && shape.is_none_or(blank) {
                 continue;
             }
             let source = decode_premul(source, format, tables).map(|v| v * alpha);
             let under = decode_premul(pixel, format, tables);
-            let backdrop = match how.beneath {
-                Some(beneath) => src_over_premul(under, beneath(first + index as u32, surface_y)),
-                None => under,
+            // What is beneath matters only to a blend.
+            let beneath = match how.beneath {
+                Some(beneath) if how.blend != BlendMode::SrcOver => {
+                    beneath(first + index as u32, surface_y)
+                }
+                _ => [0.0; 4],
             };
-            let source = how.blend.over_backdrop(source, backdrop);
-            encode_premul(pixel, src_over_premul(source, under), format, tables);
+            let out = match shape {
+                None => {
+                    let source = how
+                        .blend
+                        .over_backdrop(source, src_over_premul(under, beneath));
+                    src_over_premul(source, under)
+                }
+                Some(shape) => {
+                    // The shape covers at least what the opacity shows;
+                    // rounding must not say otherwise.
+                    let shape = decode_premul(shape, format, tables)[3].max(source[3]);
+                    let source = how.blend.over_backdrop(source, beneath);
+                    core::array::from_fn(|c| source[c] + under[c] * (1.0 - shape))
+                }
+            };
+            encode_premul(pixel, out, format, tables);
             composited += 1;
         }
     }

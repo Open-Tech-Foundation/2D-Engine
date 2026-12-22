@@ -431,7 +431,12 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
                     }
                 }
                 DrawItem::BeginLayer {
-                    blend, alpha, clip, ..
+                    blend,
+                    alpha,
+                    isolated,
+                    knockout,
+                    clip,
+                    ..
                 } => {
                     let (transform, path) = match clip.own() {
                         None => (Affine::IDENTITY, None),
@@ -443,7 +448,13 @@ pub fn outlined(scene: &Scene, fonts: &[Font]) -> Scene {
                             (transform, Some(path.to_path()))
                         }
                     };
-                    sb.push_layer(blend, alpha, transform, path.as_ref())
+                    let options = otf_2d_engine_scene::LayerOptions {
+                        blend,
+                        alpha,
+                        isolated,
+                        knockout,
+                    };
+                    sb.push_layer_with(&options, transform, path.as_ref())
                         .expect("layer");
                 }
                 DrawItem::EndLayer { .. } => sb.pop_layer().expect("pop"),

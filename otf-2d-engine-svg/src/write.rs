@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size};
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef, Join,
-    Paint, PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling, Scene,
-    SceneUnit, StrokeView, VectorBackend, VectorParams,
+    BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef,
+    Items, Join, Paint, PaintColor, PathView, ResolveParams, ResolvedScene, Resolver, Sampling,
+    Scene, SceneUnit, StrokeView, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -155,8 +155,9 @@ impl VectorBackend for SvgWriter<'_> {
             faces: Vec::new(),
             item: 0,
         };
-        for item in resolved.items() {
-            doc.item(item)?;
+        let mut items = resolved.items();
+        while let Some(item) = items.next() {
+            doc.item(item, &items)?;
             doc.item += 1;
         }
 
@@ -187,6 +188,47 @@ impl VectorBackend for SvgWriter<'_> {
         sink.push_str("</svg>\n");
         Ok(())
     }
+}
+
+/// Whether a knockout layer, whose content is what `items` gives next,
+/// looks the same as an ordinary one: when every element after the first is
+/// opaque wherever it lies, painting over is replacing. Elements that are
+/// layers, and images, whose alpha the scene does not know, are only ever
+/// first.
+fn paints_over_exactly(resolved: &ResolvedScene<'_>, items: Items<'_>) -> bool {
+    let opaque = |paint: &Paint| match *paint {
+        Paint::Solid(_) => paint.is_opaque(),
+        Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => resolved
+            .stops(stops)
+            .all(|stop| Paint::Solid(stop.color).is_opaque()),
+        _ => false,
+    };
+    let (mut depth, mut elements) = (0usize, 0usize);
+    for item in items {
+        let layer = matches!(item, DrawItem::BeginLayer { .. });
+        match &item {
+            DrawItem::EndLayer { .. } if depth == 0 => return true,
+            DrawItem::EndLayer { .. } => depth -= 1,
+            DrawItem::BeginTag { .. } | DrawItem::EndTag => {}
+            _ => {
+                if depth == 0 {
+                    elements += 1;
+                    let plain = match &item {
+                        DrawItem::Fill { paint, .. }
+                        | DrawItem::Stroke { paint, .. }
+                        | DrawItem::Glyphs { paint, .. }
+                        | DrawItem::Shadow { paint, .. } => opaque(paint),
+                        _ => false,
+                    };
+                    if elements > 1 && !plain {
+                        return false;
+                    }
+                }
+                depth += usize::from(layer);
+            }
+        }
+    }
+    true
 }
 
 /// Every content tag's ID, checked: an XML name, and used once.
@@ -240,7 +282,8 @@ impl Document<'_, '_> {
         }
     }
 
-    fn item(&mut self, item: DrawItem<'_>) -> Result<(), SvgError> {
+    /// Writes `item`; `rest` gives the items after it.
+    fn item(&mut self, item: DrawItem<'_>, rest: &Items<'_>) -> Result<(), SvgError> {
         match item {
             DrawItem::Fill {
                 rule,
@@ -364,8 +407,13 @@ impl Document<'_, '_> {
                 alpha,
                 clip,
                 mixes,
+                isolated,
+                knockout,
                 ..
             } => {
+                if knockout && !paints_over_exactly(self.resolved, rest.clone()) {
+                    return Err(self.refuse(Unsupported::Knockout));
+                }
                 if !alpha.is_finite() {
                     return Err(self.refuse(Unsupported::NonFinite));
                 }
@@ -378,11 +426,22 @@ impl Document<'_, '_> {
                 }
                 // SVG isolates a group with any of these from what is
                 // beneath it, so a blend inside would stop at the group.
-                if mixes && (!attrs.is_empty() || blend != BlendMode::SrcOver) {
+                let closes = !attrs.is_empty() || blend != BlendMode::SrcOver;
+                if mixes && !isolated && closes {
                     return Err(self.refuse(Unsupported::BlendThroughGroup));
                 }
+                let mut style = String::new();
                 if blend != BlendMode::SrcOver {
-                    let _ = write!(attrs, " style=\"mix-blend-mode:{}\"", blend.css_name());
+                    let _ = write!(style, "mix-blend-mode:{}", blend.css_name());
+                }
+                if isolated {
+                    if !style.is_empty() {
+                        style.push(';');
+                    }
+                    style.push_str("isolation:isolate");
+                }
+                if !style.is_empty() {
+                    let _ = write!(attrs, " style=\"{style}\"");
                 }
                 let _ = writeln!(self.body, "<g{attrs}>");
             }

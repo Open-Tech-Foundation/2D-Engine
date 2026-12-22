@@ -543,9 +543,13 @@ pub enum DrawItem<'a> {
         blend: BlendMode,
         /// Group opacity.
         alpha: f32,
-        /// Whether something inside blends with what is beneath this layer
+        /// Whether something inside blends past its own layer
         /// ([`ResolvedLayer::mixes`](crate::ResolvedLayer::mixes)).
         mixes: bool,
+        /// Blends inside see only this layer's content (D-104).
+        isolated: bool,
+        /// Elements inside replace each other rather than overlap (D-104).
+        knockout: bool,
         /// The clips in effect inside the layer, its own last
         /// ([`ClipView::own`]).
         clip: ClipView<'a>,
@@ -677,6 +681,8 @@ impl<'a> Items<'a> {
                     blend: resolved.blend,
                     alpha: resolved.alpha,
                     mixes: resolved.mixes,
+                    isolated: resolved.isolated,
+                    knockout: resolved.knockout,
                     clip: self.clip(),
                     bounds: resolved.bounds,
                 }

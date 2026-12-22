@@ -35,7 +35,7 @@ use otf_2d_engine_color::BlendMode;
 use otf_2d_engine_geom::{Affine, Rect};
 
 use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, ShadowRef, StrokeRef};
-use crate::records::{DrawKind, FLAG_EVEN_ODD};
+use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
 use crate::scene::Scene;
 use crate::style::{Cap, FillRule, Sampling};
 
@@ -129,11 +129,16 @@ pub struct ResolvedLayer {
     /// The layer's own clip path, or `PathRef::NONE`; its transform is the
     /// `BeginLayer` draw's.
     pub clip_path: PathRef,
-    /// Whether something inside blends, with a mode other than source-over,
-    /// with what lies beneath this layer (D-103): a layer inside it, at any
-    /// depth. A front-end whose groups are always isolated from what is
-    /// beneath them cannot express such a layer as one.
+    /// Whether a layer inside, at any depth, blends with a mode other than
+    /// source-over and no isolated layer between the two stops it there
+    /// (D-103). Unless this layer is isolated itself, that blend sees what
+    /// is beneath it; a front-end whose groups are always isolated cannot
+    /// express such a layer as one.
     pub mixes: bool,
+    /// Blends inside see only this layer's content (D-104).
+    pub isolated: bool,
+    /// Elements inside replace each other rather than overlap (D-104).
+    pub knockout: bool,
 }
 
 /// A fully collapsed clip.
@@ -506,10 +511,14 @@ impl Resolver {
 
         let blend = blend_from_u32(desc.blend);
         if blend != BlendMode::SrcOver {
-            // Every layer open around it: what it blends with reaches past
-            // each of them.
-            for open in &self.stack {
-                self.layers[open.layer as usize].mixes = true;
+            // Every layer open around it, out to the first isolated one:
+            // what it blends with reaches past each of the others.
+            for open in self.stack.iter().rev() {
+                let around = &mut self.layers[open.layer as usize];
+                around.mixes = true;
+                if around.isolated {
+                    break;
+                }
             }
         }
 
@@ -524,6 +533,8 @@ impl Resolver {
             clip_path: PathRef::new(desc.clip_path),
             blend,
             mixes: false,
+            isolated: desc.flags & LAYER_ISOLATED != 0,
+            knockout: desc.flags & LAYER_KNOCKOUT != 0,
             alpha: desc.alpha,
             clip,
             bounds: Rect::NOTHING,

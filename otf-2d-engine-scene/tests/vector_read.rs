@@ -8,9 +8,9 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, PathEl, PathShape, Point, Rect, Size, Vec2};
 use otf_2d_engine_scene::{
     Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, Extend, FillRule,
-    FontRef, Glyph, GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, ResolveParams,
-    ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
-    UnitRequired, VectorBackend, VectorParams,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor,
+    ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
+    StrokeStyle, UnitRequired, VectorBackend, VectorParams,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use proptest::prelude::*;
@@ -658,6 +658,8 @@ enum Op {
     },
     PushLayer {
         blend: BlendMode,
+        /// Isolated, knockout (D-104).
+        group: (bool, bool),
         clip: u8,
         alpha: f32,
     },
@@ -695,11 +697,14 @@ fn arb_op() -> impl Strategy<Value = Op> {
         }),
         (1u8..5, any::<bool>()).prop_map(|(count, text)| Op::Glyphs { count, text }),
         (0.0f32..=1.0).prop_map(|alpha| Op::Image { alpha }),
-        (blend(), 0u8..4, 0.0f32..=1.0).prop_map(|(blend, clip, alpha)| Op::PushLayer {
-            blend,
-            clip,
-            alpha
-        }),
+        (blend(), any::<(bool, bool)>(), 0u8..4, 0.0f32..=1.0).prop_map(
+            |(blend, group, clip, alpha)| Op::PushLayer {
+                blend,
+                group,
+                clip,
+                alpha
+            }
+        ),
         Just(Op::PopLayer),
         (any::<bool>(), any::<bool>()).prop_map(|(role, alt)| Op::PushTag { role, alt }),
         Just(Op::PopTag),
@@ -814,7 +819,12 @@ fn build_random(ops: &[Op]) -> Scene {
                     Sampling::Bilinear,
                     alpha,
                 ),
-                Op::PushLayer { blend, clip, alpha } => {
+                Op::PushLayer {
+                    blend,
+                    group,
+                    clip,
+                    alpha,
+                } => {
                     let disc = PathBuilder::new().circle(Point::new(5.0, 5.0), 9.0).build();
                     let rect = square(-5.0, -5.0, 30.0, 25.0);
                     let (transform, path) = match clip {
@@ -823,7 +833,16 @@ fn build_random(ops: &[Op]) -> Scene {
                         2 => (Affine::rotate(0.5), Some(&rect)),
                         _ => (Affine::IDENTITY, Some(&disc)),
                     };
-                    sb.push_layer(blend, alpha, transform, path)
+                    sb.push_layer_with(
+                        &LayerOptions {
+                            blend,
+                            alpha,
+                            isolated: group.0,
+                            knockout: group.1,
+                        },
+                        transform,
+                        path,
+                    )
                 }
                 Op::PopLayer => sb.pop_layer(),
                 Op::PushTag { role, alt } => {

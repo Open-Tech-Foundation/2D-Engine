@@ -21,8 +21,9 @@ use otf_2d_engine_raster::{
 };
 use otf_2d_engine_scene::{
     BoxShadow, Cap, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedScene,
-    Sampling, Scene, StrokeDesc, TransformRef, color_from_record, color_space_from_u32,
+    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PathRef, ResolvedDraw, ResolvedKind, ResolvedLayer,
+    ResolvedScene, Sampling, Scene, StrokeDesc, TransformRef, color_from_record,
+    color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -60,6 +61,9 @@ pub struct CpuBackend {
     /// Which resolved clip `mask` holds this frame, so consecutive draws
     /// under one clip rasterize it once.
     mask_clip: Option<u32>,
+    /// Draws give their shape, not their colour: every paint is opaque
+    /// (D-104). Set only inside `draw_shape`.
+    shape: bool,
     /// Buffers for layers with group opacity (T3.7). Boxed for the reason
     /// `mask` is: it keeps the hot workspaces where they were.
     layers: alloc::boxed::Box<LayerStack>,
@@ -88,6 +92,7 @@ impl CpuBackend {
             shadows: alloc::boxed::Box::default(),
             mask: alloc::boxed::Box::default(),
             mask_clip: None,
+            shape: false,
             layers: alloc::boxed::Box::default(),
             text: alloc::boxed::Box::default(),
         }
@@ -204,12 +209,17 @@ impl CpuBackend {
                         .saturating_add(desc.draw_len as usize)
                         .max(index);
                     let alpha = desc.alpha;
-                    if alpha.is_nan() || alpha <= 0.0 {
+                    // One element of a knockout group (D-104): it needs a
+                    // buffer whatever it is, and takes the place of what
+                    // was drawn before it even when it does not show.
+                    let element = layers.open.last().is_some_and(|open| open.knockout);
+                    if (alpha.is_nan() || alpha <= 0.0) && !element {
                         // Faded to nothing: nothing inside can show.
                         index = past;
                         continue;
                     }
-                    if alpha >= 1.0 && desc.blend == BlendMode::SrcOver {
+                    let grouped = element || desc.knockout || (desc.isolated && desc.mixes);
+                    if alpha >= 1.0 && desc.blend == BlendMode::SrcOver && !grouped {
                         // Source-over at full opacity composites exactly as
                         // its draws would on their own: no buffer (D-86).
                         continue;
@@ -238,13 +248,27 @@ impl CpuBackend {
                         layer,
                         Frame::of(region),
                         Frame::of(buffer),
-                        (alpha, desc.blend),
+                        Group::of(desc),
                         target.format(),
                     );
                     self.mask_clip = None;
                 }
                 ResolvedKind::EndLayer { layer } => {
                     if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        let outer = layers.open.len().checked_sub(2);
+                        if outer.is_some_and(|outer| layers.open[outer].knockout) {
+                            let inside = resolved.layers().get(layer as usize).and_then(|desc| {
+                                let first = desc.first_draw as usize + 1;
+                                draws.get(first..index - 1)
+                            });
+                            self.draw_shape(
+                                resolved,
+                                inside.unwrap_or(&[]),
+                                &mut layers,
+                                params,
+                                simd,
+                            );
+                        }
                         stats.alpha_pixels += layers.close_layer(target, &self.tables);
                         stats.layers_composited += 1;
                         self.mask_clip = None;
@@ -277,6 +301,36 @@ impl CpuBackend {
                         None => {
                             self.render_draw(resolved, draw, target, surface, params, simd, stats)
                         }
+                        Some(open) if open.knockout => {
+                            // A draw is an element of its own (D-104).
+                            let margin = params.tolerance.max(0.0) + 1.0;
+                            let bounds = draw.bounds.inflate(margin);
+                            let buffer = pixel_bounds(open.buffer.rect().intersect(bounds));
+                            if buffer.is_empty() {
+                                stats.draws_culled += 1;
+                                continue;
+                            }
+                            layers.open_layer(
+                                u32::MAX,
+                                open.frame,
+                                Frame::of(buffer),
+                                Group::PLAIN,
+                                open.format,
+                            );
+                            let element = layers.open[layers.open.len() - 1];
+                            self.render_draw(
+                                resolved,
+                                draw,
+                                &mut element.target(&mut layers.buffers),
+                                element.frame,
+                                params,
+                                simd,
+                                stats,
+                            );
+                            let only = core::slice::from_ref(draw);
+                            self.draw_shape(resolved, only, &mut layers, params, simd);
+                            stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                        }
                         Some(open) => {
                             let mut buffer = open.target(&mut layers.buffers);
                             self.render_draw(
@@ -294,6 +348,49 @@ impl CpuBackend {
             }
         }
         *self.layers = layers;
+    }
+
+    /// Draws the shape of `draws` — how much of each pixel they lie on,
+    /// whatever their opacity — into the buffer above the innermost open
+    /// layer's, for [`LayerStack::close_layer`] to knock out by (D-104).
+    /// The union of what each covers: every paint opaque, layers and their
+    /// opacities ignored.
+    fn draw_shape(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        draws: &[ResolvedDraw],
+        layers: &mut LayerStack,
+        params: &RenderParams<'_>,
+        simd: Simd,
+    ) {
+        let Some(element) = layers.open.last().copied() else {
+            return;
+        };
+        let slot = element.slot + 1;
+        layers.clear_buffer(slot, element.len());
+        // Not draws of the scene: they are not counted again.
+        let mut stats = RenderStats::default();
+        self.shape = true;
+        // A mask built for a layer inside is not in this frame's pixels.
+        self.mask_clip = None;
+        for draw in draws {
+            if !matches!(
+                draw.kind,
+                ResolvedKind::BeginLayer { .. } | ResolvedKind::EndLayer { .. }
+            ) {
+                let mut target = element.target_in(&mut layers.buffers[slot]);
+                self.render_draw(
+                    resolved,
+                    draw,
+                    &mut target,
+                    element.frame,
+                    params,
+                    simd,
+                    &mut stats,
+                );
+            }
+        }
+        self.shape = false;
     }
 
     /// Stages 3 to 6 for one draw, rasterized in `frame`'s pixels — the
@@ -434,6 +531,11 @@ impl CpuBackend {
                 },
                 1.0,
             ),
+        };
+        let (paint, alpha) = if self.shape {
+            (DrawPaint::Solid(Color::WHITE), 1.0)
+        } else {
+            (paint, alpha)
         };
         let coverage = self.text.coverage(
             scene,
@@ -623,12 +725,14 @@ impl CpuBackend {
         // A shadow's paint is its solid colour, scaled by the shadow.
         let paint = match (outline, paint) {
             (Outline::Shadow(shadow), DrawPaint::Solid(color)) => {
+                let color = if self.shape { Color::WHITE } else { color };
                 DrawPaint::Shadow { shadow, color }
             }
             (Outline::Shadow(_), _) => {
                 stats.draws_skipped += 1;
                 return;
             }
+            _ if self.shape => DrawPaint::Solid(Color::WHITE),
             (_, paint) => paint,
         };
 
@@ -905,6 +1009,34 @@ impl Frame {
     }
 }
 
+/// What a layer does as a group (D-103, D-104).
+#[derive(Debug, Clone, Copy)]
+struct Group {
+    alpha: f32,
+    blend: BlendMode,
+    isolated: bool,
+    knockout: bool,
+}
+
+impl Group {
+    /// Source-over at full opacity.
+    const PLAIN: Group = Group {
+        alpha: 1.0,
+        blend: BlendMode::SrcOver,
+        isolated: false,
+        knockout: false,
+    };
+
+    fn of(layer: &ResolvedLayer) -> Group {
+        Group {
+            alpha: layer.alpha,
+            blend: layer.blend,
+            isolated: layer.isolated,
+            knockout: layer.knockout,
+        }
+    }
+}
+
 /// A layer being drawn into its buffer.
 #[derive(Debug, Clone, Copy)]
 struct OpenLayer {
@@ -919,6 +1051,9 @@ struct OpenLayer {
     alpha: f32,
     /// How it composites onto its parent (D-103).
     blend: BlendMode,
+    /// Blends inside stop at it, and elements inside knock out (D-104).
+    isolated: bool,
+    knockout: bool,
     /// Which of the stack's buffers it draws into.
     slot: usize,
     /// The destination's format, which the buffer shares: 8-bit or float.
@@ -971,26 +1106,33 @@ impl LayerStack {
         layer: u32,
         frame: Frame,
         buffer: Frame,
-        (alpha, blend): (f32, BlendMode),
+        group: Group,
         format: PixelFormat,
     ) {
         let slot = self.open.len();
-        if self.buffers.len() <= slot {
-            self.buffers.push(Vec::new());
-        }
         let open = OpenLayer {
             layer,
             frame,
             buffer,
-            alpha,
-            blend,
+            alpha: group.alpha,
+            blend: group.blend,
+            isolated: group.isolated,
+            knockout: group.knockout,
             slot,
             format,
         };
+        self.clear_buffer(slot, open.len());
+        self.open.push(open);
+    }
+
+    /// Makes `buffers[slot]` `len` transparent bytes.
+    fn clear_buffer(&mut self, slot: usize, len: usize) {
+        while self.buffers.len() <= slot {
+            self.buffers.push(Vec::new());
+        }
         let buffer = &mut self.buffers[slot];
         buffer.clear();
-        buffer.resize(open.len(), 0);
-        self.open.push(open);
+        buffer.resize(len, 0);
     }
 
     /// Closes the innermost layer, compositing it onto its parent's buffer
@@ -1009,13 +1151,19 @@ impl LayerStack {
                 composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
             }
         };
-        if child.blend != BlendMode::SrcOver {
+        let knocks_out = self.open.last().is_some_and(|parent| parent.knockout);
+        if child.blend != BlendMode::SrcOver || knocks_out {
+            // Drawn by `draw_shape` just before.
+            let shape = knocks_out
+                .then(|| above.get(1).and_then(|shape| shape.get(..child.len())))
+                .flatten();
             let how = |beneath| GroupComposite {
                 blend: child.blend,
                 alpha: child.alpha,
                 beneath,
+                shape,
             };
-            return match self.open.split_last() {
+            return match self.open.last() {
                 None => composite_group(
                     target,
                     child.buffer.x,
@@ -1026,25 +1174,12 @@ impl LayerStack {
                     &how(None),
                     tables,
                 ),
-                Some((parent, around)) => {
-                    // The parent's own buffer starts empty, but the layer
-                    // blends with everything painted before it: the
-                    // parent's pixels over those of every layer around it,
-                    // over the target's.
+                Some(parent) => {
                     let (outer, own) = below.split_at_mut(parent.slot);
-                    let (outer, target) = (&*outer, &*target);
+                    let (outer, target, open) = (&*outer, &*target, &self.open[..]);
                     let beneath = |x: u32, y: u32| {
                         let (x, y) = (x + parent.frame.x, y + parent.frame.y);
-                        let mut color = target
-                            .pixel_at(x, y)
-                            .map_or([0.0; 4], |p| decode_premul(p, target.format(), tables));
-                        for layer in around {
-                            if let Some(over) = layer.pixel_at(outer, x, y) {
-                                let over = decode_premul(over, layer.format, tables);
-                                color = src_over_premul(over, color);
-                            }
-                        }
-                        color
+                        beneath_innermost(open, outer, target, tables, x, y)
                     };
                     composite_group(
                         &mut parent.target_in(&mut own[0]),
@@ -1080,6 +1215,36 @@ impl LayerStack {
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
     }
+}
+
+/// What was at surface pixel `(x, y)` when the innermost of `open` began,
+/// as a blend inside it sees it: the pixels of every layer around it over
+/// the target's. An isolated layer began on nothing (D-104), and an element
+/// of a knockout group on what the group itself began on.
+fn beneath_innermost(
+    open: &[OpenLayer],
+    buffers: &[Vec<u8>],
+    target: &TargetMut<'_>,
+    tables: &FineTables,
+    x: u32,
+    y: u32,
+) -> [f32; 4] {
+    let (first, mut color) = match open.iter().rposition(|layer| layer.isolated) {
+        Some(isolated) => (isolated, [0.0; 4]),
+        None => (
+            0,
+            target
+                .pixel_at(x, y)
+                .map_or([0.0; 4], |p| decode_premul(p, target.format(), tables)),
+        ),
+    };
+    let around = open.split_last().map_or(open, |(_, around)| around);
+    for layer in around.iter().skip(first).filter(|layer| !layer.knockout) {
+        if let Some(over) = layer.pixel_at(buffers, x, y) {
+            color = src_over_premul(decode_premul(over, layer.format, tables), color);
+        }
+    }
+    color
 }
 
 /// What a draw's coverage is the fill of.
