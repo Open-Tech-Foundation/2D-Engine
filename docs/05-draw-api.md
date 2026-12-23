@@ -364,7 +364,7 @@ revisited before the crate is published.
 
 ### Settled while building DA.4 (2026-12-16)
 
-- **One layout path.** A text box is one `otf-fonts-layout` 0.8
+- **One layout path.** A text box is one `otf-fonts-layout` 0.9
   `layout_spans` call with one span over the whole text, in one style; the
   span's style is also the base. Typeset sets text through the same call.
 - **Fonts** arrive as an `otf-fonts-core` `Collection` in

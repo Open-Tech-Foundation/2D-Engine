@@ -389,6 +389,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "icu_casemap"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a6f143e9349267b80ae071a6ec25d4797c45756d8b2671a8b24b7b25b81ab94"
+dependencies = [
+ "icu_casemap_data",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_properties",
+ "icu_provider",
+ "potential_utf",
+ "writeable",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_casemap_data"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71a5c321208537711696af55bc2ab5dad939e4f6e0aef92dd6a2555deceedf3a"
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -396,6 +418,7 @@ checksum = "fe090a42a0d3140fed8c63263ed1fecc02422cb2f4bfe55cd8de2de1b8e105dd"
 dependencies = [
  "displaydoc",
  "potential_utf",
+ "serde",
  "utf8_iter",
  "yoke",
  "zerofrom",
@@ -726,9 +749,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2b90282cc36a5efea5a09f19dc83c0dd5ed1fbcf2f9da7c708ea2fbec2dea76"
+checksum = "dbcef815872f3798ce28be73c38325662df198e80e79c75ac1e7d8b0853e3104"
 dependencies = [
  "read-fonts",
  "skrifa",
@@ -736,10 +759,12 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-layout"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2844342456272d3039a9c9485aaeedf80df50f25e64f8f92d3eb7483e438da4e"
+checksum = "2b87922f4bf3f04e61cccc798cc55ebd5cfef46acca6b8c34be73cf50e0071c6"
 dependencies = [
+ "icu_casemap",
+ "icu_locale_core",
  "icu_properties",
  "icu_segmenter",
  "otf-fonts-core",
@@ -748,9 +773,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-shape"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1451deccc4522697a64d375f8cf696336025d7ad4c02c59228ce93771d816c28"
+checksum = "e3719352f20136072c5f5d974b66cc75bce606df7c69e084513da0500e083246"
 dependencies = [
  "harfrust",
  "icu_properties",

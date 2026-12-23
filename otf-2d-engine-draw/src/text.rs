@@ -321,7 +321,7 @@ pub(crate) fn lay_out(
     } else {
         vec![Span::text(0..text.text.len(), base)]
     };
-    let layout = layout_spans(&text.text, &base, &spans, &options)
+    let layout = layout_spans(&text.text, &base, &spans, &[], &options)
         .map_err(|e| at.field("text").error(Problem::Text(e.to_string())))?;
 
     // Place it: the box, then the text in it.

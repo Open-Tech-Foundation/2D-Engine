@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `RenderParams` has a `backdrop` field. Code that starts from
   `RenderParams::new` is unaffected.
+- **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
+  Their types are in the public API, so consumers must move with them.
 
 ## [0.5.0] - 2026-12-22
 

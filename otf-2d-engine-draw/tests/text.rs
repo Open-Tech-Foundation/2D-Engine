@@ -447,6 +447,7 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
         LATIN,
         &style,
         &[Span::text(0..LATIN.len(), style)],
+        &[],
         &LayoutOptions::new(size).width(width),
     )
     .expect("layout");
