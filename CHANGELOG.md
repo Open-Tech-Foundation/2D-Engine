@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with what is beneath, the target's own pixels included. Matches Chrome
   and resvg within 2 codes. The SVG writer writes `<mask>`.
   `ResolvedLayer` and `DrawItem::BeginLayer` have `mask` and `masked`.
+- Drop shadows of any shape (D-110):
+  `SceneBuilder::push_layer_with_shadows(&LayerOptions, &[DropShadow], ..)`
+  opens a layer that casts CSS `drop-shadow()`s: its finished alpha moved,
+  blurred and coloured, beneath it. Text, images and groups all take this
+  path. Rendered in both blend spaces and pipelines, tiles equal to the
+  whole, what is off the surface casting onto it. Matches Chrome within 3
+  codes from a deviation of 2 up. The SVG writer writes a `<filter>`.
+  `DrawItem::BeginLayer` has `shadows`.
 - `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
 
 ### Changed
@@ -32,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `RenderParams` has a `backdrop` field. Code that starts from
   `RenderParams::new` is unaffected.
 - **Breaking:** the scene byte format is version 8; scenes saved by 0.5
-  are refused. `EncodeError` has `NoMaskedLayer`, `AfterMask` and `InMask`.
+  are refused. `EncodeError` has `NoMaskedLayer`, `AfterMask` and `InMask`,
+  and `RenderError` has `LayerTooLarge`.
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
   Their types are in the public API, so consumers must move with them.
 

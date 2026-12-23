@@ -14,15 +14,15 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
-    FontRef, Glyph, GlyphOptions, ImageRef, Join, MaskKind, NO_REF, NodeHash, NodeId,
-    OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle, TextRenderMode, TextRun, Tiling,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, DropShadow, Extend, FillRule,
+    FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, NO_REF,
+    NodeHash, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit,
+    SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
 const HEADER_COUNTS_AT: usize = 24;
-const BUFFER_COUNT: usize = 26;
+const BUFFER_COUNT: usize = 27;
 
 fn wave() -> Path {
     let mut b = PathBuilder::new();
@@ -212,6 +212,30 @@ fn every_buffer() -> Scene {
         )
         .unwrap();
         sb.pop_layer().unwrap();
+        sb.pop_layer().unwrap();
+        let shadow = DropShadow {
+            offset: Vec2::new(3.0, -4.5),
+            sigma: 2.5,
+            color: PaintColor::Spot {
+                spot: gold,
+                tint: 0.75,
+                alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.2, 0.6, 0.0)),
+            },
+        };
+        sb.push_layer_with_shadows(
+            &LayerOptions::default(),
+            &[shadow, DropShadow::new(Color::BLACK)],
+            Affine::rotate(0.25),
+            None,
+        )
+        .unwrap();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::hex(0x204060ff),
+            &blot,
+        )
+        .unwrap();
         sb.pop_layer().unwrap();
         sb.pop_tag().unwrap();
         sb.finish().unwrap();

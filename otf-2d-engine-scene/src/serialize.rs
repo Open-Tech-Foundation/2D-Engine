@@ -26,8 +26,8 @@ use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::ClipRunDesc;
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
-    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LAYER_MASK_ALPHA,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, DropShadowDesc,
+    FontDesc, GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LAYER_MASK_ALPHA,
     LAYER_MASK_LUMINOSITY, LAYER_MASKED, LayerDesc, NodeDesc, PATTERN_UNCOLORED, PRINT_CMYK,
     PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec, ShadowDesc,
     ShapeKind, StrokeDesc, TransformRec,
@@ -48,7 +48,7 @@ const VERSION: u32 = 8;
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 26;
+const BUFFER_COUNT: usize = 27;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -79,6 +79,7 @@ fn layout_id() -> u32 {
         size_of::<ContentTagDesc>(),
         size_of::<FontDesc>(),
         size_of::<ShadowDesc>(),
+        size_of::<DropShadowDesc>(),
         size_of::<PatternDesc>(),
         size_of::<ClipRunDesc>(),
     ];
@@ -257,6 +258,7 @@ impl Scene {
             self.shadows.len() as u64,
             self.patterns.len() as u64,
             self.clip_runs.len() as u64,
+            self.drop_shadows.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -289,6 +291,7 @@ impl Scene {
         push_buffer(out, start, &self.shadows);
         push_buffer(out, start, &self.patterns);
         push_buffer(out, start, &self.clip_runs);
+        push_buffer(out, start, &self.drop_shadows);
     }
 }
 
@@ -430,6 +433,7 @@ impl Scene {
             shadows: reader.buffer(counts[23])?,
             patterns: reader.buffer(counts[24])?,
             clip_runs: reader.buffer(counts[25])?,
+            drop_shadows: reader.buffer(counts[26])?,
             unit,
             blend_space,
         };
@@ -745,6 +749,17 @@ impl Scene {
             }
         }
 
+        for (i, shadow) in self.drop_shadows.iter().enumerate() {
+            let solid = self
+                .paints
+                .get(shadow.paint as usize)
+                .is_some_and(|paint| paint.kind == PaintKind::Solid.to_u32());
+            let numbers = [shadow.offset[0], shadow.offset[1], shadow.sigma];
+            if !solid || !numbers.iter().all(|v| v.is_finite()) || shadow.sigma < 0.0 {
+                return invalid("drop_shadows", i);
+            }
+        }
+
         for (i, run) in self.glyph_runs.iter().enumerate() {
             // Every run names a font the producer identified (D-97).
             if self
@@ -811,6 +826,13 @@ impl Scene {
         }
 
         for (i, layer) in self.layers.iter().enumerate() {
+            let shadows = layer.drop_shadows_len;
+            if !spans(layer.drop_shadows, shadows, self.drop_shadows.len()) {
+                return dangling("layers", i);
+            }
+            if shadows > 0 && layer.flags & LAYER_ISOLATED == 0 {
+                return invalid("layers", i);
+            }
             if !spans(layer.text_clip, layer.text_clip_len, self.clip_runs.len()) {
                 return dangling("layers", i);
             }
@@ -839,6 +861,7 @@ impl Scene {
                 && layer.alpha == 1.0
                 && layer.clip_path == NO_REF
                 && layer.text_clip_len == 0
+                && layer.drop_shadows_len == 0
                 && layer.flags & !masks == LAYER_ISOLATED;
             if layer.flags & masks != 0 && !plain {
                 return invalid("layers", i);

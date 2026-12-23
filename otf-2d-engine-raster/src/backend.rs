@@ -171,6 +171,11 @@ pub enum RenderError {
         width: u32,
         height: u32,
     },
+    /// What casts a shadow into the surface, or into a pattern's cell, would
+    /// take more memory than [`crate::MAX_LAYER_BYTES`] allows (D-110): text
+    /// or an image under a shadow moved very far. `width` and `height` are
+    /// its pixels, saturated.
+    LayerTooLarge { width: u32, height: u32 },
     /// The scene draws text in a font [`RenderParams::fonts`] does not have,
     /// or there is no font registry at all.
     MissingFont(FontRef),
@@ -196,6 +201,10 @@ impl fmt::Display for RenderError {
             } => write!(
                 f,
                 "a step of pattern {pattern:?} is {width}×{height} pixels, over the memory limit"
+            ),
+            Self::LayerTooLarge { width, height } => write!(
+                f,
+                "what casts a shadow is {width}×{height} pixels, over the memory limit"
             ),
             Self::TargetSize { expected, found } => write!(
                 f,

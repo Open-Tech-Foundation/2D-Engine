@@ -22,15 +22,29 @@ use otf_2d_engine_cpu::{Backdrop, CpuRenderer, ImageView, Pipeline, PixelFormat,
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
-    BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene, SceneBuilder,
-    SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
+    BlendSpace, BoxShadow, Cap, ColorStop, Dash, DropShadow, Extend, FillRule, FontIdentity,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene,
+    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
 use proptest::prelude::*;
 
 use support::tiles;
+
+/// Drop shadows as offset, deviation and colour (D-110).
+type Shadows = Vec<(f64, f64, f64, [u8; 4])>;
+
+fn build_shadows(shadows: &Shadows) -> Vec<DropShadow> {
+    shadows
+        .iter()
+        .map(|&(x, y, sigma, [r, g, b, a])| DropShadow {
+            offset: Vec2::new(x, y),
+            sigma,
+            ..DropShadow::new(Color::from_srgb8(r, g, b, a))
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -53,6 +67,7 @@ enum Op {
         blend: BlendMode,
         /// Isolated, knockout (D-104).
         group: (bool, bool),
+        shadows: Shadows,
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
     },
@@ -183,8 +198,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, caps, dash, transform, paint, path,
             }),
-        2 => (blend(), any::<(bool, bool)>(), 0.05f32..1.2, prop::option::of(path()))
-            .prop_map(|(blend, group, alpha, clip)| Op::Push { blend, group, alpha: alpha.min(1.0), clip }),
+        2 => (blend(), (any::<(bool, bool)>(), prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((-60.0f64..60.0, -60.0f64..60.0, 0.0f64..9.0, any::<[u8; 4]>()), 1..3)]), 0.05f32..1.2, prop::option::of(path()))
+            .prop_map(|(blend, (group, shadows), alpha, clip)| Op::Push { blend, group, shadows, alpha: alpha.min(1.0), clip }),
         2 => Just(Op::Pop),
         1 => (transform(), any::<bool>(), 0.1f32..1.0)
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
@@ -392,18 +407,20 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                 Op::Push {
                     blend,
                     group,
+                    shadows,
                     alpha,
                     clip,
                 } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer_with(
+                        .push_layer_with_shadows(
                             &LayerOptions {
                                 blend: *blend,
                                 alpha: *alpha,
                                 isolated: group.0,
                                 knockout: group.1,
                             },
+                            &build_shadows(shadows),
                             Affine::IDENTITY,
                             clip.as_ref(),
                         )

@@ -66,6 +66,7 @@ Glyph runs need the fonts the scene names, lent with
 - Layers as groups with their clip, opacity, `mix-blend-mode` and
   `isolation`
 - Soft masks, as `<mask>`, by alpha or luminosity
+- Drop shadows of layers, as a `<filter>`
 - Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
   clip to outside the box, or inside it for an inset shadow
 - Content tags as groups with an ID, a language and a `<title>`

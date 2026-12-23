@@ -27,9 +27,9 @@ use crate::handles::{
 use crate::hash::FxHasher;
 use crate::records::ClipRunDesc;
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
-    FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
-    JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_MASKED, LayerDesc, NodeDesc,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, DropShadowDesc,
+    FLAG_EVEN_ODD, FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc,
+    JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_MASKED, LayerDesc, NodeDesc,
     PAINT_FLAG_HAS_FOCAL, PATTERN_UNCOLORED, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
     PathDesc, PatternDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc,
     TransformRec,
@@ -37,8 +37,9 @@ use crate::records::{
 use crate::style::FontIdentity;
 use crate::style::TextRenderMode;
 use crate::style::{
-    BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, LayerOptions,
-    MaskKind, OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
+    BoxShadow, ColorStop, ContentTag, DropShadow, Extend, FillRule, Glyph, GlyphOptions, Join,
+    LayerOptions, MaskKind, OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
+    Tiling,
 };
 use crate::unit::SceneUnit;
 use crate::vector::{GlyphRunView, PathView, StrokeView};
@@ -116,6 +117,8 @@ pub struct Scene {
     pub(crate) patterns: Vec<PatternDesc>,
     /// The glyph runs text clips are made of (D-106).
     pub(crate) clip_runs: Vec<ClipRunDesc>,
+    /// The shadows layers cast (D-110).
+    pub(crate) drop_shadows: Vec<DropShadowDesc>,
     /// The physical meaning of a coordinate value of 1.0.
     pub(crate) unit: SceneUnit,
     /// Where the scene's colours mix (D-100).
@@ -150,6 +153,7 @@ pub struct SceneMemory {
     pub shadows: usize,
     pub patterns: usize,
     pub clip_runs: usize,
+    pub drop_shadows: usize,
 }
 
 impl SceneMemory {
@@ -180,6 +184,7 @@ impl SceneMemory {
             + self.shadows
             + self.patterns
             + self.clip_runs
+            + self.drop_shadows
     }
 }
 
@@ -250,6 +255,7 @@ impl Scene {
         self.shadows.clear();
         self.patterns.clear();
         self.clip_runs.clear();
+        self.drop_shadows.clear();
         self.glyphs.clear();
         self.variations.clear();
         self.variation_runs.clear();
@@ -294,6 +300,7 @@ impl Scene {
             shadows: bytes(&self.shadows),
             patterns: bytes(&self.patterns),
             clip_runs: bytes(&self.clip_runs),
+            drop_shadows: bytes(&self.drop_shadows),
             glyphs: bytes(&self.glyphs),
             variations: bytes(&self.variations),
             variation_runs: bytes(&self.variation_runs),
@@ -408,6 +415,21 @@ impl Scene {
             spread: desc.spread,
             inset: desc.flags & SHADOW_INSET != 0,
         })
+    }
+
+    /// The shadows layers cast (D-110): each layer's in a run of its own.
+    #[inline]
+    pub fn drop_shadows(&self) -> &[DropShadowDesc] {
+        &self.drop_shadows
+    }
+
+    /// The shadows `layer` casts, the first on top.
+    #[inline]
+    pub fn layer_shadows(&self, layer: &LayerDesc) -> &[DropShadowDesc] {
+        let start = layer.drop_shadows as usize;
+        self.drop_shadows
+            .get(start..start.saturating_add(layer.drop_shadows_len as usize))
+            .unwrap_or(&[])
     }
 
     /// The font records, sorted by handle (D-97).
@@ -801,6 +823,7 @@ impl Scene {
         hash_buffer(&mut hasher, &self.shadows);
         hash_buffer(&mut hasher, &self.patterns);
         hash_buffer(&mut hasher, &self.clip_runs);
+        hash_buffer(&mut hasher, &self.drop_shadows);
         hash_buffer(&mut hasher, &self.glyphs);
         hash_buffer(&mut hasher, &self.variations);
         hash_buffer(&mut hasher, &self.variation_runs);
@@ -1459,6 +1482,8 @@ impl Scene {
             flags: options.flags(),
             text_clip: 0,
             text_clip_len: 0,
+            drop_shadows: 0,
+            drop_shadows_len: 0,
         });
         self.tags.push(DrawTag {
             kind: DrawKind::PushLayer.to_u8(),
@@ -1470,6 +1495,27 @@ impl Scene {
             aux: NO_REF,
         });
         layer
+    }
+
+    /// Gives the layer at `layer` a shadow beneath those it has (D-110).
+    /// Called right after the layer is opened.
+    pub(crate) fn encode_drop_shadow(&mut self, layer: u32, shadow: &DropShadow) {
+        let paint = self.encode_paint(&Paint::Solid(shadow.color)).index();
+        let start = self.drop_shadows.len() as u32;
+        self.drop_shadows.push(DropShadowDesc {
+            offset: [shadow.offset.x, shadow.offset.y],
+            sigma: shadow.sigma,
+            paint,
+            reserved: 0,
+        });
+        if let Some(desc) = self.layers.get_mut(layer as usize) {
+            if desc.drop_shadows_len == 0 {
+                desc.drop_shadows = start;
+            }
+            desc.drop_shadows_len += 1;
+            // Its shadows are cast by its own content alone.
+            desc.flags |= LAYER_ISOLATED;
+        }
     }
 
     /// Opens a layer that masks the one at `masked` (D-109).

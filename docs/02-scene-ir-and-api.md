@@ -483,6 +483,15 @@ impl<'a> SceneBuilder<'a> {
     /// Opens a soft mask for the layer directly around it, as the last thing
     /// in that layer; closed by `pop_layer` (§6, D-109).
     pub fn push_mask(&mut self, kind: MaskKind) -> Result<(), EncodeError>;
+    /// A layer that casts drop shadows: its finished alpha, moved, blurred and
+    /// coloured, beneath it (§6, D-110).
+    pub fn push_layer_with_shadows(
+        &mut self,
+        options: &LayerOptions,
+        shadows: &[DropShadow],
+        transform: Affine,
+        clip: Option<&Path>,
+    ) -> Result<(), EncodeError>;
 
     // ---- Tiling patterns (D-105) ----
 
@@ -707,6 +716,28 @@ sb.pop_layer()?; // the layer
 - A mask holds anything a layer may but content tags. To clip or fade it, or to mask it in turn, open a layer inside it.
 - PDF's backdrop colour (`BC`) and transfer function (`TR`) are the producer's to draw: a rectangle beneath the mask's content is the first.
 
+### Drop shadows
+
+A layer may cast shadows (D-110): copies of its alpha, moved, blurred and filled with a colour, beneath it. It is CSS `filter: drop-shadow()`, and with a list, `text-shadow`.
+
+```rust
+let shadow = DropShadow {
+    offset: Vec2::new(4.0, 4.0),
+    sigma: 3.0, // the Gaussian's deviation: half a CSS text-shadow's blur
+    ..DropShadow::new(Color::BLACK)
+};
+sb.push_layer_with_shadows(&LayerOptions::default(), &[shadow], transform, None)?;
+// ... anything: paths, text, images, layers ...
+sb.pop_layer()?;
+```
+
+- The shadow is cast by what the layer shows, after its own clip and mask. It leaves the layer's clip, and stops at the clips around it.
+- The first of a list is on top. They do not cast shadows of each other; nested layers do, as chained CSS filters do.
+- The layer's opacity and blend mode apply to content and shadows as one. The layer is isolated.
+- Offset and deviation are in the layer's space. The blur keeps to the device's axes, so under a rotation with unequal scales it is an approximation.
+- What lies off the surface still casts onto it. A layer whose content would then take more than 64 MiB, or nine times the surface, is `RenderError::LayerTooLarge`, and nothing is drawn.
+- A box's shadow is `draw_shadow` (D-99): it is exact and needs no buffer.
+
 ### Source text
 
 A glyph run may carry the text it was shaped from, so a PDF made from the scene has searchable, copyable text (D-63).
@@ -919,7 +950,7 @@ pub enum DrawItem<'a> {
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
     Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, masked: bool, mask: Option<MaskKind>, clip: ClipView<'a>, bounds: Rect },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, masked: bool, mask: Option<MaskKind>, shadows: LayerShadows<'a>, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
     EndTag,

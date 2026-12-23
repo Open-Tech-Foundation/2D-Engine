@@ -393,6 +393,29 @@ pub struct ShadowDesc {
     pub reserved: u32,
 }
 
+/// One drop shadow of a layer (D-110), as [`crate::DropShadow`] holds it. 32
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct DropShadowDesc {
+    /// `[dx, dy]`, in the layer's space.
+    pub offset: [f64; 2],
+    /// The Gaussian's standard deviation, in the layer's space.
+    pub sigma: f64,
+    /// `PaintRef` of its solid colour.
+    pub paint: u32,
+    /// Reserved. Keeps the record eight-byte aligned with no padding hole.
+    pub reserved: u32,
+}
+
+impl DropShadowDesc {
+    /// The shadow as `transform`, its layer's, places it on the device.
+    pub fn on_device(&self, transform: otf_2d_engine_geom::Affine) -> crate::DeviceShadow {
+        let [x, y] = self.offset;
+        crate::DeviceShadow::new(otf_2d_engine_geom::Vec2::new(x, y), self.sigma, transform)
+    }
+}
+
 /// One tiling pattern (D-105): its geometry, and the draw tags that are its
 /// content. 64 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -429,7 +452,7 @@ pub struct GlyphRec {
     pub y: f32,
 }
 
-/// One layer boundary. 28 bytes.
+/// One layer boundary. 44 bytes.
 ///
 /// A push and its pop share a record; `pop_tag` is filled in when the pop is
 /// encoded, which is what lets stage 2 resolve layer extents without walking
@@ -455,6 +478,10 @@ pub struct LayerDesc {
     pub text_clip: u32,
     /// How many runs that is: zero for a layer with no text clip.
     pub text_clip_len: u32,
+    /// Offset into `drop_shadows` of the shadows the layer casts (D-110).
+    pub drop_shadows: u32,
+    /// How many: zero for a layer with none.
+    pub drop_shadows_len: u32,
 }
 
 /// Bit 0 of [`LayerDesc::flags`]: an isolated group.
@@ -509,7 +536,8 @@ mod tests {
         assert_eq!(size_of::<GlyphRunDesc>(), 64);
         assert_eq!(size_of::<ClipRunDesc>(), 8);
         assert_eq!(size_of::<GlyphRec>(), 12);
-        assert_eq!(size_of::<LayerDesc>(), 36);
+        assert_eq!(size_of::<LayerDesc>(), 44);
+        assert_eq!(size_of::<DropShadowDesc>(), 32);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
         assert_eq!(size_of::<ShadowDesc>(), 104);

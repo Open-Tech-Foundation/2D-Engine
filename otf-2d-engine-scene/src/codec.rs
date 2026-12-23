@@ -10,9 +10,9 @@ use core::hash::Hasher;
 
 use crate::hash::FxHasher;
 use crate::records::{
-    ClipRunDesc, ColorStopRec, ContentTagDesc, DrawTag, FontDesc, GlyphRec, GlyphRunDesc,
-    LayerDesc, NodeDesc, PaintDesc, PathDesc, PatternDesc, PrintColorDesc, RunRec, ShadowDesc,
-    StrokeDesc, TransformRec,
+    ClipRunDesc, ColorStopRec, ContentTagDesc, DrawTag, DropShadowDesc, FontDesc, GlyphRec,
+    GlyphRunDesc, LayerDesc, NodeDesc, PaintDesc, PathDesc, PatternDesc, PrintColorDesc, RunRec,
+    ShadowDesc, StrokeDesc, TransformRec,
 };
 
 /// Where encoded bytes go.
@@ -201,8 +201,9 @@ records! {
     GlyphRec { id, x, y }
     FontDesc { font, index, fingerprint }
     ShadowDesc { rect, radii, offset, blur, spread, flags, reserved }
+    DropShadowDesc { offset, sigma, paint, reserved }
     PatternDesc { rect, step, begin_tag, end_tag, flags, depth }
-    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag, flags, text_clip, text_clip_len }
+    LayerDesc { blend, alpha, clip_path, transform, push_tag, pop_tag, flags, text_clip, text_clip_len, drop_shadows, drop_shadows_len }
     NodeDesc { id, tag_offset, tag_len, parent, reserved }
 }
 
@@ -337,6 +338,14 @@ mod tests {
             flags: 8,
             text_clip: 9,
             text_clip_len: 10,
+            drop_shadows: 3,
+            drop_shadows_len: 2,
+        });
+        round_trip(DropShadowDesc {
+            offset: [1.5, -2.5],
+            sigma: 3.5,
+            paint: 4,
+            reserved: 5,
         });
         round_trip(NodeDesc {
             id: u64::MAX - 1,

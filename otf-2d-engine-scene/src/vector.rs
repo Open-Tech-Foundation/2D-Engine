@@ -18,17 +18,17 @@
 use core::fmt;
 
 use otf_2d_engine_color::BlendMode;
-use otf_2d_engine_geom::{Affine, Path, PathEl, PathShape, PathVerb, Point, Rect, Size};
+use otf_2d_engine_geom::{Affine, Path, PathEl, PathShape, PathVerb, Point, Rect, Size, Vec2};
 
 use crate::handles::{FontRef, ImageRef, NO_REF, SpotRef, StopsRef, VariationsRef};
 use crate::handles::{GlyphRunRef, PaintRef, StrokeRef, TransformRef};
-use crate::records::{ClipRunDesc, GlyphRec, GlyphRunDesc, PathDesc, StrokeDesc}; // ci-allow: TV.2 private
+use crate::records::{ClipRunDesc, DropShadowDesc, GlyphRec, GlyphRunDesc, PathDesc, StrokeDesc}; // ci-allow: TV.2 private
 use crate::resolve::{ResolvedDraw, ResolvedKind, ResolvedScene};
 use crate::scene::Scene;
 use crate::style::TextRenderMode;
 use crate::style::{
-    BoxShadow, Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, MaskKind,
-    OverprintMode, Paint, Sampling, SourceText, StrokeStyle,
+    BoxShadow, Cap, ColorStop, Dash, DropShadow, FillRule, Glyph, GlyphOptions, Hinting, Join,
+    MaskKind, OverprintMode, Paint, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 
@@ -621,6 +621,8 @@ pub enum DrawItem<'a> {
         /// This layer is the mask of the one around it: it is not shown, and
         /// what is in it says how much of that layer is (D-109).
         mask: Option<MaskKind>,
+        /// The shadows it casts (D-110); none for most layers.
+        shadows: LayerShadows<'a>,
         /// The clips in effect inside the layer, its own last
         /// ([`ClipView::own`]).
         clip: ClipView<'a>,
@@ -756,6 +758,11 @@ impl<'a> Items<'a> {
                     knockout: resolved.knockout,
                     masked: resolved.masked,
                     mask: resolved.mask,
+                    shadows: LayerShadows {
+                        scene,
+                        records: resolved.shadows(scene),
+                        transform: draw.transform,
+                    },
                     clip: self.clip(),
                     bounds: resolved.bounds,
                 }
@@ -769,6 +776,55 @@ impl<'a> Items<'a> {
                 DrawItem::EndLayer { layer }
             }
         })
+    }
+}
+
+/// The shadows a layer casts (D-110), the first on top. Beneath the layer's
+/// content and cast by all of it, its clip and mask applied; not clipped by
+/// its own clip.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerShadows<'a> {
+    scene: &'a Scene,
+    records: &'a [DropShadowDesc], // ci-allow: TV.2 private
+    transform: Affine,
+}
+
+impl<'a> LayerShadows<'a> {
+    /// Whether the layer casts none.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    /// How many it casts.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Maps the shadows' lengths to the device: [`DropShadow::on_device`]
+    /// takes it.
+    pub fn transform(&self) -> Affine {
+        self.transform
+    }
+
+    /// The shadows, the first on top.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = DropShadow> + use<'a> {
+        let scene = self.scene;
+        self.records.iter().filter_map(move |desc| {
+            let Paint::Solid(color) = scene.decode_paint(PaintRef::new(desc.paint))? else {
+                return None;
+            };
+            Some(DropShadow {
+                offset: Vec2::new(desc.offset[0], desc.offset[1]),
+                sigma: desc.sigma,
+                color,
+            })
+        })
+    }
+}
+
+impl PartialEq for LayerShadows<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.transform == other.transform && self.iter().eq(other.iter())
     }
 }
 

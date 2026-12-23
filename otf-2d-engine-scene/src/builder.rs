@@ -33,7 +33,7 @@ use crate::handles::{
 use crate::records::LAYER_MASKED;
 use crate::scene::Scene;
 use crate::style::{
-    BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
+    BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, DropShadow, FillRule, FontIdentity, Glyph,
     GlyphOptions, Join, LayerOptions, MaskKind, Paint, PaintColor, Sampling, SourceText,
     StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
@@ -823,6 +823,63 @@ impl<'a> SceneBuilder<'a> {
             .ok_or(EncodeError::NoTextClip)?;
         self.open_layers[self.depth] = layer;
         self.depth += 1;
+        Ok(())
+    }
+
+    /// The same, for a layer that casts `shadows` (D-110): CSS's
+    /// `drop-shadow()`, and `text-shadow` around a glyph run.
+    ///
+    /// Each shadow is cast by the layer's finished alpha, its clip and mask
+    /// applied, and lies beneath the content; the first is on top, as in
+    /// `text-shadow`. It shows past the layer's own `clip`, and not past the
+    /// layers around it. The layer's opacity and blend mode then apply to
+    /// content and shadows as one. The layer is always isolated. For CSS's
+    /// `drop-shadow(a) drop-shadow(b)`, where `b` is cast by `a` too, nest
+    /// two layers.
+    ///
+    /// Offsets and blurs are in the space of `transform`. With no shadows
+    /// this is [`SceneBuilder::push_layer_with`].
+    /// [`EncodeError::InvalidShadow`] for a length no shadow can have.
+    ///
+    /// ```
+    /// use otf_2d_engine_color::Color;
+    /// use otf_2d_engine_geom::{Affine, PathBuilder, Point, Vec2};
+    /// use otf_2d_engine_scene::{
+    ///     DropShadow, FillRule, LayerOptions, Paint, Scene, SceneBuilder,
+    /// };
+    ///
+    /// let mut scene = Scene::new();
+    /// let mut sb = SceneBuilder::new(&mut scene);
+    /// let shadow = DropShadow {
+    ///     offset: Vec2::new(0.0, 4.0),
+    ///     sigma: 3.0,
+    ///     ..DropShadow::new(Color::from_srgb8(0, 0, 0, 96))
+    /// };
+    /// sb.push_layer_with_shadows(&LayerOptions::default(), &[shadow], Affine::IDENTITY, None)?;
+    /// let dot = PathBuilder::new().circle(Point::new(32.0, 32.0), 20.0).build();
+    /// sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x3366ccff), &dot)?;
+    /// sb.pop_layer()?;
+    /// sb.finish()?;
+    /// # Ok::<(), otf_2d_engine_scene::EncodeError>(())
+    /// ```
+    pub fn push_layer_with_shadows(
+        &mut self,
+        options: &LayerOptions,
+        shadows: &[DropShadow],
+        transform: Affine,
+        clip: Option<&Path>,
+    ) -> Result<(), EncodeError> {
+        for shadow in shadows {
+            if !shadow.is_valid() {
+                return Err(EncodeError::InvalidShadow);
+            }
+            self.check_color(shadow.color)?;
+        }
+        self.push_layer_with(options, transform, clip)?;
+        let layer = self.open_layers[self.depth - 1];
+        for shadow in shadows {
+            self.scene.encode_drop_shadow(layer, shadow);
+        }
         Ok(())
     }
 
