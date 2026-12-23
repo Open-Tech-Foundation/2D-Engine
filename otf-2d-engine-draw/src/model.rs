@@ -44,6 +44,10 @@ impl Drawing {
 /// Non-exhaustive: later phases join this list.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a box around the text would be every caller's to write, to save a list of steps some memory"
+)]
 pub enum Step {
     /// A rectangle with its top-left corner at `(x, y)`, optionally rounded.
     Rect {
@@ -512,14 +516,28 @@ pub enum ClipShape {
 /// The box's top-left corner is at `(x, y)`. `width` and `height` are its
 /// outer size, `padding` included, as CSS `box-sizing: border-box`; without
 /// them the box is as large as its text. Text that overflows a fixed height
-/// still shows. The text is laid out by `otf-fonts-layout` as one span in
-/// one style, with the fonts [`font`](Self::font) asks for from the
-/// collection in [`Resources`](crate::Resources), and falls back to other
-/// faces of the collection for characters they lack.
+/// still shows.
+///
+/// A box holds one paragraph style and any number of text styles: its own
+/// [`text`](Self::text), then its [`spans`](Self::spans), run on as one text.
+/// It is laid out by one call into `otf-fonts-layout`, so lines break, words
+/// kern and right-to-left text orders across spans. Fonts come from the
+/// collection in [`Resources`](crate::Resources), with other faces of it for
+/// characters they lack.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextBox {
-    /// The text. Hard line breaks (`\n`) start new paragraphs.
+    /// The text in the box's own style. Hard line breaks (`\n`) start new
+    /// paragraphs.
     pub text: String,
+    /// More text after it, each piece in a style of its own. The box's text
+    /// is all of it together, and byte ranges in
+    /// [`TextMetrics`](crate::TextMetrics) count from its start.
+    pub spans: Vec<TextSpan>,
+    /// The text's language, a BCP 47 tag (`"tr"`, `"sr-Latn"`), for the
+    /// spans that give none. It picks the font's forms for the language and
+    /// the rules lines break by. It is not said to a reader of the document;
+    /// [`Tag::lang`] is.
+    pub language: Option<String>,
     pub x: f32,
     pub y: f32,
     /// The box's width, padding included. Lines wrap at it; `None` sets each
@@ -553,6 +571,10 @@ pub struct TextBox {
     /// transform, and the box's shadows. The transform applies to the box,
     /// background included.
     pub style: Style,
+    /// Shadows of the glyphs themselves, as CSS `text-shadow`: over the
+    /// box's background, under all of its text, the first on top.
+    /// [`Style::shadows`] are the box's.
+    pub text_shadows: Vec<DropShadow>,
     /// What is done with the glyphs (D-106). `None` paints them with what
     /// [`style`](Self::style) has: its fill, its stroke, or the stroke over
     /// the fill. A mode names it outright, and a paint it does not use is
@@ -580,6 +602,8 @@ impl TextBox {
     ) -> TextBox {
         TextBox {
             text: text.into(),
+            spans: Vec::new(),
+            language: None,
             x,
             y,
             width: None,
@@ -594,8 +618,32 @@ impl TextBox {
             background: None,
             padding: 0.0,
             style: Style::fill(fill),
+            text_shadows: Vec::new(),
             mode: None,
             tag: None,
+        }
+    }
+}
+
+/// A piece of a [`TextBox`]'s text in a style of its own. What it leaves
+/// `None` is the box's.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextSpan {
+    pub text: String,
+    pub font: Option<FontSpec>,
+    pub fill: Option<Fill>,
+    pub stroke: Option<Stroke>,
+    /// The piece's language, a BCP 47 tag.
+    pub language: Option<String>,
+}
+
+impl TextSpan {
+    /// `text` in the box's style, for a struct literal to change:
+    /// `TextSpan { fill: Some(red.into()), ..TextSpan::new("late") }`.
+    pub fn new(text: impl Into<String>) -> TextSpan {
+        TextSpan {
+            text: text.into(),
+            ..TextSpan::default()
         }
     }
 }

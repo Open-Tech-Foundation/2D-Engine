@@ -59,6 +59,8 @@ pub enum Problem {
     ColorOnPattern,
     /// A name that must not be empty, such as a spot colour's.
     Empty,
+    /// Not the shape of a BCP 47 language tag, such as `en` or `sr-Latn`.
+    NotALanguage,
     /// A tag with neither a role nor an ID. `alt` and `lang` only qualify
     /// one, and an empty string does not count as a role or an ID.
     EmptyTag,
@@ -117,6 +119,7 @@ impl fmt::Display for Problem {
             Problem::NoPatternColor => f.write_str("an uncoloured pattern needs a color"),
             Problem::ColorOnPattern => f.write_str("the pattern has its own colours"),
             Problem::Empty => f.write_str("must not be empty"),
+            Problem::NotALanguage => f.write_str("is not a language tag"),
             Problem::EmptyTag => f.write_str("a tag needs a role or an id"),
             Problem::Syntax { offset, reason } => write!(f, "{reason} at byte {offset}"),
             Problem::NoImage => f.write_str("no such image, or it has no pixels"),

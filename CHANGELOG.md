@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-draw`: `Step::Group` has `isolated`, `knockout` and `shadows` (D-111).
   A `DropShadow { offset_x, offset_y, blur, color }` is cast by everything
   the group shows; `blur` is a CSS blur radius, twice the deviation.
+- `-draw`: text boxes of several styles (D-112). `TextBox::spans` is more
+  text after the box's own, each `TextSpan` with its own font, fill, stroke
+  and language, laid out as one paragraph: it wraps, kerns and orders
+  right-to-left text across spans. `TextBox::language` is a BCP 47 tag.
+  `TextBox::text_shadows` is CSS `text-shadow`. `Limits::spans` bounds them.
 - `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
 
 ### Changed
@@ -47,7 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `RenderError` has `LayerTooLarge`.
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
   Their types are in the public API, so consumers must move with them.
-- **Breaking:** `-draw`: `Step::Group` has three more fields.
+- **Breaking:** `-draw`: `Step::Group`, `TextBox` and `Limits` have more
+  fields. Code that starts from `TextBox::new` or `Limits::default` is
+  unaffected.
 
 ### Fixed
 

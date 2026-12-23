@@ -135,7 +135,9 @@ pub enum Radius { None, All(f32), Each { tl: f32, tr: f32, br: f32, bl: f32 } }
 pub enum Fit { Fill, Contain, Cover, None }            // as CSS object-fit
 
 pub struct TextBox {
-    pub text: String,
+    pub text: String,                  // in the box's own style
+    pub spans: Vec<TextSpan>,          // more text after it, each in its own (D-112)
+    pub language: Option<String>,      // BCP 47, for spans that give none
     pub x: f32, pub y: f32,
     pub width: Option<f32>,            // None: one line per paragraph, no wrapping
     pub height: Option<f32>,           // with valign
@@ -149,8 +151,16 @@ pub struct TextBox {
     pub background: Option<Fill>,      // label backgrounds (annotations)
     pub padding: f32,
     pub style: Style,                  // fill, stroke (outlined text), opacity, blend, transform
+    pub text_shadows: Vec<DropShadow>, // CSS text-shadow; style.shadows are the box's
     pub mode: Option<TextRenderMode>,  // PDF's Tr 0-7 (D-106); None: what style has
     pub tag: Option<Tag>,
+}
+
+pub struct TextSpan {                  // None: the box's
+    pub text: String,
+    pub font: Option<FontSpec>,
+    pub fill: Option<Fill>, pub stroke: Option<Stroke>,
+    pub language: Option<String>,
 }
 
 pub struct FontSpec {
@@ -195,7 +205,7 @@ How steps map onto `SceneBuilder`:
 | `shadows` on a `Rect` or `Text` | `box_shadow` per shadow, last first: outer ones before the fill or background, inset ones after it and before the stroke or text |
 | `opacity < 1` or a blend mode | `push_layer` / `pop_layer` around the step; none at full opacity and source-over (D-86) |
 | `Image` | `draw_image`; with `radius` or `fit: Cover`, a clipped layer |
-| `Text` | One `otf-fonts-layout` `layout_spans` call with one span → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines |
+| `Text` | One `otf-fonts-layout` `layout_spans` call with a span per piece of text → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines; `text_shadows` put the runs in a layer that casts them |
 | `tag` on a step | `push_tag` / `pop_tag` around the step, outside its layer |
 | `Ink::Cmyk`, `Ink::Spot`, `overprint` | `PaintColor::Process(Cmyk)`, `PaintColor::Spot` with the name interned, `fill_with` / `stroke_with` and `DrawOptions::overprint` |
 | `Group` | `push_layer_with_shadows` with its transform, clip, flags and shadows; no layer when it is only a transform |
@@ -211,12 +221,14 @@ fresh scene, or one another drawing built, takes it as it is.
 `steps[3].font.size: must be greater than 0`.
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
-(10,000 characters), path commands per path (100,000), stops per gradient (256),
-shadows per box or group (64).
+(10,000 characters, in at most 1,000 spans), path commands per path (100,000), stops per gradient (256),
+shadows per box, group or text (64).
 Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
 each group opens at most one layer and one tag, and the step inside may open
 one more of each, so a drawing within the cap always fits the scene's
-`MAX_LAYER_DEPTH` and `MAX_TAG_DEPTH` (256).
+`MAX_LAYER_DEPTH` and `MAX_TAG_DEPTH` (256). The one step that opens two
+layers, a faded text box whose text has shadows, is refused inside the
+deepest group.
 
 ---
 
@@ -274,11 +286,38 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.7** | Pattern fills: `Fill::Pattern`, coloured and uncoloured, on every fill and stroke | TD.4 (D-105) | Done |
 | **DA.8** | Text render modes: `TextBox.mode`, stroked, invisible and clipping text | TD.6 (D-106) | Done |
 | **DA.9** | `Group.isolated`, `Group.knockout` and `Group.shadows` (D-111) | TD.3 (D-104), D-110 | Done |
+| **DA.10** | `TextBox.spans`, `TextBox.language`, `TextBox.text_shadows` (D-112) | `otf-fonts` 0.9 (D-108), D-110 | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.10 (2026-12-23)
+
+- **A span carries its own text**, and follows the box's. The alternative, byte
+  ranges over one string, can overlap, leave the text or split a character,
+  and a JS caller counts in UTF-16. `TextBox::new("Total ", ..)` with one
+  bold span reads as it sets.
+- **What a span leaves `None` is the box's**: font, fill, stroke and
+  language. The box's font is also the paragraph's: it sets the least height
+  of a line, and the ellipsis is drawn in it.
+- **Pieces that ask for the same font share one stack** whatever their
+  sizes, so kerning and ligatures cross a change of colour, as in a browser.
+- **`language`** is checked for the shape of a BCP 47 tag
+  (`Problem::NotALanguage`), not for whether it exists. It chooses glyph
+  forms and line breaking; the language a reader is told is `Tag::lang`.
+- **`mode` is the whole box's.** Without one, each piece paints with the
+  fill and stroke it has. A mode needs its paint in every piece, its own or
+  the box's.
+- **`text_shadows`** are cast by the glyphs of the whole box, as CSS
+  `text-shadow` on the block: over the background, under all of the text.
+  A text that clips is not widened by its shadows.
+- **Ranges** in `TextMetrics` count through the box's text and its spans'.
+- An empty span sets nothing, and its fields are still checked.
+- Checked against Chrome on a paragraph of mixed sizes, weights and colours
+  and one with two shadows. Chrome rounds a font's ascent and descent, so its
+  baselines can sit up to a pixel or so higher.
 
 ### Settled while building DA.9 (2026-12-23)
 
@@ -389,8 +428,8 @@ revisited before the crate is published.
 ### Settled while building DA.4 (2026-12-16)
 
 - **One layout path.** A text box is one `otf-fonts-layout` 0.9
-  `layout_spans` call with one span over the whole text, in one style; the
-  span's style is also the base. Typeset sets text through the same call.
+  `layout_spans` call, with one span per piece of text (DA.10); the box's own
+  style is the base. Typeset sets text through the same call.
 - **Fonts** arrive as an `otf-fonts-core` `Collection` in
   `Resources::fonts`, like images. A box's families, weight, stretch and
   style make a CSS Fonts 4 `Query`; `Collection::stack` gives the faces, the
@@ -591,7 +630,7 @@ rounded bars.
 Written after the text goldens, `measure_text` and the text fuzz target
 (`tests/text.rs`).
 
-8. **`TextBox` has seventeen fields.** `TextBox::new` sets the defaults, and
+8. **`TextBox` has twenty fields.** `TextBox::new` sets the defaults, and
    every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
    That reads well; a box with a width is common enough that
    `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.

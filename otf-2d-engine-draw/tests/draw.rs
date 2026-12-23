@@ -1215,6 +1215,7 @@ fn limits_hold() {
         path_commands: 4,
         stops: 2,
         text: 8,
+        spans: 1,
         shadows: 1,
     };
     let refused = |drawing: Drawing| {
@@ -1296,6 +1297,7 @@ fn the_default_limits_are_doc_05s() {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            spans: 1_000,
             shadows: 64,
         }
     );

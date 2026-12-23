@@ -44,9 +44,11 @@ pub struct Limits {
     pub path_commands: usize,
     /// Stops in one gradient.
     pub stops: usize,
-    /// Characters in one text box.
+    /// Characters in one text box, its spans included.
     pub text: usize,
-    /// Shadows on one box, or on one group.
+    /// Spans in one text box.
+    pub spans: usize,
+    /// Shadows on one box, on one group, or of one box's text.
     pub shadows: usize,
 }
 
@@ -55,7 +57,9 @@ impl Limits {
     /// than the scene's [`MAX_LAYER_DEPTH`] and [`MAX_TAG_DEPTH`]. Each group
     /// opens at most one layer and one tag, and a step inside the innermost
     /// may open one more of each, so a drawing within it always fits the
-    /// scene and is never refused halfway through encoding.
+    /// scene and is never refused halfway through encoding. The one step that
+    /// opens two layers, a faded text box whose text has shadows, is refused
+    /// inside the deepest.
     pub const MAX_DEPTH: usize = {
         let scene = if MAX_LAYER_DEPTH < MAX_TAG_DEPTH {
             MAX_LAYER_DEPTH
@@ -74,6 +78,7 @@ impl Default for Limits {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            spans: 1_000,
             shadows: 64,
         }
     }
@@ -419,15 +424,23 @@ fn check_leaf(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
             }
             let at_style = at.field("style");
             check_style(&text.style, &at_style, walk)?;
+            for (index, span) in text.spans.iter().enumerate() {
+                let at_spans = at.field("spans");
+                let at = at_spans.index(index);
+                if let Some(fill) = &span.fill {
+                    check_fill(fill, &at.field("fill"), walk)?;
+                }
+                if let Some(stroke) = &span.stroke {
+                    check_stroke(stroke, &at.field("stroke"), walk)?;
+                }
+            }
             if let Some(mode) = text.mode {
-                if mode.fills() && text.style.fill.is_none() {
-                    let what = "fill";
-                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
-                }
-                if mode.strokes() && text.style.stroke.is_none() {
-                    let what = "stroke";
-                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
-                }
+                check_mode(text, mode, at)?;
+            }
+            check_drop_shadows(&text.text_shadows, &at.field("text_shadows"), limits)?;
+            let limit = Limits::MAX_DEPTH;
+            if !text.text_shadows.is_empty() && layered(&text.style) && walk.depth >= limit {
+                return Err(at.error(Problem::TooDeep { limit }));
             }
             if let Some(tag) = &text.tag {
                 check_tag(tag, &at.field("tag"), walk)?;
@@ -463,6 +476,32 @@ fn check_leaf(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
         }
         Step::Group { .. } => Ok(()),
     }
+}
+
+/// Whether every piece of a text box has the paints its mode names. The
+/// box's own style is asked first: what it has, every span has.
+fn check_mode(text: &TextBox, mode: TextRenderMode, at: &Trail<'_>) -> Result<(), BuildError> {
+    let missing = |fill: bool, stroke: bool| match () {
+        () if mode.fills() && !fill => Some("fill"),
+        () if mode.strokes() && !stroke => Some("stroke"),
+        () => None,
+    };
+    let (fill, stroke) = (text.style.fill.is_some(), text.style.stroke.is_some());
+    if (text.spans.is_empty() || !text.text.is_empty())
+        && let Some(what) = missing(fill, stroke)
+    {
+        let at = at.field("style");
+        return Err(at.field(what).error(Problem::ModeNeeds { what }));
+    }
+    for (index, span) in text.spans.iter().enumerate() {
+        let (fill, stroke) = (fill || span.fill.is_some(), stroke || span.stroke.is_some());
+        if let Some(what) = missing(fill, stroke) {
+            let at = at.field("spans");
+            let at = at.index(index);
+            return Err(at.field(what).error(Problem::ModeNeeds { what }));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the current step may hold steps of its own.
@@ -1103,6 +1142,11 @@ pub(crate) fn shadows(
     Ok(())
 }
 
+/// Whether a step is drawn in a layer of its own.
+pub(crate) fn layered(style: &Style) -> bool {
+    style.opacity < 1.0 || style.blend != BlendMode::SrcOver
+}
+
 /// Fills then strokes `path`, faded as one when the style has opacity, with
 /// the shadows of `boxed` when the shape is a box.
 fn shape(
@@ -1118,7 +1162,7 @@ fn shape(
         return Ok(());
     }
     let transform = style.transform.then(outer);
-    let layered = style.opacity < 1.0 || style.blend != BlendMode::SrcOver;
+    let layered = layered(style);
     if layered {
         sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
     }

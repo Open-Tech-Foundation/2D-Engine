@@ -98,6 +98,7 @@ fn limits_accept_exactly_the_limit_and_refuse_one_more() {
         path_commands: 4,
         stops: 2,
         text: 8,
+        spans: 1,
         shadows: 1,
     };
 
