@@ -15,10 +15,10 @@ use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
-    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
-    NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver, Sampling, Scene,
-    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, TextRenderMode, TextRun,
-    Tiling, VariationsRef,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind,
+    NO_REF, NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver,
+    Sampling, Scene, SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle,
+    TextRenderMode, TextRun, Tiling, VariationsRef,
 };
 use proptest::prelude::*;
 
@@ -77,6 +77,8 @@ enum Op {
     PopLayer,
     /// A layer clipped to the text before it (D-106).
     PushTextClip,
+    /// A mask for the innermost layer (D-109); the flag is its kind.
+    PushMask(bool),
     /// A box shadow (D-99): a box, radii, an offset, a blur and a spread,
     /// any of them invalid.
     Shadow {
@@ -332,6 +334,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             )
         }
         Op::PopLayer => sb.pop_layer(),
+        Op::PushMask(light) => sb.push_mask(mask_kind(*light)),
         Op::PushTextClip => {
             let runs = sb.scene().clip_runs().len();
             let result = sb.push_text_clip();
@@ -550,6 +553,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 }),
         }),
         Just(Op::PushTextClip),
+        any::<bool>().prop_map(Op::PushMask),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
         (
             blend(),
@@ -616,6 +620,14 @@ fn arb_affine() -> impl Strategy<Value = [f64; 6]> {
 fn add_font(sb: &mut SceneBuilder<'_>) {
     sb.add_font(FontRef::new(0), FontIdentity::new(0, 0))
         .expect("a font");
+}
+
+fn mask_kind(light: bool) -> MaskKind {
+    if light {
+        MaskKind::Luminosity
+    } else {
+        MaskKind::Alpha
+    }
 }
 
 fn assert_sound(scene: &Scene) {

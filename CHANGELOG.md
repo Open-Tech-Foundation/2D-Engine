@@ -18,12 +18,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where tiles equal the whole render byte for byte. A pixel nothing is
   drawn on keeps its exact bytes. Multiply and screen over a photo match
   Chrome's Canvas within 2 codes away from antialiased edges.
+- Soft masks (D-109): `SceneBuilder::push_mask(MaskKind)` opens a group
+  that masks the layer around it, by its alpha or its luminosity, as PDF's
+  `SMask` and SVG's `<mask>` do. Rendered in both blend spaces and
+  pipelines, tiles equal to the whole; content behind a mask still blends
+  with what is beneath, the target's own pixels included. Matches Chrome
+  and resvg within 2 codes. The SVG writer writes `<mask>`.
+  `ResolvedLayer` and `DrawItem::BeginLayer` have `mask` and `masked`.
 - `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
 
 ### Changed
 
 - **Breaking:** `RenderParams` has a `backdrop` field. Code that starts from
   `RenderParams::new` is unaffected.
+- **Breaking:** the scene byte format is version 8; scenes saved by 0.5
+  are refused. `EncodeError` has `NoMaskedLayer`, `AfterMask` and `InMask`.
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
   Their types are in the public API, so consumers must move with them.
 

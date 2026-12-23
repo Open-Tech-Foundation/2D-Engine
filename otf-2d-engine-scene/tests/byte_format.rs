@@ -15,9 +15,9 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
-    FontRef, Glyph, GlyphOptions, ImageRef, Join, NO_REF, NodeHash, NodeId, OverprintMode, Paint,
-    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode,
-    TextRun, Tiling,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, MaskKind, NO_REF, NodeHash, NodeId,
+    OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
+    StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
@@ -203,6 +203,15 @@ fn every_buffer() -> Scene {
         };
         sb.fill(FillRule::EvenOdd, Affine::IDENTITY, &hatch, &blot)
             .unwrap();
+        sb.push_mask(MaskKind::Luminosity).unwrap();
+        sb.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::hex(0xffffff80),
+            &blot,
+        )
+        .unwrap();
+        sb.pop_layer().unwrap();
         sb.pop_layer().unwrap();
         sb.pop_tag().unwrap();
         sb.finish().unwrap();

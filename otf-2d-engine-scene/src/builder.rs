@@ -30,11 +30,12 @@ use crate::handles::{
     FontRef, ImageRef, NO_REF, NodeHash, NodeId, PatternRef, SpotRef, StopsRef, TransformRef,
     VariationsRef,
 };
+use crate::records::LAYER_MASKED;
 use crate::scene::Scene;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, FillRule, FontIdentity, Glyph,
-    GlyphOptions, Join, LayerOptions, Paint, PaintColor, Sampling, SourceText, StrokeStyle,
-    TextRenderMode, TextRun, Tiling,
+    GlyphOptions, Join, LayerOptions, MaskKind, Paint, PaintColor, Sampling, SourceText,
+    StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 
 /// The deepest layer nesting a scene may contain.
@@ -163,6 +164,14 @@ pub enum EncodeError {
     InvalidTextStroke,
     /// [`SceneBuilder::push_text_clip`] with no run to clip to (D-106).
     NoTextClip,
+    /// [`SceneBuilder::push_mask`] with no layer to mask: none open, a tag or
+    /// pattern open inside it, or a mask itself (D-109).
+    NoMaskedLayer,
+    /// Something drawn or opened in a layer after its mask, which comes last
+    /// (D-109).
+    AfterMask,
+    /// A content tag in a mask, whose content is never shown (D-109).
+    InMask,
     /// [`SceneBuilder::set_blend_space`] changed the space after something
     /// was drawn (D-100).
     BlendSpaceTooLate,
@@ -199,6 +208,9 @@ impl fmt::Display for EncodeError {
                 write!(f, "a glyph run is stroked exactly when its mode strokes")
             }
             Self::NoTextClip => write!(f, "no text was drawn in a clipping mode"),
+            Self::NoMaskedLayer => write!(f, "a mask needs a layer directly around it"),
+            Self::AfterMask => write!(f, "a layer's mask is not the last thing in it"),
+            Self::InMask => write!(f, "content a mask cannot hold"),
             Self::BlendSpaceTooLate => {
                 write!(f, "the blend space was changed after something was drawn")
             }
@@ -247,6 +259,8 @@ pub struct SceneBuilder<'a> {
     pattern_depth: usize,
     /// The innermost open node, or [`NO_REF`].
     current_node: u32,
+    /// How many of the open layers are masks.
+    masks: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -288,6 +302,7 @@ impl<'a> SceneBuilder<'a> {
             open_patterns: [OpenPattern::default(); MAX_PATTERN_DEPTH as usize],
             pattern_depth: 0,
             current_node: NO_REF,
+            masks: 0,
         }
     }
 
@@ -388,6 +403,24 @@ impl<'a> SceneBuilder<'a> {
         self.tag_depth > 0 && self.open_tags[self.tag_depth - 1].layers == self.depth
     }
 
+    /// The flags of the innermost open layer; none without one.
+    #[inline]
+    fn layer_flags(&self) -> u32 {
+        self.depth
+            .checked_sub(1)
+            .and_then(|top| self.scene.layers().get(self.open_layers[top] as usize))
+            .map_or(0, |layer| layer.flags)
+    }
+
+    /// Refuses content for a layer whose mask is already there.
+    #[inline]
+    fn check_unmasked(&self) -> Result<(), EncodeError> {
+        if self.layer_flags() & LAYER_MASKED != 0 {
+            return Err(EncodeError::AfterMask);
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------ interning
 
     /// Interns a run of gradient stops.
@@ -472,6 +505,7 @@ impl<'a> SceneBuilder<'a> {
         path: &Path,
         options: &DrawOptions,
     ) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         check_transform(transform)?;
         self.check_paint(paint)?;
         self.check_path(path)?;
@@ -508,6 +542,7 @@ impl<'a> SceneBuilder<'a> {
         path: &Path,
         options: &DrawOptions,
     ) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         check_transform(transform)?;
         self.check_paint(paint)?;
         check_stroke(style)?;
@@ -630,6 +665,7 @@ impl<'a> SceneBuilder<'a> {
         if self.scene.font_identity(font).is_none() {
             return Err(EncodeError::UnknownFont(font));
         }
+        self.check_unmasked()?;
         check_transform(transform)?;
         self.check_paint(paint)?;
         check_glyph_run(size, glyphs, &options)?;
@@ -674,6 +710,7 @@ impl<'a> SceneBuilder<'a> {
         transform: Affine,
         color: PaintColor,
     ) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         check_transform(transform)?;
         if !shadow.is_valid() {
             return Err(EncodeError::InvalidShadow);
@@ -694,6 +731,7 @@ impl<'a> SceneBuilder<'a> {
         sampling: Sampling,
         alpha: f32,
     ) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         check_transform(transform)?;
         if !alpha.is_finite() {
             return Err(EncodeError::NonFiniteCoordinate);
@@ -736,6 +774,7 @@ impl<'a> SceneBuilder<'a> {
         transform: Affine,
         clip: Option<&Path>,
     ) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         if self.depth >= MAX_LAYER_DEPTH as usize {
             return Err(EncodeError::LayerDepthExceeded {
                 max: MAX_LAYER_DEPTH,
@@ -772,6 +811,7 @@ impl<'a> SceneBuilder<'a> {
     /// ones wait for their own clip. [`EncodeError::NoTextClip`] with no such
     /// run.
     pub fn push_text_clip(&mut self) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         if self.depth >= MAX_LAYER_DEPTH as usize {
             return Err(EncodeError::LayerDepthExceeded {
                 max: MAX_LAYER_DEPTH,
@@ -783,6 +823,58 @@ impl<'a> SceneBuilder<'a> {
             .ok_or(EncodeError::NoTextClip)?;
         self.open_layers[self.depth] = layer;
         self.depth += 1;
+        Ok(())
+    }
+
+    /// Opens a soft mask for the layer directly around it (D-109): PDF's
+    /// `SMask`, SVG's `<mask>`. What is drawn until the matching
+    /// [`SceneBuilder::pop_layer`] is never shown; its alpha, or how light
+    /// it is over black, says how much of the layer shows at each pixel, and
+    /// nothing shows where it draws nothing.
+    ///
+    /// It is the last thing in its layer, drawn in the scene's space like
+    /// the rest of it: afterwards the layer can only be closed. The mask is
+    /// an isolated group, so blends in it see only the mask. The layer's
+    /// shadows are cast by what the mask lets through.
+    ///
+    /// ```
+    /// use otf_2d_engine_color::BlendMode;
+    /// use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
+    /// use otf_2d_engine_scene::{FillRule, MaskKind, Paint, Scene, SceneBuilder};
+    ///
+    /// let mut scene = Scene::new();
+    /// let mut sb = SceneBuilder::new(&mut scene);
+    /// let square = PathBuilder::new().rect(Rect::new(0.0, 0.0, 64.0, 64.0)).build();
+    /// let dot = PathBuilder::new().circle(Point::new(32.0, 32.0), 20.0).build();
+    /// sb.push_layer(BlendMode::SrcOver, 1.0, Affine::IDENTITY, None)?;
+    /// sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x3366ccff), &square)?;
+    /// sb.push_mask(MaskKind::Alpha)?;
+    /// sb.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x00000080), &dot)?;
+    /// sb.pop_layer()?; // the mask
+    /// sb.pop_layer()?; // the layer it masks
+    /// sb.finish()?;
+    /// # Ok::<(), otf_2d_engine_scene::EncodeError>(())
+    /// ```
+    pub fn push_mask(&mut self, kind: MaskKind) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
+        let open = self.open_pattern().map_or(0, |open| open.layers);
+        if self.depth == open
+            || self.innermost_is_tag()
+            || MaskKind::from_flags(self.layer_flags()).is_some()
+        {
+            return Err(EncodeError::NoMaskedLayer);
+        }
+        if self.depth >= MAX_LAYER_DEPTH as usize {
+            return Err(EncodeError::LayerDepthExceeded {
+                max: MAX_LAYER_DEPTH,
+            });
+        }
+        let layer = self
+            .scene
+            .encode_push_mask(kind, self.open_layers[self.depth - 1]);
+        self.open_layers[self.depth] = layer;
+        self.depth += 1;
+        self.masks += 1;
         Ok(())
     }
 
@@ -798,6 +890,9 @@ impl<'a> SceneBuilder<'a> {
         }
         if self.innermost_is_tag() {
             return Err(EncodeError::UnbalancedTag);
+        }
+        if MaskKind::from_flags(self.layer_flags()).is_some() {
+            self.masks -= 1;
         }
         self.depth -= 1;
         self.scene.encode_pop_layer(self.open_layers[self.depth]);
@@ -816,6 +911,10 @@ impl<'a> SceneBuilder<'a> {
         if self.pattern_depth > 0 {
             return Err(EncodeError::InPattern);
         }
+        if self.masks > 0 {
+            return Err(EncodeError::InMask);
+        }
+        self.check_unmasked()?;
         if self.tag_depth >= MAX_TAG_DEPTH as usize {
             return Err(EncodeError::TagDepthExceeded { max: MAX_TAG_DEPTH });
         }
@@ -877,6 +976,7 @@ impl<'a> SceneBuilder<'a> {
     /// # Ok::<(), otf_2d_engine_scene::EncodeError>(())
     /// ```
     pub fn push_pattern(&mut self, tiling: &Tiling) -> Result<(), EncodeError> {
+        self.check_unmasked()?;
         if !tiling.is_valid() {
             return Err(EncodeError::InvalidPattern);
         }

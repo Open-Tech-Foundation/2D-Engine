@@ -235,6 +235,7 @@ const ELEMENTS: &[&str] = &[
     "rect",
     "image",
     "clipPath",
+    "mask",
     "linearGradient",
     "radialGradient",
     "stop",

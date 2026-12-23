@@ -27,8 +27,8 @@ use crate::resolve::{ResolvedDraw, ResolvedKind, ResolvedScene};
 use crate::scene::Scene;
 use crate::style::TextRenderMode;
 use crate::style::{
-    BoxShadow, Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, OverprintMode,
-    Paint, Sampling, SourceText, StrokeStyle,
+    BoxShadow, Cap, ColorStop, Dash, FillRule, Glyph, GlyphOptions, Hinting, Join, MaskKind,
+    OverprintMode, Paint, Sampling, SourceText, StrokeStyle,
 };
 use crate::unit::SceneUnit;
 
@@ -616,6 +616,11 @@ pub enum DrawItem<'a> {
         isolated: bool,
         /// Elements inside replace each other rather than overlap (D-104).
         knockout: bool,
+        /// The last layer directly inside is this one's mask (D-109).
+        masked: bool,
+        /// This layer is the mask of the one around it: it is not shown, and
+        /// what is in it says how much of that layer is (D-109).
+        mask: Option<MaskKind>,
         /// The clips in effect inside the layer, its own last
         /// ([`ClipView::own`]).
         clip: ClipView<'a>,
@@ -749,6 +754,8 @@ impl<'a> Items<'a> {
                     mixes: resolved.mixes,
                     isolated: resolved.isolated,
                     knockout: resolved.knockout,
+                    masked: resolved.masked,
+                    mask: resolved.mask,
                     clip: self.clip(),
                     bounds: resolved.bounds,
                 }

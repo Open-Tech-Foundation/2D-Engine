@@ -23,8 +23,8 @@ use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
+    GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene, SceneBuilder,
+    SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -64,6 +64,8 @@ enum Op {
     },
     /// A layer clipped to the text before it (D-106).
     TextClip,
+    /// A mask for the innermost layer (D-109); the flag is its kind.
+    Mask(bool),
     Glyphs {
         ids: Vec<u32>,
         size: f32,
@@ -194,6 +196,7 @@ fn op() -> impl Strategy<Value = Op> {
                 ids, size, transform, mode, stroke,
             }),
         2 => Just(Op::TextClip),
+        1 => any::<bool>().prop_map(Op::Mask),
         2 => shadow(),
     ]
 }
@@ -406,6 +409,16 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                         )
                         .is_ok()
                     {
+                        layers += 1;
+                    }
+                }
+                Op::Mask(light) => {
+                    let kind = if *light {
+                        MaskKind::Luminosity
+                    } else {
+                        MaskKind::Alpha
+                    };
+                    if sb.push_mask(kind).is_ok() {
                         layers += 1;
                     }
                 }

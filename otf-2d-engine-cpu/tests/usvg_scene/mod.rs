@@ -10,8 +10,8 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{
-    BlendSpace, Cap, ColorStop, Dash, DashPattern, Extend, FillRule, ImageRef, Join, Paint,
-    Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle, Tiling,
+    BlendSpace, Cap, ColorStop, Dash, DashPattern, Extend, FillRule, ImageRef, Join, LayerOptions,
+    MaskKind, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle, Tiling,
 };
 use resvg::tiny_skia;
 use resvg::usvg;
@@ -120,8 +120,19 @@ fn group(
     group: &usvg::Group,
     parent: Affine,
 ) -> Result<(), Unsupported> {
-    if group.mask().is_some() {
-        return Err("mask".into());
+    let mut masks = Vec::new();
+    let mut mask = group.mask();
+    while let Some(m) = mask {
+        // The engine measures light in the space the scene blends in.
+        let space = match m.color_interpolation() {
+            usvg::ColorInterpolation::LinearRGB => BlendSpace::LinearLight,
+            _ => BlendSpace::Srgb,
+        };
+        if m.kind() == usvg::MaskType::Luminance && space != cx.accept.space {
+            return Err("a luminance mask in the other colour space".into());
+        }
+        masks.push(m);
+        mask = m.mask();
     }
     if !group.filters().is_empty() {
         return Err("filter".into());
@@ -155,6 +166,15 @@ fn group(
             .map_err(|e| format!("layer: {e}"))?;
         layers += 1;
     }
+    // A layer for each mask, as SVG isolates what it masks.
+    for _ in &masks {
+        let isolated = LayerOptions {
+            isolated: true,
+            ..LayerOptions::default()
+        };
+        sb.push_layer_with(&isolated, Affine::IDENTITY, None)
+            .map_err(|e| format!("layer: {e}"))?;
+    }
     for child in group.children() {
         match child {
             usvg::Node::Group(g) => self::group(sb, cx, g, space)?,
@@ -162,6 +182,30 @@ fn group(
             usvg::Node::Image(i) if cx.accept.images => image(sb, cx, i, space)?,
             usvg::Node::Image(_) => return Err("image".into()),
             usvg::Node::Text(_) => return Err("text".into()),
+        }
+    }
+    for m in &masks {
+        let kind = match m.kind() {
+            usvg::MaskType::Luminance => MaskKind::Luminosity,
+            usvg::MaskType::Alpha => MaskKind::Alpha,
+        };
+        let r = m.rect();
+        let region = PathBuilder::new()
+            .rect(Rect::new(
+                r.left().into(),
+                r.top().into(),
+                r.right().into(),
+                r.bottom().into(),
+            ))
+            .build();
+        sb.push_mask(kind).map_err(|e| format!("mask: {e}"))?;
+        sb.push_layer(BlendMode::SrcOver, 1.0, space, Some(&region))
+            .map_err(|e| format!("mask: {e}"))?;
+        self::group(sb, cx, m.root(), space)?;
+        layers += 3;
+        for _ in 0..3 {
+            sb.pop_layer().map_err(|e| format!("mask: {e}"))?;
+            layers -= 1;
         }
     }
     for _ in 0..layers {

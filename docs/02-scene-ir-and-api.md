@@ -480,6 +480,10 @@ impl<'a> SceneBuilder<'a> {
 
     pub fn pop_layer(&mut self) -> Result<(), EncodeError>;
 
+    /// Opens a soft mask for the layer directly around it, as the last thing
+    /// in that layer; closed by `pop_layer` (§6, D-109).
+    pub fn push_mask(&mut self, kind: MaskKind) -> Result<(), EncodeError>;
+
     // ---- Tiling patterns (D-105) ----
 
     /// Until the matching `pop_pattern`, draws are the pattern's content,
@@ -532,6 +536,12 @@ pub enum EncodeError {
     InvalidTextStroke,
     /// `push_text_clip` with no clipping text to clip to (D-106).
     NoTextClip,
+    /// `push_mask` without a layer directly around it (D-109).
+    NoMaskedLayer,
+    /// Something drawn or opened in a layer after its mask.
+    AfterMask,
+    /// A content tag in a mask.
+    InMask,
 }
 ```
 
@@ -677,6 +687,25 @@ A run is drawn in one of PDF's eight modes, `Tr` 0 to 7:
 - A stroke follows the glyph's own outline: synthetic bold widens the fill and not the stroke.
 - An invisible run draws nothing, adds nothing to a layer's bounds, and needs no font lent to the CPU renderer. It stays in `items()`, with its source text, for a searchable layer over a scan.
 - Clipping runs collect until `push_text_clip`, which clips to the union of their filled shapes, whichever clipping mode they use. That is what `ET` does in PDF, except that the clip ends at `pop_layer` rather than at `Q`.
+
+### Soft masks
+
+A layer may end with a mask (D-109): a group that is not shown, but says how much of the layer shows at each pixel. It is PDF's `SMask` and SVG's `<mask>`.
+
+```rust
+sb.push_layer(blend, alpha, transform, clip)?;
+// ... the content ...
+sb.push_mask(MaskKind::Luminosity)?; // or MaskKind::Alpha
+// ... the mask's content ...
+sb.pop_layer()?; // the mask
+sb.pop_layer()?; // the layer
+```
+
+- `Alpha` takes the mask's alpha. `Luminosity` takes its Rec. 709 luminance over black, in the scene's blend space. Where the mask draws nothing, nothing of the layer shows.
+- The mask starts transparent and sees neither the layer nor the target. The layer it masks is not isolated by it: a blend mode inside still sees everything beneath, the target's own pixels included with `Backdrop::Target` (D-107).
+- The mask multiplies the layer's content after the content is drawn and before the layer's own opacity and blend mode apply. In a knockout group it is opacity, not shape.
+- A mask holds anything a layer may but content tags. To clip or fade it, or to mask it in turn, open a layer inside it.
+- PDF's backdrop colour (`BC`) and transfer function (`TR`) are the producer's to draw: a rectangle beneath the mask's content is the first.
 
 ### Source text
 
@@ -890,7 +919,7 @@ pub enum DrawItem<'a> {
     Image  { image: ImageRef, transform: Affine, sampling: Sampling, alpha: f32, clip: ClipView<'a> },
     /// `BoxShadow::shadow_shape` and `box_shape` give the shapes CSS defines (D-99).
     Shadow { shadow: BoxShadow, transform: Affine, paint: Paint, clip: ClipView<'a> },
-    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, clip: ClipView<'a>, bounds: Rect },
+    BeginLayer { layer: LayerIndex, blend: BlendMode, alpha: f32, mixes: bool, isolated: bool, knockout: bool, masked: bool, mask: Option<MaskKind>, clip: ClipView<'a>, bounds: Rect },
     EndLayer   { layer: LayerIndex },
     BeginTag   { role: Option<&'a str>, id: Option<&'a str>, alt: Option<&'a str>, lang: Option<&'a str> },
     EndTag,

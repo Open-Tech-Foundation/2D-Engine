@@ -123,6 +123,9 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             .draw_image(image, transform, sampling, alpha)
             .expect("image"),
         DrawItem::BeginLayer {
+            mask: Some(kind), ..
+        } => sb.push_mask(kind).expect("mask"),
+        DrawItem::BeginLayer {
             blend,
             alpha,
             isolated,
@@ -351,11 +354,13 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     mixes,
                     isolated,
                     knockout,
+                    masked,
+                    mask,
                     clip,
                     bounds,
                 } => write!(
                     out,
-                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {} {bounds:?}",
+                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {masked} {mask:?} {} {bounds:?}",
                     clip_text(clip)
                 ),
                 DrawItem::EndLayer { layer } => write!(out, "] {layer}"),

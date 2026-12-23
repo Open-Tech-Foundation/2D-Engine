@@ -12,19 +12,19 @@ use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
     Backdrop, Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener,
     FloatSolid, GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge,
-    ImagePaint, ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend,
-    RenderError, RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd,
-    SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments,
-    composite_group, composite_layer, composite_layer_f32, decode_f32_in, decode_premul,
-    encode_f32_in, encode_f32_onto, render_gradient, render_gradient_f32, render_image,
-    render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
-    render_solid_f32, render_solid_masked, render_solid_paint,
+    ImagePaint, ImageSource, MaskPixels, PatternCell, PatternPaint, Pipeline, PixelFormat,
+    RasterBackend, RenderError, RenderParams, RenderStats, Renderer, Segment, ShadowPaint,
+    ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec, SurfaceSize, TargetMut,
+    clip_segments, composite_group, composite_layer, composite_layer_f32, decode_f32_in,
+    decode_premul, encode_f32_in, encode_f32_onto, mask_layer, render_gradient,
+    render_gradient_f32, render_image, render_image_f32, render_pattern, render_pattern_f32,
+    render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef, ResolveParams,
-    ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene,
-    StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
+    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, MaskKind,
+    NO_REF, PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef,
+    ResolveParams, ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling,
+    Scene, StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -214,6 +214,15 @@ impl CpuBackend {
                     let past = (desc.first_draw as usize)
                         .saturating_add(desc.draw_len as usize)
                         .max(index);
+                    if let Some(mask) = desc.mask {
+                        // Drawn over the layer it masks, the innermost open
+                        // one, and multiplied into it when it closes.
+                        if !layers.open_mask(layer, desc, mask) {
+                            index = past;
+                        }
+                        self.mask_clip = None;
+                        continue;
+                    }
                     let alpha = desc.alpha;
                     // One element of a knockout group (D-104): it needs a
                     // buffer whatever it is, and takes the place of what
@@ -224,7 +233,8 @@ impl CpuBackend {
                         index = past;
                         continue;
                     }
-                    let grouped = element || desc.knockout || (desc.isolated && desc.mixes);
+                    let grouped =
+                        element || desc.knockout || desc.masked || (desc.isolated && desc.mixes);
                     if alpha >= 1.0 && desc.blend == BlendMode::SrcOver && !grouped {
                         // Source-over at full opacity composites exactly as
                         // its draws would on their own: no buffer (D-86).
@@ -261,6 +271,11 @@ impl CpuBackend {
                 }
                 ResolvedKind::EndLayer { layer } => {
                     if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        if layers.open.last().is_some_and(|open| open.mask.is_some()) {
+                            layers.close_mask(&self.tables);
+                            self.mask_clip = None;
+                            continue;
+                        }
                         let outer = layers.open.len().checked_sub(2);
                         if outer.is_some_and(|outer| layers.open[outer].knockout) {
                             let inside = resolved.layers().get(layer as usize).and_then(|desc| {
@@ -379,11 +394,17 @@ impl CpuBackend {
         self.shape = true;
         // A mask built for a layer inside is not in this frame's pixels.
         self.mask_clip = None;
-        for draw in draws {
-            if !matches!(
-                draw.kind,
-                ResolvedKind::BeginLayer { .. } | ResolvedKind::EndLayer { .. }
-            ) {
+        let mut index = 0;
+        while let Some(draw) = draws.get(index) {
+            index += 1;
+            if let ResolvedKind::BeginLayer { layer } = draw.kind {
+                // A mask is opacity, not shape (D-109).
+                if let Some(desc) = resolved.layers().get(layer as usize)
+                    && desc.mask.is_some()
+                {
+                    index += (desc.draw_len as usize).saturating_sub(1);
+                }
+            } else if !matches!(draw.kind, ResolvedKind::EndLayer { .. }) {
                 let mut target = element.target_in(&mut layers.buffers[slot]);
                 self.render_draw(
                     resolved,
@@ -1431,6 +1452,8 @@ struct OpenLayer {
     /// Blends inside stop at it, and elements inside knock out (D-104).
     isolated: bool,
     knockout: bool,
+    /// It is the mask of the layer below it in the stack (D-109).
+    mask: Option<MaskKind>,
     /// Which of the stack's buffers it draws into.
     slot: usize,
     /// The destination's format, which the buffer shares: 8-bit or float.
@@ -1495,11 +1518,73 @@ impl LayerStack {
             blend: group.blend,
             isolated: group.isolated,
             knockout: group.knockout,
+            mask: None,
             slot,
             format,
         };
         self.clear_buffer(slot, open.len());
         self.open.push(open);
+    }
+
+    /// Opens the mask of the innermost open layer, over the part of it the
+    /// mask reaches (D-109). False when there is nothing to draw: a mask
+    /// that reaches none of the layer hides it all.
+    ///
+    /// Out of line, as [`LayerStack::close_mask`] is: inlined, the two grew
+    /// the draw loop enough to cost scenes without a mask 4 to 7%.
+    #[inline(never)]
+    fn open_mask(&mut self, layer: u32, desc: &ResolvedLayer, kind: MaskKind) -> bool {
+        let Some(masked) = self.open.last().copied() else {
+            return false;
+        };
+        let region = pixel_bounds(desc.bounds.intersect(masked.frame.rect()));
+        let buffer = region.intersect(masked.buffer.rect());
+        if region.is_empty() || buffer.is_empty() {
+            self.clear_buffer(masked.slot, masked.len());
+            return false;
+        }
+        let group = Group {
+            isolated: true,
+            ..Group::PLAIN
+        };
+        self.open_layer(
+            layer,
+            Frame::of(region),
+            Frame::of(buffer),
+            group,
+            masked.format,
+        );
+        if let Some(open) = self.open.last_mut() {
+            open.mask = Some(kind);
+        }
+        true
+    }
+
+    /// Closes the mask on top of the stack: multiplies it into the layer it
+    /// masks.
+    #[inline(never)]
+    fn close_mask(&mut self, tables: &FineTables) {
+        let Some(mask) = self.open.pop() else {
+            return;
+        };
+        let (Some(masked), Some(kind)) = (self.open.last(), mask.mask) else {
+            return;
+        };
+        let (below, above) = self.buffers.split_at_mut(mask.slot);
+        mask_layer(
+            &mut below[masked.slot][..masked.len()],
+            masked.buffer.width,
+            masked.format,
+            kind,
+            &MaskPixels {
+                pixels: &above[0][..mask.len()],
+                x: (i64::from(mask.buffer.x) - i64::from(masked.buffer.x)) as i32,
+                y: (i64::from(mask.buffer.y) - i64::from(masked.buffer.y)) as i32,
+                width: mask.buffer.width,
+                height: mask.buffer.height,
+            },
+            tables,
+        );
     }
 
     /// Makes `buffers[slot]` `len` transparent bytes.

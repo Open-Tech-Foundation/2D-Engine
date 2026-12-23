@@ -65,12 +65,13 @@ Glyph runs need the fonts the scene names, lent with
   and skew included; filled, stroked, as a clip, or left out when invisible
 - Layers as groups with their clip, opacity, `mix-blend-mode` and
   `isolation`
+- Soft masks, as `<mask>`, by alpha or luminosity
 - Box shadows: the shape blurred by `feGaussianBlur` at CSS's σ, under a
   clip to outside the box, or inside it for an inset shadow
 - Content tags as groups with an ID, a language and a `<title>`
 
 Refused with an error: a blend mode reaching through a group that SVG
-isolates (one with an opacity, clip or blend mode), a knockout group with
+isolates (one with an opacity, clip, mask or blend mode), a knockout group with
 a translucent element, overprint, image paints, a clip to synthetic bold text, different start and end caps, a radial focal point outside its
 circle, colour glyphs, and a tag's structure role (unless told to leave roles out).
 

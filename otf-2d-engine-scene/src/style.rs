@@ -1000,3 +1000,31 @@ impl LayerOptions {
         flags
     }
 }
+
+/// What of a mask's content lets the masked layer through (D-109): PDF's
+/// soft-mask subtypes, CSS's `mask-type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MaskKind {
+    /// Its alpha.
+    Alpha,
+    /// How light it is over black: the Rec. 709 luminance of its colour,
+    /// premultiplied, in the scene's blend space. What the content does not
+    /// cover hides.
+    Luminosity,
+}
+
+impl MaskKind {
+    pub(crate) fn flag(self) -> u32 {
+        match self {
+            MaskKind::Alpha => crate::records::LAYER_MASK_ALPHA,
+            MaskKind::Luminosity => crate::records::LAYER_MASK_LUMINOSITY,
+        }
+    }
+
+    /// The kind a layer's flags say it is, if it is a mask.
+    pub(crate) fn from_flags(flags: u32) -> Option<MaskKind> {
+        [MaskKind::Alpha, MaskKind::Luminosity]
+            .into_iter()
+            .find(|kind| flags & kind.flag() != 0)
+    }
+}

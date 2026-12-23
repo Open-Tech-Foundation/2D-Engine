@@ -36,10 +36,10 @@ use otf_2d_engine_geom::{Affine, Rect};
 
 use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, PatternRef, ShadowRef, StrokeRef};
 use crate::records::LayerDesc;
-use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
+use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT, LAYER_MASKED};
 use crate::scene::Scene;
 use crate::style::TextRenderMode;
-use crate::style::{Cap, FillRule, Sampling};
+use crate::style::{Cap, FillRule, MaskKind, Sampling};
 
 /// What a resolved entry does.
 ///
@@ -145,6 +145,11 @@ pub struct ResolvedLayer {
     pub isolated: bool,
     /// Elements inside replace each other rather than overlap (D-104).
     pub knockout: bool,
+    /// This layer is the mask of its parent, not part of the picture
+    /// (D-109). It is the last thing in the parent.
+    pub mask: Option<MaskKind>,
+    /// The last layer inside is this one's mask (D-109).
+    pub masked: bool,
 }
 
 /// A fully collapsed clip.
@@ -586,6 +591,8 @@ impl Resolver {
             mixes: false,
             isolated: desc.flags & LAYER_ISOLATED != 0,
             knockout: desc.flags & LAYER_KNOCKOUT != 0,
+            mask: MaskKind::from_flags(desc.flags),
+            masked: desc.flags & LAYER_MASKED != 0,
             alpha: desc.alpha,
             clip,
             bounds: Rect::NOTHING,
@@ -634,8 +641,11 @@ impl Resolver {
         layer.bounds = bounds;
         layer.draw_len = draw_len;
 
-        // A nested layer contributes its extent to its parent.
-        self.accumulate(bounds);
+        // A nested layer contributes its extent to its parent. A mask only
+        // ever takes away from it.
+        if self.layers[open.layer as usize].mask.is_none() {
+            self.accumulate(bounds);
+        }
     }
 
     /// Adds `bounds` to the innermost open layer's extent.

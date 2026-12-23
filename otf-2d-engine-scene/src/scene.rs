@@ -29,15 +29,16 @@ use crate::records::ClipRunDesc;
 use crate::records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FLAG_EVEN_ODD,
     FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc, JOIN_BEVEL,
-    JOIN_MITER, JOIN_ROUND, LayerDesc, NodeDesc, PAINT_FLAG_HAS_FOCAL, PATTERN_UNCOLORED,
-    PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec,
-    SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
+    JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_MASKED, LayerDesc, NodeDesc,
+    PAINT_FLAG_HAS_FOCAL, PATTERN_UNCOLORED, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
+    PathDesc, PatternDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc,
+    TransformRec,
 };
 use crate::style::FontIdentity;
 use crate::style::TextRenderMode;
 use crate::style::{
     BoxShadow, ColorStop, ContentTag, Extend, FillRule, Glyph, GlyphOptions, Join, LayerOptions,
-    OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
+    MaskKind, OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, Tiling,
 };
 use crate::unit::SceneUnit;
 use crate::vector::{GlyphRunView, PathView, StrokeView};
@@ -1468,6 +1469,22 @@ impl Scene {
             payload: layer,
             aux: NO_REF,
         });
+        layer
+    }
+
+    /// Opens a layer that masks the one at `masked` (D-109).
+    pub(crate) fn encode_push_mask(&mut self, kind: MaskKind, masked: u32) -> u32 {
+        if let Some(desc) = self.layers.get_mut(masked as usize) {
+            desc.flags |= LAYER_MASKED;
+        }
+        let layer = self.encode_push_layer_with(
+            &LayerOptions::default(),
+            TransformRef::NONE,
+            PathRef::NONE,
+        );
+        if let Some(desc) = self.layers.get_mut(layer as usize) {
+            desc.flags = LAYER_ISOLATED | kind.flag();
+        }
         layer
     }
 

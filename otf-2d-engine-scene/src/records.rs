@@ -449,7 +449,7 @@ pub struct LayerDesc {
     pub push_tag: u32,
     /// Index of the `PopLayer` tag that closed it, or `NO_REF` while open.
     pub pop_tag: u32,
-    /// [`LAYER_ISOLATED`] and [`LAYER_KNOCKOUT`].
+    /// [`LAYER_ISOLATED`], [`LAYER_KNOCKOUT`] and the mask bits.
     pub flags: u32,
     /// Offset into `clip_runs` of the text the layer is clipped to (D-106).
     pub text_clip: u32,
@@ -461,6 +461,14 @@ pub struct LayerDesc {
 pub const LAYER_ISOLATED: u32 = 1 << 0;
 /// Bit 1 of [`LayerDesc::flags`]: a knockout group.
 pub const LAYER_KNOCKOUT: u32 = 1 << 1;
+/// Bit 2 of [`LayerDesc::flags`]: the layer is an alpha mask for the one
+/// around it (D-109).
+pub const LAYER_MASK_ALPHA: u32 = 1 << 2;
+/// Bit 3 of [`LayerDesc::flags`]: the layer is a luminosity mask for the one
+/// around it (D-109).
+pub const LAYER_MASK_LUMINOSITY: u32 = 1 << 3;
+/// Bit 4 of [`LayerDesc::flags`]: the layer's last child is its mask.
+pub const LAYER_MASKED: u32 = 1 << 4;
 
 /// One reusable subtree (Doc 03 §3).
 ///
