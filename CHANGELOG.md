@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole, what is off the surface casting onto it. Matches Chrome within 3
   codes from a deviation of 2 up. The SVG writer writes a `<filter>`.
   `DrawItem::BeginLayer` has `shadows`.
+- `-draw`: `Step::Group` has `isolated`, `knockout` and `shadows` (D-111).
+  A `DropShadow { offset_x, offset_y, blur, color }` is cast by everything
+  the group shows; `blur` is a CSS blur radius, twice the deviation.
 - `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
 
 ### Changed
@@ -44,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `RenderError` has `LayerTooLarge`.
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
   Their types are in the public API, so consumers must move with them.
+- **Breaking:** `-draw`: `Step::Group` has three more fields.
 
 ### Fixed
 

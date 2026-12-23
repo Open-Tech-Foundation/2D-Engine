@@ -231,6 +231,9 @@ fn ours(case: Case) -> Drawing {
     };
     for level in (0..case.depth).rev() {
         step = Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![step],
             transform: level_transform(level, case.turn),
             opacity: if level == 0 { case.opacity } else { 1.0 },
@@ -411,6 +414,9 @@ fn three_full_opacity_unclipped_groups_add_no_layers() {
         },
     };
     let group = |steps, transform| Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps,
         transform,
         opacity: 1.0,
@@ -460,6 +466,9 @@ fn a_group_fades_its_result_not_each_step_inside_it() {
         height: SIZE as f32,
         background: Some(Color::WHITE.into()),
         steps: vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![
                 square(20.0, 20.0, 80.0, 60.0),
                 square(60.0, 50.0, 60.0, 60.0),
@@ -488,6 +497,9 @@ fn a_group_fades_its_result_not_each_step_inside_it() {
 #[test]
 fn a_zero_opacity_group_encodes_nothing_but_is_still_validated() {
     let group = |steps| Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps,
         transform: Affine::IDENTITY,
         opacity: 0.0,
@@ -543,6 +555,9 @@ fn ellipses_lines_and_paths_compose_like_rects() {
         height: SIZE as f32,
         background: Some(ink().into()),
         steps: vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![
                 Step::Ellipse {
                     cx: 64.0,
@@ -695,7 +710,13 @@ fn an_image_inside_a_clipped_faded_group_is_placed_and_clipped_in_group_space() 
         height: SIZE as f32,
         background: Some(Color::WHITE.into()),
         steps: vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![Step::Image {
                     image: ImageRef::new(0),
                     x: 20.0,
@@ -821,6 +842,9 @@ fn every_ink_kind_keeps_its_own_paint() {
         height: SIZE as f32,
         background: None,
         steps: vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![Step::Rect {
                 x: 30.0,
                 y: 30.0,

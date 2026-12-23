@@ -8,8 +8,9 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
-    MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint, PaintColor,
-    PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, TextRenderMode, Tiling, TransformRef,
+    LayerOptions, MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint,
+    PaintColor, PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, TextRenderMode, Tiling,
+    TransformRef,
 };
 
 use std::borrow::Cow;
@@ -20,8 +21,8 @@ use std::sync::Arc;
 use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Pattern, Radius, Shadow, Step, Stop, Stroke,
-    Style, Tag, TextBox,
+    ClipShape, Drawing, DropShadow, Fill, Fit, Ink, PathData, Pattern, Radius, Shadow, Step, Stop,
+    Stroke, Style, Tag, TextBox,
 };
 use crate::resources::Resources;
 use crate::svg::{PathError, parse_path, parse_path_limited};
@@ -45,7 +46,7 @@ pub struct Limits {
     pub stops: usize,
     /// Characters in one text box.
     pub text: usize,
-    /// Shadows on one box.
+    /// Shadows on one box, or on one group.
     pub shadows: usize,
 }
 
@@ -339,6 +340,9 @@ fn check_group_fields(
         transform: group_transform,
         opacity,
         blend: _,
+        isolated: _,
+        knockout: _,
+        shadows,
         clip,
         tag,
     } = step
@@ -347,6 +351,7 @@ fn check_group_fields(
     };
     transform(*group_transform, &at.field("transform"))?;
     fraction(*opacity, &at.field("opacity"))?;
+    check_drop_shadows(shadows, &at.field("shadows"), walk.limits)?;
     if let Some(clip) = clip {
         check_clip(clip, &at.field("clip"), walk.limits)?;
     }
@@ -579,6 +584,26 @@ fn check_style(style: &Style, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result
         finite(shadow.offset_y, &at.field("offset_y"))?;
         non_negative(shadow.blur, &at.field("blur"))?;
         finite(shadow.spread, &at.field("spread"))?;
+        ink(&shadow.color, &at.field("color"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_drop_shadows(
+    shadows: &[DropShadow],
+    at: &Trail<'_>,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    if shadows.len() > limits.shadows {
+        return Err(at.error(Problem::TooMany {
+            limit: limits.shadows,
+        }));
+    }
+    for (index, shadow) in shadows.iter().enumerate() {
+        let at = at.index(index);
+        finite(shadow.offset_x, &at.field("offset_x"))?;
+        finite(shadow.offset_y, &at.field("offset_y"))?;
+        non_negative(shadow.blur, &at.field("blur"))?;
         ink(&shadow.color, &at.field("color"))?;
     }
     Ok(())
@@ -863,7 +888,8 @@ fn encode_group(
 }
 
 /// Opens the layer a group needs, if it needs one: at full opacity,
-/// source-over and unclipped, a group is only a transform (D-86).
+/// source-over, unclipped, plain and without shadows, a group is only a
+/// transform (D-86).
 #[inline(never)]
 fn open_group(
     step: &Step,
@@ -873,6 +899,9 @@ fn open_group(
     let Step::Group {
         opacity,
         blend,
+        isolated,
+        knockout,
+        shadows,
         clip,
         ..
     } = step
@@ -880,11 +909,35 @@ fn open_group(
         return Ok(false);
     };
     let clip = clip.as_ref().map(clip_path);
-    let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
+    let options = LayerOptions {
+        blend: *blend,
+        alpha: *opacity,
+        isolated: *isolated,
+        knockout: *knockout,
+    };
+    let layered = options != LayerOptions::default() || clip.is_some() || !shadows.is_empty();
     if layered {
-        sb.push_layer(*blend, *opacity, transform, clip.as_ref())?;
+        let shadows = drop_shadows(sb, shadows)?;
+        sb.push_layer_with_shadows(&options, &shadows, transform, clip.as_ref())?;
     }
     Ok(layered)
+}
+
+/// Drop shadows as the scene takes them, in the same order.
+pub(crate) fn drop_shadows(
+    sb: &mut SceneBuilder<'_>,
+    shadows: &[DropShadow],
+) -> Result<Vec<otf_2d_engine_scene::DropShadow>, EncodeError> {
+    shadows
+        .iter()
+        .map(|shadow| {
+            Ok(otf_2d_engine_scene::DropShadow {
+                offset: Vec2::new(shadow.offset_x as f64, shadow.offset_y as f64),
+                sigma: shadow.blur as f64 / 2.0,
+                color: paint_color(sb, &shadow.color)?,
+            })
+        })
+        .collect()
 }
 
 /// [`encode_step`] for a step that holds no others.

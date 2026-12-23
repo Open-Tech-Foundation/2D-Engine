@@ -232,6 +232,9 @@ fn social_card() -> Drawing {
 
     // The "NEW" badge: a rotated group, with a check mark drawn as SVG data.
     steps.push(Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![
             rect(
                 0.0,
@@ -361,6 +364,9 @@ fn social_card() -> Drawing {
         ));
     }
     steps.push(Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: stripes,
         transform: Affine::rotate_about(0.06, Point::new(930.0, 330.0)),
         opacity: 0.9,
@@ -483,6 +489,9 @@ fn badge() -> Drawing {
         x += width + 8.0 + (index % 3) as f32 * 3.0;
     }
     steps.push(Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: bars,
         transform: Affine::IDENTITY,
         opacity: 0.9,
@@ -546,6 +555,9 @@ fn certificate() -> Drawing {
         ),
         // A watermark monogram: a big star, faded and turned.
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![Step::Path {
                 data: "M 0 -110 L 32 -34 L 114 -34 L 48 14 L 70 92 L 0 46 L -70 92 \
                        L -48 14 L -114 -34 L -32 -34 Z"
@@ -577,6 +589,9 @@ fn certificate() -> Drawing {
     steps.extend(text_lines(180.0, 300.0, &[640.0, 610.0, 580.0], 80));
     // The seal, with two ribbon tails behind it.
     steps.push(Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![
             Step::Path {
                 data: "M 470 540 L 430 640 L 470 620 L 500 660 L 525 570 Z".into(),
@@ -688,6 +703,9 @@ fn annotation() -> Drawing {
                 Style::fill(rgba(148, 163, 184, 160)),
             ),
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,

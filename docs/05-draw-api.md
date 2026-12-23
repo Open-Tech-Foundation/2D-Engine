@@ -80,7 +80,9 @@ pub enum Step {
               tag: Option<Tag> },                      // alt text matters most here
     Text    (TextBox),
     Group   { steps: Vec<Step>, transform: Transform, opacity: f32,
-              blend: BlendMode, clip: Option<ClipShape>, tag: Option<Tag> },
+              blend: BlendMode, isolated: bool, knockout: bool,
+              shadows: Vec<DropShadow>, clip: Option<ClipShape>,
+              tag: Option<Tag> },
 }
 
 pub struct Tag {                       // content tag (D-65): PDF/UA, SVG ids
@@ -104,6 +106,12 @@ pub struct Shadow {                    // one shadow of a box-shadow list, CSS's
     pub offset_x: f32, pub offset_y: f32,
     pub blur: f32, pub spread: f32,
     pub color: Ink, pub inset: bool,
+}
+
+pub struct DropShadow {                // CSS drop-shadow(), of a group's own shape (D-111)
+    pub offset_x: f32, pub offset_y: f32,
+    pub blur: f32,                     // twice the deviation, as Shadow's and text-shadow's
+    pub color: Ink,
 }
 
 pub enum Fill {
@@ -190,7 +198,7 @@ How steps map onto `SceneBuilder`:
 | `Text` | One `otf-fonts-layout` `layout_spans` call with one span → one `draw_glyphs` per laid-out run, with `SourceText::with_clusters` — cluster offsets per glyph, not text for the whole run — so a PDF writes `ToUnicode` per glyph and copied text, right-to-left included, comes back exact. A background is a fill under the text; a stroke strokes the glyph outlines |
 | `tag` on a step | `push_tag` / `pop_tag` around the step, outside its layer |
 | `Ink::Cmyk`, `Ink::Spot`, `overprint` | `PaintColor::Process(Cmyk)`, `PaintColor::Spot` with the name interned, `fill_with` / `stroke_with` and `DrawOptions::overprint` |
-| `Group` | `push_layer` with its transform and clip |
+| `Group` | `push_layer_with_shadows` with its transform, clip, flags and shadows; no layer when it is only a transform |
 
 **Compositing** is Canvas 2D's and CSS's: `build` declares
 `BlendSpace::Srgb` on the scene (D-100), so translucent paint, layer
@@ -204,7 +212,7 @@ fresh scene, or one another drawing built, takes it as it is.
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
 (10,000 characters), path commands per path (100,000), stops per gradient (256),
-shadows per box (64).
+shadows per box or group (64).
 Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
 each group opens at most one layer and one tag, and the step inside may open
 one more of each, so a drawing within the cap always fits the scene's
@@ -265,11 +273,27 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.5** | Box shadows on `Rect` and `Text` (D-102) | The scene's shadow item (D-99) | Done |
 | **DA.7** | Pattern fills: `Fill::Pattern`, coloured and uncoloured, on every fill and stroke | TD.4 (D-105) | Done |
 | **DA.8** | Text render modes: `TextBox.mode`, stroked, invisible and clipping text | TD.6 (D-106) | Done |
+| **DA.9** | `Group.isolated`, `Group.knockout` and `Group.shadows` (D-111) | TD.3 (D-104), D-110 | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.9 (2026-12-23)
+
+- **`isolated` and `knockout`** are the scene layer's own flags (D-104). A
+  plain group at full opacity is still only a transform and opens no layer.
+- **`Group::shadows`** is a list of `DropShadow`, cast by everything the
+  group shows after its clip, in the group's space, the first on top. They
+  fade and blend with the group and isolate it (D-110). To have one shadow
+  cast another, as chained CSS filters do, nest groups.
+- **`blur` is twice the deviation** everywhere in this crate: in `Shadow`,
+  in `DropShadow`, in CSS `box-shadow` and `text-shadow` and in Canvas's
+  `shadowBlur`. Only CSS `drop-shadow()` takes the deviation itself; a
+  binding that parses it doubles the length.
+- **It is a type of its own**, not `Shadow`: spread and inset have no
+  meaning for a free shape, so neither can be asked for.
 
 ### Settled while building DA.8 (2026-12-22)
 

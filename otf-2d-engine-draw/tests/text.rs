@@ -398,6 +398,9 @@ fn text_modes(_: bool) -> Result<Image, String> {
         Step::Text(in_mode(2.0, TextRenderMode::Stroke)),
         Step::Text(in_mode(46.0, TextRenderMode::FillStroke)),
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: inside,
             transform: Affine::IDENTITY,
             opacity: 1.0,
@@ -1312,6 +1315,9 @@ fn a_mode_takes_the_paints_it_uses_and_clips_to_the_end_of_its_list() {
     let outline = |mode, opacity| {
         outline_of(&drawn(vec![
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![Step::Text(in_mode(Some(mode), both(opacity))), dot(), dot()],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,

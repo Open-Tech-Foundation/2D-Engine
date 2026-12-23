@@ -98,6 +98,18 @@ pub enum Step {
         /// not show through each other.
         opacity: f32,
         blend: BlendMode,
+        /// Blend modes inside mix only with what the group itself draws, not
+        /// with what is beneath it, as CSS `isolation: isolate` (D-104).
+        isolated: bool,
+        /// Each step inside replaces the ones before it where it covers
+        /// them, instead of painting over them, as a PDF knockout group: a
+        /// translucent step shows what is beneath the group, not its
+        /// neighbours.
+        knockout: bool,
+        /// Drop shadows, as CSS `filter: drop-shadow()`, cast by everything
+        /// the group shows, after its clip; the first is on top. They fade
+        /// and blend with the group, are not cut by its clip, and isolate it.
+        shadows: Vec<DropShadow>,
         clip: Option<ClipShape>,
         /// Marks the group for accessibility and vector writers: a PDF
         /// structure element, an SVG element ID (D-65).
@@ -233,6 +245,37 @@ impl Shadow {
             spread: 0.0,
             color: color.into(),
             inset: false,
+        }
+    }
+}
+
+/// A shadow in the shape of what casts it, a group or text, beneath it.
+///
+/// Drawn whole: it shows through where the caster is translucent, as CSS
+/// `filter: drop-shadow()` and `text-shadow` do. [`Shadow`] is the box's
+/// kind, with spread and inset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropShadow {
+    /// How far right the shadow is moved; negative is left.
+    pub offset_x: f32,
+    /// How far down the shadow is moved; negative is up.
+    pub offset_y: f32,
+    /// The blur radius, twice the Gaussian's standard deviation, as for
+    /// [`Shadow`], CSS `text-shadow` and Canvas `shadowBlur`. (CSS
+    /// `drop-shadow()` gives the deviation itself: double it.) Zero is a
+    /// sharp edge; negative is an error.
+    pub blur: f32,
+    pub color: Ink,
+}
+
+impl DropShadow {
+    /// CSS `offset_x offset_y blur color`.
+    pub fn new(offset_x: f32, offset_y: f32, blur: f32, color: impl Into<Ink>) -> DropShadow {
+        DropShadow {
+            offset_x,
+            offset_y,
+            blur,
+            color: color.into(),
         }
     }
 }

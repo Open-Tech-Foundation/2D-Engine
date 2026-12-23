@@ -6,12 +6,12 @@
 //! hostile caller sends can panic.
 
 use otf_2d_engine_color::BlendMode;
-use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_cpu::{CpuRenderer, ImageView, PixelFormat, Pixmap, RenderError, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, Extend, Fill, Fit, ImageRef,
-    Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Pattern, Point, Problem,
-    ProcessColor, Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag, Vec2, build,
-    check,
+    Affine, BuildError, Cap, ClipShape, Cmyk, Color, Dash, Drawing, DropShadow, Extend, Fill, Fit,
+    ImageRef, Ink, Join, Limits, OverprintMode, Path, PathBuilder, PathData, Pattern, Point,
+    Problem, ProcessColor, Radius, Resources, Sampling, Shadow, Step, Stop, Stroke, Style, Tag,
+    Vec2, build, check,
 };
 use otf_2d_engine_geom::{Rect, RectRadii};
 use otf_2d_engine_scene::{
@@ -137,6 +137,25 @@ fn render(scene: &Scene) -> Vec<u8> {
     render_sized(scene, SIZE)
 }
 
+/// Renders a random drawing. The one thing a renderer may refuse of it is a
+/// shadow cast from too far away (D-110).
+fn render_or_refuse(scene: &Scene) {
+    let bytes = picture();
+    let views = [ImageView::new(
+        &bytes,
+        PICTURE.0,
+        PICTURE.1,
+        PixelFormat::Rgba8Premul,
+    )];
+    let mut params = RenderParams::new(64, 64);
+    params.images = Some(&views);
+    let mut pixmap = Pixmap::new(64, 64, PixelFormat::Rgba8Premul);
+    match CpuRenderer::new().render(scene, &mut pixmap.as_target(), &params) {
+        Err(RenderError::LayerTooLarge { .. }) => {}
+        _ => drop(render_sized(scene, 64)),
+    }
+}
+
 fn error(drawing: &Drawing) -> BuildError {
     let mut scene = Scene::new();
     let error =
@@ -228,6 +247,9 @@ fn a_drawing_renders_as_the_same_scene_built_by_hand() {
             }),
         },
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![Step::Path {
                 data: PathData::Path(star.clone()),
                 style: Style::fill(ink()),
@@ -324,7 +346,13 @@ fn group_transforms_compose_from_the_inside_out() {
     let outer = Affine::scale(1.5).then(Affine::translate(Vec2::new(10.0, 4.0)));
     let step_turn = Affine::translate(Vec2::new(3.0, 1.0));
     let ours = drawing(vec![Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![rect(
                 10.0,
                 10.0,
@@ -365,6 +393,9 @@ fn group_transforms_compose_from_the_inside_out() {
 #[test]
 fn full_opacity_and_unclipped_groups_add_no_layer() {
     let scene = built(&drawing(vec![Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![rect(0.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
         transform: Affine::IDENTITY,
         opacity: 1.0,
@@ -397,6 +428,9 @@ fn what_cannot_show_is_not_encoded() {
         },
     )]);
     empty(vec![Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![rect(0.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
         transform: Affine::IDENTITY,
         opacity: 0.0,
@@ -504,6 +538,9 @@ fn a_tagged_group_wraps_its_layer_in_the_tag() {
         background: None,
         ..drawing(vec![
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![rect(0.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
                 transform: Affine::IDENTITY,
                 opacity: 0.5,
@@ -512,6 +549,9 @@ fn a_tagged_group_wraps_its_layer_in_the_tag() {
                 tag: Some(tag),
             },
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![rect(20.0, 0.0, 10.0, 10.0, Style::fill(ink()))],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -662,6 +702,9 @@ fn a_cover_fit_of_the_same_shape_needs_no_clip() {
 fn a_rounded_faded_image_in_a_group_is_clipped_in_the_groups_space() {
     let turn = Affine::rotate_about(0.4, Point::new(48.0, 48.0));
     let ours = drawing(vec![Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps: vec![Step::Image {
             image: ImageRef::new(0),
             x: 12.0,
@@ -960,6 +1003,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         ),
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![
                     rect(0.0, 0.0, 1.0, 1.0, Style::fill(ink())),
                     rect(
@@ -981,6 +1027,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         ),
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -999,6 +1048,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         ),
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::translate(Vec2::new(f64::NAN, 0.0)),
                 opacity: 1.0,
@@ -1065,6 +1117,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         ),
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -1082,6 +1137,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         // it, so validation must too, before anything is encoded.
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -1097,6 +1155,9 @@ fn every_bad_field_is_an_error_that_names_it() {
         ),
         (
             drawing(vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -1164,6 +1225,9 @@ fn limits_hold() {
     };
     let one = || rect(0.0, 0.0, 1.0, 1.0, Style::fill(ink()));
     let group = |steps| Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps,
         transform: Affine::IDENTITY,
         opacity: 1.0,
@@ -1418,6 +1482,13 @@ fn any_image() -> BoxedStrategy<Step> {
         .boxed()
 }
 
+/// Drop shadows of these offsets and blurs.
+fn drop_shadows(list: Vec<(f32, f32, f32)>) -> Vec<DropShadow> {
+    list.into_iter()
+        .map(|(x, y, blur)| DropShadow::new(x, y, blur, ink()))
+        .collect()
+}
+
 fn any_step() -> BoxedStrategy<Step> {
     let leaf = prop_oneof![
         (
@@ -1470,8 +1541,16 @@ fn any_step() -> BoxedStrategy<Step> {
             any_f32(),
             prop::option::of((any_f32(), any_f32())),
             any_blend(),
+            (
+                any::<bool>(),
+                any::<bool>(),
+                prop::collection::vec((any_f32(), any_f32(), any_f32()), 0..2),
+            ),
         )
-            .prop_map(|(steps, opacity, scale, clip, blend)| Step::Group {
+            .prop_map(|(steps, opacity, scale, clip, blend, group)| Step::Group {
+                isolated: group.0,
+                knockout: group.1,
+                shadows: drop_shadows(group.2),
                 steps,
                 transform: Affine::scale(scale as f64),
                 opacity,
@@ -1498,9 +1577,7 @@ proptest! {
         let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
         let mut scene = Scene::new();
         match build(&drawing, &mut scene, &resources(), &Limits::default()) {
-            Ok(()) => {
-                render_sized(&scene, 64);
-            }
+            Ok(()) => render_or_refuse(&scene),
             Err(error) => {
                 prop_assert!(scene.is_empty());
                 prop_assert!(!error.field.is_empty());
@@ -1783,8 +1860,16 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
             0.0f32..=1.0,
             any_renderable_clip(),
             any_renderable_tag(),
+            (
+                any::<bool>(),
+                any::<bool>(),
+                prop::collection::vec((any_sane_f32(), any_sane_f32(), 0.0f32..20.0), 0..3),
+            ),
         )
-            .prop_map(|(steps, scale, opacity, clip, tag)| Step::Group {
+            .prop_map(|(steps, scale, opacity, clip, tag, group)| Step::Group {
+                isolated: group.0,
+                knockout: group.1,
+                shadows: drop_shadows(group.2),
                 steps,
                 transform: Affine::scale(scale as f64),
                 opacity,
@@ -1807,9 +1892,7 @@ proptest! {
         let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
         let mut scene = Scene::new();
         match build(&drawing, &mut scene, &resources(), &Limits::default()) {
-            Ok(()) => {
-                render_sized(&scene, 64);
-            }
+            Ok(()) => render_or_refuse(&scene),
             Err(error) => {
                 prop_assert!(scene.is_empty());
                 prop_assert!(!error.field.is_empty());
@@ -1901,6 +1984,9 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
         draw_group_clip_opacity = drawing(vec![
             rect(0.0, 0.0, 96.0, 30.0, Style::fill(ink())),
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![
                     rect(0.0, 0.0, 96.0, 96.0, Style::fill(accent())),
                     Step::Ellipse { cx: 48.0, cy: 60.0, rx: 30.0, ry: 20.0, style: Style::fill(green()) },
@@ -1926,7 +2012,7 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
                 let disc = |blend| Step::Ellipse { cx, cy, rx: 10.0, ry: 10.0,
                     style: Style { opacity: 0.9, blend, ..Style::fill(fill) } };
                 steps.push(if index < 12 { disc(blend) } else {
-                    Step::Group { steps: vec![disc(BlendMode::SrcOver)], transform: Affine::IDENTITY,
+                    Step::Group { isolated: false, knockout: false, shadows: Vec::new(), steps: vec![disc(BlendMode::SrcOver)], transform: Affine::IDENTITY,
                         opacity: 1.0, blend, clip: None, tag: None }
                 });
             }
@@ -1950,6 +2036,9 @@ fn corpus() -> (GoldenSuite, Vec<(&'static str, Drawing)>) {
         draw_image_radius_opacity = drawing(vec![
             rect(0.0, 40.0, 96.0, 16.0, Style::fill(ink())),
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![Step::Image {
                     image: ImageRef::new(0),
                     x: 12.0,
