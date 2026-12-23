@@ -302,7 +302,63 @@ fn check_steps(steps: &[Step], at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Resul
     Ok(())
 }
 
+/// Checks one step. Only a group recurses, and it is checked apart from the
+/// other kinds: one function holding every kind's locals would cost a deep
+/// drawing kilobytes of stack at each level, and overflow a thread's in a
+/// debug build.
 fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    match step {
+        Step::Group { .. } => check_group(step, at, walk),
+        _ => check_leaf(step, at, walk),
+    }
+}
+
+/// [`check_step`] for a group.
+#[inline(never)]
+fn check_group(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    let Step::Group { steps, .. } = step else {
+        return Ok(());
+    };
+    check_depth(at, walk)?;
+    check_group_fields(step, at, walk)?;
+    walk.depth += 1;
+    check_steps(steps, &at.field("steps"), walk)?;
+    walk.depth -= 1;
+    Ok(())
+}
+
+/// A group's own fields, its steps aside.
+#[inline(never)]
+fn check_group_fields(
+    step: &Step,
+    at: &Trail<'_>,
+    walk: &mut Walk<'_, '_>,
+) -> Result<(), BuildError> {
+    let Step::Group {
+        steps: _,
+        transform: group_transform,
+        opacity,
+        blend: _,
+        clip,
+        tag,
+    } = step
+    else {
+        return Ok(());
+    };
+    transform(*group_transform, &at.field("transform"))?;
+    fraction(*opacity, &at.field("opacity"))?;
+    if let Some(clip) = clip {
+        check_clip(clip, &at.field("clip"), walk.limits)?;
+    }
+    if let Some(tag) = tag {
+        check_tag(tag, &at.field("tag"), walk)?;
+    }
+    Ok(())
+}
+
+/// [`check_step`] for a step that holds no others.
+#[inline(never)]
+fn check_leaf(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
     let limits = walk.limits;
     match step {
         Step::Rect {
@@ -400,28 +456,7 @@ fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
             }
             Ok(())
         }
-        Step::Group {
-            steps,
-            transform: group_transform,
-            opacity,
-            blend: _,
-            clip,
-            tag,
-        } => {
-            check_depth(at, walk)?;
-            transform(*group_transform, &at.field("transform"))?;
-            fraction(*opacity, &at.field("opacity"))?;
-            if let Some(clip) = clip {
-                check_clip(clip, &at.field("clip"), limits)?;
-            }
-            if let Some(tag) = tag {
-                check_tag(tag, &at.field("tag"), walk)?;
-            }
-            walk.depth += 1;
-            check_steps(steps, &at.field("steps"), walk)?;
-            walk.depth -= 1;
-            Ok(())
-        }
+        Step::Group { .. } => Ok(()),
     }
 }
 
@@ -774,7 +809,87 @@ fn encode_steps(
 }
 
 /// Encodes one step. True when what follows it is clipped to its text.
+/// Groups are apart from the rest for the reason they are in
+/// [`check_step`].
 fn encode_step(
+    step: &Step,
+    outer: Affine,
+    enc: &Encoding<'_, '_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<bool, EncodeError> {
+    match step {
+        Step::Group { .. } => encode_group(step, outer, enc, sb).map(|()| false),
+        _ => encode_leaf(step, outer, enc, sb),
+    }
+}
+
+/// [`encode_step`] for a group.
+#[inline(never)]
+fn encode_group(
+    step: &Step,
+    outer: Affine,
+    enc: &Encoding<'_, '_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), EncodeError> {
+    let Step::Group {
+        steps,
+        transform,
+        opacity,
+        tag,
+        ..
+    } = step
+    else {
+        return Ok(());
+    };
+    if *opacity <= 0.0 {
+        // Faded to nothing: nothing inside can show.
+        return Ok(());
+    }
+    let inner = transform.then(outer);
+    // The tag wraps the layer, so a writer sees the whole group, clip and
+    // fade included, as one structure element.
+    if let Some(tag) = tag {
+        push_tag(sb, tag)?;
+    }
+    let layered = open_group(step, inner, sb)?;
+    encode_steps(steps, inner, enc, sb).map_err(|(_, e)| e)?;
+    if layered {
+        sb.pop_layer()?;
+    }
+    if tag.is_some() {
+        sb.pop_tag()?;
+    }
+    Ok(())
+}
+
+/// Opens the layer a group needs, if it needs one: at full opacity,
+/// source-over and unclipped, a group is only a transform (D-86).
+#[inline(never)]
+fn open_group(
+    step: &Step,
+    transform: Affine,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<bool, EncodeError> {
+    let Step::Group {
+        opacity,
+        blend,
+        clip,
+        ..
+    } = step
+    else {
+        return Ok(false);
+    };
+    let clip = clip.as_ref().map(clip_path);
+    let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
+    if layered {
+        sb.push_layer(*blend, *opacity, transform, clip.as_ref())?;
+    }
+    Ok(layered)
+}
+
+/// [`encode_step`] for a step that holds no others.
+#[inline(never)]
+fn encode_leaf(
     step: &Step,
     outer: Affine,
     enc: &Encoding<'_, '_>,
@@ -865,40 +980,7 @@ fn encode_step(
             }
             Ok(())
         }
-        Step::Group {
-            steps,
-            transform,
-            opacity,
-            blend,
-            clip,
-            tag,
-        } => {
-            if *opacity <= 0.0 {
-                // Faded to nothing: nothing inside can show.
-                return Ok(false);
-            }
-            let inner = transform.then(outer);
-            let clip = clip.as_ref().map(clip_path);
-            // At full opacity, source-over and unclipped, a group is only a
-            // transform: no layer (D-86).
-            let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
-            // The tag wraps the layer, so a writer sees the whole group,
-            // clip and fade included, as one structure element.
-            if let Some(tag) = tag {
-                push_tag(sb, tag)?;
-            }
-            if layered {
-                sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
-            }
-            encode_steps(steps, inner, enc, sb).map_err(|(_, e)| e)?;
-            if layered {
-                sb.pop_layer()?;
-            }
-            if tag.is_some() {
-                sb.pop_tag()?;
-            }
-            Ok(())
-        }
+        Step::Group { .. } => Ok(()),
     }
     .map(|()| false)
 }

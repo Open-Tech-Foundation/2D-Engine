@@ -179,7 +179,8 @@ fn pattern() -> BoxedStrategy<PaintSpec> {
         .boxed()
 }
 
-fn paint() -> impl Strategy<Value = PaintSpec> {
+/// Boxed, as `shadow` is.
+fn paint() -> BoxedStrategy<PaintSpec> {
     prop_oneof![
         1 => pattern(),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
@@ -188,6 +189,7 @@ fn paint() -> impl Strategy<Value = PaintSpec> {
         1 => ((number(), number()), number(), prop::option::of((number(), number())), stops(), 0u8..3)
             .prop_map(|(c, r, focal, stops, extend)| PaintSpec::Radial { c, r, focal, stops, extend }),
     ]
+    .boxed()
 }
 
 fn text() -> impl Strategy<Value = Option<String>> {

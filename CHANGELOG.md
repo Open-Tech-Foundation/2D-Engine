@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
   Their types are in the public API, so consumers must move with them.
 
+### Fixed
+
+- `-draw`: a drawing nested to the deepest level allowed overflowed a 2 MiB
+  thread stack in a debug build with recent compilers. Checking and building
+  a group now take a small part of the stack they did.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

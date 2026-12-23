@@ -191,6 +191,33 @@ fn deepest(levels: usize) -> Drawing {
     drawing(vec![rect(0.0, 0.0, 4.0, 4.0), step])
 }
 
+/// The deepest drawing builds on half the stack a Rust thread gets by
+/// default, unoptimised too: what a level costs is a group's locals, not
+/// every step kind's.
+#[test]
+fn the_deepest_drawing_needs_little_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let limits = Limits {
+                depth: Limits::MAX_DEPTH,
+                ..Limits::default()
+            };
+            let images = [(4, 4)];
+            let mut scene = Scene::new();
+            build(
+                &deepest(Limits::MAX_DEPTH),
+                &mut scene,
+                &Resources::images(&images),
+                &limits,
+            )
+            .expect("builds");
+        })
+        .expect("a thread")
+        .join()
+        .expect("it fits");
+}
+
 #[test]
 fn a_raised_depth_limit_still_fits_the_scene() {
     // The scene nests at most MAX_LAYER_DEPTH layers and MAX_TAG_DEPTH tags.
