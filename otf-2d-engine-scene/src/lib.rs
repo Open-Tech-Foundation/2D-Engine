@@ -32,8 +32,9 @@ pub use handles::{
 pub use otf_2d_engine_color::BlendSpace;
 pub use records::{
     ALTERNATE_CMYK, ALTERNATE_RGB, ClipRunDesc, ColorStopRec, ContentTagDesc, DrawKind, DrawTag,
-    FLAG_EVEN_ODD, FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec, GlyphRunDesc,
-    JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc,
+    DropShadowDesc, FLAG_EVEN_ODD, FLAG_OVERPRINT, FLAG_OVERPRINT_NONZERO, FontDesc, GlyphRec,
+    GlyphRunDesc, JOIN_BEVEL, JOIN_MITER, JOIN_ROUND, LAYER_ISOLATED, LAYER_KNOCKOUT,
+    LAYER_MASK_ALPHA, LAYER_MASK_LUMINOSITY, LAYER_MASKED, LayerDesc, NodeDesc,
     PAINT_FLAG_HAS_FOCAL, PATTERN_UNCOLORED, PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind,
     PathDesc, PatternDesc, PrintColorDesc, RunRec, SHADOW_INSET, ShadowDesc, ShapeKind, StrokeDesc,
     TransformRec,
@@ -45,15 +46,15 @@ pub use resolve::{
 pub use scene::{Scene, SceneMemory, color_from_record, color_space_from_u32};
 pub use serialize::SceneDecodeError;
 pub use style::{
-    BoxShadow, Cap, ColorStop, ContentTag, Dash, DashPattern, DrawOptions, Extend, FillRule,
-    FontIdentity, Glyph, GlyphOptions, Hinting, Join, LayerOptions, MAX_PATTERN_OVERLAP,
-    OverprintMode, Paint, PaintColor, Sampling, SourceText, StrokeStyle, TextRenderMode, TextRun,
-    Tiling,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, DashPattern, DeviceShadow, DrawOptions,
+    DropShadow, Extend, FillRule, FontIdentity, Glyph, GlyphOptions, Hinting, Join, LayerOptions,
+    MAX_PATTERN_OVERLAP, MaskKind, OverprintMode, Paint, PaintColor, Sampling, SourceText,
+    StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 pub use unit::SceneUnit;
 pub use vector::{
-    ClipElement, ClipView, DrawItem, GlyphRunView, Items, LayerIndex, PathView, Stops, StrokeView,
-    TextClip, UnitRequired, VectorBackend, VectorParams,
+    ClipElement, ClipView, DrawItem, GlyphRunView, Items, LayerIndex, LayerShadows, PathView,
+    Stops, StrokeView, TextClip, UnitRequired, VectorBackend, VectorParams,
 };
 
 // The README examples run as doctests.

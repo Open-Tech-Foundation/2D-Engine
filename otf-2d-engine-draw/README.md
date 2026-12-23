@@ -70,6 +70,9 @@ writer such as `otf-pdf` unchanged.
   `Collection`; `measure_text` sizes a box before it is drawn
 - `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
 - Text render modes: stroked, invisible, and text that clips what follows
+- Text of several styles and languages in one box, laid out as one paragraph
+- Drop shadows of groups and of text, as CSS `drop-shadow()` and
+  `text-shadow`; isolated and knockout groups
 - Box shadows on rects and text boxes, outer and inset, as CSS
   `box-shadow` lists them
 - Fills: colours, CMYK and spot inks, linear and radial gradients, and

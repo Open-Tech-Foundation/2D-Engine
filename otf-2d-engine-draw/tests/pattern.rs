@@ -267,6 +267,9 @@ fn what_a_pattern_cannot_hold_is_refused_before_encoding() {
         tiled(|pattern| {
             pattern.uncolored = uncolored;
             pattern.steps = vec![Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![step],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,
@@ -322,6 +325,9 @@ fn what_a_pattern_cannot_hold_is_refused_before_encoding() {
 
     let tagged = tiled(|pattern| {
         pattern.steps = vec![Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![],
             transform: Affine::IDENTITY,
             opacity: 1.0,
@@ -388,6 +394,9 @@ fn the_deepest_drawing_with_a_pattern_builds() {
         let mut step = faded(pattern.into());
         for _ in 0..groups {
             step = Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![step],
                 transform: Affine::IDENTITY,
                 opacity: 0.5,

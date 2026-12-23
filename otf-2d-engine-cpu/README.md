@@ -61,6 +61,8 @@ assert_eq!(stats.draws_resolved, 2);
   in every PDF text render mode, `COLR` colour glyphs included
 - `Pixmap`, or any caller-owned buffer through `TargetMut`, in premultiplied
   RGBA or BGRA 8-bit or RGBA `f32`
+- Drawing onto the pixels a target already holds, such as a photo, with
+  `RenderParams::backdrop`
 - An `f32` pipeline for Display P3 and Rec.2020 colours, chosen per render
 - Optional threads from a pool the caller supplies, and a glyph cache within
   a byte budget (`CacheBudgets`)

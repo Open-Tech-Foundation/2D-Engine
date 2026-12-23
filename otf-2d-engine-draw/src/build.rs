@@ -8,8 +8,9 @@ use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawOptions, EncodeError, FillRule, Join,
-    MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint, PaintColor,
-    PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, TextRenderMode, Tiling, TransformRef,
+    LayerOptions, MAX_LAYER_DEPTH, MAX_PATTERN_DEPTH, MAX_PATTERN_OVERLAP, MAX_TAG_DEPTH, Paint,
+    PaintColor, PatternRef, Scene, SceneBuilder, StopsRef, StrokeStyle, TextRenderMode, Tiling,
+    TransformRef,
 };
 
 use std::borrow::Cow;
@@ -20,8 +21,8 @@ use std::sync::Arc;
 use crate::css::SyntaxError;
 use crate::error::{BuildError, Problem, Trail};
 use crate::model::{
-    ClipShape, Drawing, Fill, Fit, Ink, PathData, Pattern, Radius, Shadow, Step, Stop, Stroke,
-    Style, Tag, TextBox,
+    ClipShape, Drawing, DropShadow, Fill, Fit, Ink, PathData, Pattern, Radius, Shadow, Step, Stop,
+    Stroke, Style, Tag, TextBox,
 };
 use crate::resources::Resources;
 use crate::svg::{PathError, parse_path, parse_path_limited};
@@ -43,9 +44,11 @@ pub struct Limits {
     pub path_commands: usize,
     /// Stops in one gradient.
     pub stops: usize,
-    /// Characters in one text box.
+    /// Characters in one text box, its spans included.
     pub text: usize,
-    /// Shadows on one box.
+    /// Spans in one text box.
+    pub spans: usize,
+    /// Shadows on one box, on one group, or of one box's text.
     pub shadows: usize,
 }
 
@@ -54,7 +57,9 @@ impl Limits {
     /// than the scene's [`MAX_LAYER_DEPTH`] and [`MAX_TAG_DEPTH`]. Each group
     /// opens at most one layer and one tag, and a step inside the innermost
     /// may open one more of each, so a drawing within it always fits the
-    /// scene and is never refused halfway through encoding.
+    /// scene and is never refused halfway through encoding. The one step that
+    /// opens two layers, a faded text box whose text has shadows, is refused
+    /// inside the deepest.
     pub const MAX_DEPTH: usize = {
         let scene = if MAX_LAYER_DEPTH < MAX_TAG_DEPTH {
             MAX_LAYER_DEPTH
@@ -73,6 +78,7 @@ impl Default for Limits {
             path_commands: 100_000,
             stops: 256,
             text: 10_000,
+            spans: 1_000,
             shadows: 64,
         }
     }
@@ -302,7 +308,67 @@ fn check_steps(steps: &[Step], at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Resul
     Ok(())
 }
 
+/// Checks one step. Only a group recurses, and it is checked apart from the
+/// other kinds: one function holding every kind's locals would cost a deep
+/// drawing kilobytes of stack at each level, and overflow a thread's in a
+/// debug build.
 fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    match step {
+        Step::Group { .. } => check_group(step, at, walk),
+        _ => check_leaf(step, at, walk),
+    }
+}
+
+/// [`check_step`] for a group.
+#[inline(never)]
+fn check_group(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
+    let Step::Group { steps, .. } = step else {
+        return Ok(());
+    };
+    check_depth(at, walk)?;
+    check_group_fields(step, at, walk)?;
+    walk.depth += 1;
+    check_steps(steps, &at.field("steps"), walk)?;
+    walk.depth -= 1;
+    Ok(())
+}
+
+/// A group's own fields, its steps aside.
+#[inline(never)]
+fn check_group_fields(
+    step: &Step,
+    at: &Trail<'_>,
+    walk: &mut Walk<'_, '_>,
+) -> Result<(), BuildError> {
+    let Step::Group {
+        steps: _,
+        transform: group_transform,
+        opacity,
+        blend: _,
+        isolated: _,
+        knockout: _,
+        shadows,
+        clip,
+        tag,
+    } = step
+    else {
+        return Ok(());
+    };
+    transform(*group_transform, &at.field("transform"))?;
+    fraction(*opacity, &at.field("opacity"))?;
+    check_drop_shadows(shadows, &at.field("shadows"), walk.limits)?;
+    if let Some(clip) = clip {
+        check_clip(clip, &at.field("clip"), walk.limits)?;
+    }
+    if let Some(tag) = tag {
+        check_tag(tag, &at.field("tag"), walk)?;
+    }
+    Ok(())
+}
+
+/// [`check_step`] for a step that holds no others.
+#[inline(never)]
+fn check_leaf(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<(), BuildError> {
     let limits = walk.limits;
     match step {
         Step::Rect {
@@ -358,15 +424,23 @@ fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
             }
             let at_style = at.field("style");
             check_style(&text.style, &at_style, walk)?;
+            for (index, span) in text.spans.iter().enumerate() {
+                let at_spans = at.field("spans");
+                let at = at_spans.index(index);
+                if let Some(fill) = &span.fill {
+                    check_fill(fill, &at.field("fill"), walk)?;
+                }
+                if let Some(stroke) = &span.stroke {
+                    check_stroke(stroke, &at.field("stroke"), walk)?;
+                }
+            }
             if let Some(mode) = text.mode {
-                if mode.fills() && text.style.fill.is_none() {
-                    let what = "fill";
-                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
-                }
-                if mode.strokes() && text.style.stroke.is_none() {
-                    let what = "stroke";
-                    return Err(at_style.field(what).error(Problem::ModeNeeds { what }));
-                }
+                check_mode(text, mode, at)?;
+            }
+            check_drop_shadows(&text.text_shadows, &at.field("text_shadows"), limits)?;
+            let limit = Limits::MAX_DEPTH;
+            if !text.text_shadows.is_empty() && layered(&text.style) && walk.depth >= limit {
+                return Err(at.error(Problem::TooDeep { limit }));
             }
             if let Some(tag) = &text.tag {
                 check_tag(tag, &at.field("tag"), walk)?;
@@ -400,29 +474,34 @@ fn check_step(step: &Step, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
             }
             Ok(())
         }
-        Step::Group {
-            steps,
-            transform: group_transform,
-            opacity,
-            blend: _,
-            clip,
-            tag,
-        } => {
-            check_depth(at, walk)?;
-            transform(*group_transform, &at.field("transform"))?;
-            fraction(*opacity, &at.field("opacity"))?;
-            if let Some(clip) = clip {
-                check_clip(clip, &at.field("clip"), limits)?;
-            }
-            if let Some(tag) = tag {
-                check_tag(tag, &at.field("tag"), walk)?;
-            }
-            walk.depth += 1;
-            check_steps(steps, &at.field("steps"), walk)?;
-            walk.depth -= 1;
-            Ok(())
+        Step::Group { .. } => Ok(()),
+    }
+}
+
+/// Whether every piece of a text box has the paints its mode names. The
+/// box's own style is asked first: what it has, every span has.
+fn check_mode(text: &TextBox, mode: TextRenderMode, at: &Trail<'_>) -> Result<(), BuildError> {
+    let missing = |fill: bool, stroke: bool| match () {
+        () if mode.fills() && !fill => Some("fill"),
+        () if mode.strokes() && !stroke => Some("stroke"),
+        () => None,
+    };
+    let (fill, stroke) = (text.style.fill.is_some(), text.style.stroke.is_some());
+    if (text.spans.is_empty() || !text.text.is_empty())
+        && let Some(what) = missing(fill, stroke)
+    {
+        let at = at.field("style");
+        return Err(at.field(what).error(Problem::ModeNeeds { what }));
+    }
+    for (index, span) in text.spans.iter().enumerate() {
+        let (fill, stroke) = (fill || span.fill.is_some(), stroke || span.stroke.is_some());
+        if let Some(what) = missing(fill, stroke) {
+            let at = at.field("spans");
+            let at = at.index(index);
+            return Err(at.field(what).error(Problem::ModeNeeds { what }));
         }
     }
+    Ok(())
 }
 
 /// Whether the current step may hold steps of its own.
@@ -544,6 +623,26 @@ fn check_style(style: &Style, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result
         finite(shadow.offset_y, &at.field("offset_y"))?;
         non_negative(shadow.blur, &at.field("blur"))?;
         finite(shadow.spread, &at.field("spread"))?;
+        ink(&shadow.color, &at.field("color"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_drop_shadows(
+    shadows: &[DropShadow],
+    at: &Trail<'_>,
+    limits: &Limits,
+) -> Result<(), BuildError> {
+    if shadows.len() > limits.shadows {
+        return Err(at.error(Problem::TooMany {
+            limit: limits.shadows,
+        }));
+    }
+    for (index, shadow) in shadows.iter().enumerate() {
+        let at = at.index(index);
+        finite(shadow.offset_x, &at.field("offset_x"))?;
+        finite(shadow.offset_y, &at.field("offset_y"))?;
+        non_negative(shadow.blur, &at.field("blur"))?;
         ink(&shadow.color, &at.field("color"))?;
     }
     Ok(())
@@ -774,7 +873,115 @@ fn encode_steps(
 }
 
 /// Encodes one step. True when what follows it is clipped to its text.
+/// Groups are apart from the rest for the reason they are in
+/// [`check_step`].
 fn encode_step(
+    step: &Step,
+    outer: Affine,
+    enc: &Encoding<'_, '_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<bool, EncodeError> {
+    match step {
+        Step::Group { .. } => encode_group(step, outer, enc, sb).map(|()| false),
+        _ => encode_leaf(step, outer, enc, sb),
+    }
+}
+
+/// [`encode_step`] for a group.
+#[inline(never)]
+fn encode_group(
+    step: &Step,
+    outer: Affine,
+    enc: &Encoding<'_, '_>,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<(), EncodeError> {
+    let Step::Group {
+        steps,
+        transform,
+        opacity,
+        tag,
+        ..
+    } = step
+    else {
+        return Ok(());
+    };
+    if *opacity <= 0.0 {
+        // Faded to nothing: nothing inside can show.
+        return Ok(());
+    }
+    let inner = transform.then(outer);
+    // The tag wraps the layer, so a writer sees the whole group, clip and
+    // fade included, as one structure element.
+    if let Some(tag) = tag {
+        push_tag(sb, tag)?;
+    }
+    let layered = open_group(step, inner, sb)?;
+    encode_steps(steps, inner, enc, sb).map_err(|(_, e)| e)?;
+    if layered {
+        sb.pop_layer()?;
+    }
+    if tag.is_some() {
+        sb.pop_tag()?;
+    }
+    Ok(())
+}
+
+/// Opens the layer a group needs, if it needs one: at full opacity,
+/// source-over, unclipped, plain and without shadows, a group is only a
+/// transform (D-86).
+#[inline(never)]
+fn open_group(
+    step: &Step,
+    transform: Affine,
+    sb: &mut SceneBuilder<'_>,
+) -> Result<bool, EncodeError> {
+    let Step::Group {
+        opacity,
+        blend,
+        isolated,
+        knockout,
+        shadows,
+        clip,
+        ..
+    } = step
+    else {
+        return Ok(false);
+    };
+    let clip = clip.as_ref().map(clip_path);
+    let options = LayerOptions {
+        blend: *blend,
+        alpha: *opacity,
+        isolated: *isolated,
+        knockout: *knockout,
+    };
+    let layered = options != LayerOptions::default() || clip.is_some() || !shadows.is_empty();
+    if layered {
+        let shadows = drop_shadows(sb, shadows)?;
+        sb.push_layer_with_shadows(&options, &shadows, transform, clip.as_ref())?;
+    }
+    Ok(layered)
+}
+
+/// Drop shadows as the scene takes them, in the same order.
+pub(crate) fn drop_shadows(
+    sb: &mut SceneBuilder<'_>,
+    shadows: &[DropShadow],
+) -> Result<Vec<otf_2d_engine_scene::DropShadow>, EncodeError> {
+    shadows
+        .iter()
+        .map(|shadow| {
+            Ok(otf_2d_engine_scene::DropShadow {
+                offset: Vec2::new(shadow.offset_x as f64, shadow.offset_y as f64),
+                sigma: shadow.blur as f64 / 2.0,
+                color: paint_color(sb, &shadow.color)?,
+            })
+        })
+        .collect()
+}
+
+/// [`encode_step`] for a step that holds no others.
+#[inline(never)]
+fn encode_leaf(
     step: &Step,
     outer: Affine,
     enc: &Encoding<'_, '_>,
@@ -865,40 +1072,7 @@ fn encode_step(
             }
             Ok(())
         }
-        Step::Group {
-            steps,
-            transform,
-            opacity,
-            blend,
-            clip,
-            tag,
-        } => {
-            if *opacity <= 0.0 {
-                // Faded to nothing: nothing inside can show.
-                return Ok(false);
-            }
-            let inner = transform.then(outer);
-            let clip = clip.as_ref().map(clip_path);
-            // At full opacity, source-over and unclipped, a group is only a
-            // transform: no layer (D-86).
-            let layered = *opacity < 1.0 || *blend != BlendMode::SrcOver || clip.is_some();
-            // The tag wraps the layer, so a writer sees the whole group,
-            // clip and fade included, as one structure element.
-            if let Some(tag) = tag {
-                push_tag(sb, tag)?;
-            }
-            if layered {
-                sb.push_layer(*blend, *opacity, inner, clip.as_ref())?;
-            }
-            encode_steps(steps, inner, enc, sb).map_err(|(_, e)| e)?;
-            if layered {
-                sb.pop_layer()?;
-            }
-            if tag.is_some() {
-                sb.pop_tag()?;
-            }
-            Ok(())
-        }
+        Step::Group { .. } => Ok(()),
     }
     .map(|()| false)
 }
@@ -968,6 +1142,11 @@ pub(crate) fn shadows(
     Ok(())
 }
 
+/// Whether a step is drawn in a layer of its own.
+pub(crate) fn layered(style: &Style) -> bool {
+    style.opacity < 1.0 || style.blend != BlendMode::SrcOver
+}
+
 /// Fills then strokes `path`, faded as one when the style has opacity, with
 /// the shadows of `boxed` when the shape is a box.
 fn shape(
@@ -983,7 +1162,7 @@ fn shape(
         return Ok(());
     }
     let transform = style.transform.then(outer);
-    let layered = style.opacity < 1.0 || style.blend != BlendMode::SrcOver;
+    let layered = layered(style);
     if layered {
         sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
     }

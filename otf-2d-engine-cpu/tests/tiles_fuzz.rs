@@ -11,25 +11,40 @@
 //! the scene's blend space (D-100).
 //!
 //! The property: every window's pixels inside the surface are the whole
-//! render's bytes there, and its pixels outside are the base colour.
+//! render's bytes there, and its pixels outside are the base colour. Drawn
+//! onto pixels already there (D-107), any bytes at all, they are left alone.
 
 mod support;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::Font;
-use otf_2d_engine_cpu::{CpuRenderer, ImageView, Pipeline, PixelFormat, RenderParams};
+use otf_2d_engine_cpu::{Backdrop, CpuRenderer, ImageView, Pipeline, PixelFormat, RenderParams};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
-    BlendSpace, BoxShadow, Cap, ColorStop, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
+    BlendSpace, BoxShadow, Cap, ColorStop, Dash, DropShadow, Extend, FillRule, FontIdentity,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene,
+    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
 use proptest::prelude::*;
 
 use support::tiles;
+
+/// Drop shadows as offset, deviation and colour (D-110).
+type Shadows = Vec<(f64, f64, f64, [u8; 4])>;
+
+fn build_shadows(shadows: &Shadows) -> Vec<DropShadow> {
+    shadows
+        .iter()
+        .map(|&(x, y, sigma, [r, g, b, a])| DropShadow {
+            offset: Vec2::new(x, y),
+            sigma,
+            ..DropShadow::new(Color::from_srgb8(r, g, b, a))
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -52,6 +67,7 @@ enum Op {
         blend: BlendMode,
         /// Isolated, knockout (D-104).
         group: (bool, bool),
+        shadows: Shadows,
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
     },
@@ -63,6 +79,8 @@ enum Op {
     },
     /// A layer clipped to the text before it (D-106).
     TextClip,
+    /// A mask for the innermost layer (D-109); the flag is its kind.
+    Mask(bool),
     Glyphs {
         ids: Vec<u32>,
         size: f32,
@@ -180,8 +198,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, caps, dash, transform, paint, path,
             }),
-        2 => (blend(), any::<(bool, bool)>(), 0.05f32..1.2, prop::option::of(path()))
-            .prop_map(|(blend, group, alpha, clip)| Op::Push { blend, group, alpha: alpha.min(1.0), clip }),
+        2 => (blend(), (any::<(bool, bool)>(), prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((-60.0f64..60.0, -60.0f64..60.0, 0.0f64..9.0, any::<[u8; 4]>()), 1..3)]), 0.05f32..1.2, prop::option::of(path()))
+            .prop_map(|(blend, (group, shadows), alpha, clip)| Op::Push { blend, group, shadows, alpha: alpha.min(1.0), clip }),
         2 => Just(Op::Pop),
         1 => (transform(), any::<bool>(), 0.1f32..1.0)
             .prop_map(|(transform, nearest, alpha)| Op::Image { transform, nearest, alpha }),
@@ -193,6 +211,7 @@ fn op() -> impl Strategy<Value = Op> {
                 ids, size, transform, mode, stroke,
             }),
         2 => Just(Op::TextClip),
+        1 => any::<bool>().prop_map(Op::Mask),
         2 => shadow(),
     ]
 }
@@ -388,23 +407,35 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                 Op::Push {
                     blend,
                     group,
+                    shadows,
                     alpha,
                     clip,
                 } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer_with(
+                        .push_layer_with_shadows(
                             &LayerOptions {
                                 blend: *blend,
                                 alpha: *alpha,
                                 isolated: group.0,
                                 knockout: group.1,
                             },
+                            &build_shadows(shadows),
                             Affine::IDENTITY,
                             clip.as_ref(),
                         )
                         .is_ok()
                     {
+                        layers += 1;
+                    }
+                }
+                Op::Mask(light) => {
+                    let kind = if *light {
+                        MaskKind::Luminosity
+                    } else {
+                        MaskKind::Alpha
+                    };
+                    if sb.push_mask(kind).is_ok() {
                         layers += 1;
                     }
                 }
@@ -507,6 +538,23 @@ fn picture() -> Vec<u8> {
         .collect()
 }
 
+/// Pixels unrelated to their neighbours, and not all premultiplied: colour
+/// above alpha, and for a float target components outside `0..=1`.
+fn noise(seed: u32, x: i32, y: i32, format: PixelFormat) -> [u8; 16] {
+    let mut v = seed ^ (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
+    let mut out = [0; 16];
+    for channel in out.as_chunks_mut::<4>().0 {
+        v = (v ^ (v >> 15)).wrapping_mul(0x2c1b_3c6d);
+        v ^= v >> 13;
+        *channel = if format.is_float() {
+            ((v % 1000) as f32 / 700.0 - 0.2).to_ne_bytes()
+        } else {
+            v.to_ne_bytes()
+        };
+    }
+    out
+}
+
 /// A window: its origin and size.
 fn window() -> impl Strategy<Value = (i32, i32, u32, u32)> {
     (-10i32..70, -10i32..70, 1u32..40, 1u32..40)
@@ -531,6 +579,7 @@ proptest! {
         threaded in any::<bool>(),
         shift in (0.0..1.0f64, 0.0..1.0f64),
         srgb in any::<bool>(),
+        onto in prop::option::of(any::<u32>()),
     ) {
         let space = if srgb { BlendSpace::Srgb } else { BlendSpace::LinearLight };
         let scene = scene(&ops, space);
@@ -548,9 +597,15 @@ proptest! {
             params.threads = Some(&pool);
         }
         let format = render.1;
+        if onto.is_some() {
+            params.backdrop = Backdrop::Target;
+        }
+        let seed = onto.unwrap_or(0);
+        let noise = |x: i32, y: i32| noise(seed, x, y, format);
+        let under: Option<tiles::Under<'_>> = if onto.is_some() { Some(&noise) } else { None };
         let bytes = format.bytes_per_pixel();
         let mut renderer = CpuRenderer::new();
-        let whole = tiles::render(&mut renderer, &scene, &params, format, None, size.0, size.1)
+        let whole = tiles::render_onto(&mut renderer, &scene, &params, format, None, size, under)
             .expect("the whole render");
         let base = tiles::render(
             &mut renderer, &scene, &params, format, Some((-100_000, -100_000)), 1, 1,
@@ -558,8 +613,8 @@ proptest! {
         .expect("the clear");
 
         for (x, y, width, height) in windows {
-            let tile = tiles::render(
-                &mut renderer, &scene, &params, format, Some((x, y)), width, height,
+            let tile = tiles::render_onto(
+                &mut renderer, &scene, &params, format, Some((x, y)), (width, height), under,
             )
             .expect("the window");
             for row in 0..height {
@@ -567,9 +622,12 @@ proptest! {
                     let (dx, dy) = (x + column as i32, y + row as i32);
                     let at = (row * width + column) as usize * bytes;
                     let inside = (0..size.0 as i32).contains(&dx) && (0..size.1 as i32).contains(&dy);
+                    let kept = noise(dx, dy);
                     let want = if inside {
                         let at = (dy as usize * size.0 as usize + dx as usize) * bytes;
                         &whole[at..at + bytes]
+                    } else if onto.is_some() {
+                        &kept[..bytes]
                     } else {
                         &base[..]
                     };

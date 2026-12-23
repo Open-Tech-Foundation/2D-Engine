@@ -7,10 +7,11 @@ mod round_trip;
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, PathEl, PathShape, Point, Rect, Size, Vec2};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, Extend, FillRule,
-    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor,
-    ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle, TextRenderMode, TextRun, Tiling, UnitRequired, VectorBackend, VectorParams,
+    Cap, ClipElement, ColorStop, ContentTag, Dash, DrawItem, DrawOptions, DropShadow, EncodeError,
+    Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind,
+    OverprintMode, Paint, PaintColor, ResolveParams, ResolvedScene, Resolver, Sampling, Scene,
+    SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
+    UnitRequired, VectorBackend, VectorParams,
 };
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use proptest::prelude::*;
@@ -656,6 +657,7 @@ enum Op {
         mode: u32,
     },
     TextClip,
+    Mask,
     Image {
         alpha: f32,
     },
@@ -663,6 +665,8 @@ enum Op {
         blend: BlendMode,
         /// Isolated, knockout (D-104).
         group: (bool, bool),
+        /// How many drop shadows (D-110).
+        shadows: u8,
         clip: u8,
         alpha: f32,
     },
@@ -704,9 +708,11 @@ fn arb_op() -> impl Strategy<Value = Op> {
             mode
         }),
         Just(Op::TextClip),
+        Just(Op::Mask),
         (0.0f32..=1.0).prop_map(|alpha| Op::Image { alpha }),
-        (blend(), any::<(bool, bool)>(), 0u8..4, 0.0f32..=1.0).prop_map(
-            |(blend, group, clip, alpha)| Op::PushLayer {
+        (blend(), any::<(bool, bool)>(), 0u8..3, 0u8..4, 0.0f32..=1.0).prop_map(
+            |(blend, group, shadows, clip, alpha)| Op::PushLayer {
+                shadows,
                 blend,
                 group,
                 clip,
@@ -765,7 +771,10 @@ fn random_paint(sb: &mut SceneBuilder<'_>, which: u8, t: f32) -> Paint {
                 ..Tiling::new(Rect::new(0.0, 0.0, 9.0, 7.0))
             };
             let content = random_paint(sb, if uncolored { 0 } else { 3 }, t);
-            sb.push_pattern(&tiling).unwrap();
+            if sb.push_pattern(&tiling) == Err(EncodeError::AfterMask) {
+                // Whatever it would paint is refused too.
+                return Paint::hex(0x204080ff);
+            }
             sb.push_layer(BlendMode::SrcOver, 0.5, Affine::IDENTITY, Some(&wave()))
                 .unwrap();
             sb.fill(FillRule::NonZero, Affine::IDENTITY, &content, &wave())
@@ -823,6 +832,11 @@ fn build_random(ops: &[Op]) -> Scene {
                     sb.stroke(&style, Affine::IDENTITY, &paint, &wave())
                 }
                 Op::TextClip => sb.push_text_clip(),
+                Op::Mask => sb.push_mask(if index % 2 == 0 {
+                    MaskKind::Alpha
+                } else {
+                    MaskKind::Luminosity
+                }),
                 Op::Glyphs { count, text, mode } => {
                     let glyphs: Vec<_> = (0..count)
                         .map(|i| Glyph::new(i as u32 + 1, i as f32 * 5.0, 0.0))
@@ -854,6 +868,7 @@ fn build_random(ops: &[Op]) -> Scene {
                 Op::PushLayer {
                     blend,
                     group,
+                    shadows,
                     clip,
                     alpha,
                 } => {
@@ -865,13 +880,21 @@ fn build_random(ops: &[Op]) -> Scene {
                         2 => (Affine::rotate(0.5), Some(&rect)),
                         _ => (Affine::IDENTITY, Some(&disc)),
                     };
-                    sb.push_layer_with(
+                    let shadows: Vec<_> = (0..shadows)
+                        .map(|i| DropShadow {
+                            offset: Vec2::new(f64::from(i) * 7.0, 3.5),
+                            sigma: f64::from(i) * 1.5,
+                            ..DropShadow::new(Color::from_srgb8(200, 40, i, 180))
+                        })
+                        .collect();
+                    sb.push_layer_with_shadows(
                         &LayerOptions {
                             blend,
                             alpha,
                             isolated: group.0,
                             knockout: group.1,
                         },
+                        &shadows,
                         transform,
                         path,
                     )

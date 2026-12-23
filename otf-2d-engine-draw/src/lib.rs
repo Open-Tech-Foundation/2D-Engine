@@ -88,8 +88,8 @@ pub use css::{SyntaxError, parse_color};
 pub use error::{BuildError, Problem};
 pub use font::{CssFont, parse_font};
 pub use model::{
-    ClipShape, Direction, Drawing, Fill, Fit, FontSpec, FontStyle, Ink, PathData, Pattern, Radius,
-    Shadow, Step, Stop, Stroke, Style, Tag, TextBox, VAlign,
+    ClipShape, Direction, Drawing, DropShadow, Fill, Fit, FontSpec, FontStyle, Ink, PathData,
+    Pattern, Radius, Shadow, Step, Stop, Stroke, Style, Tag, TextBox, TextSpan, VAlign,
 };
 pub use resources::{ImageSizes, Resources};
 pub use svg::parse_path;

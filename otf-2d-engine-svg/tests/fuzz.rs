@@ -15,14 +15,28 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2};
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, LayerOptions, Paint, Sampling, Scene, SceneBuilder, SceneUnit,
-    StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
+    BoxShadow, Cap, ColorStop, ContentTag, Dash, DropShadow, Extend, FillRule, FontIdentity,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene,
+    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
 use otf_2d_engine_testing::fonts;
 use proptest::prelude::*;
+
+/// Drop shadows as offset, deviation and colour (D-110).
+type Shadows = Vec<(f64, f64, f64, [u8; 4])>;
+
+fn build_shadows(shadows: &Shadows) -> Vec<DropShadow> {
+    shadows
+        .iter()
+        .map(|&(x, y, sigma, [r, g, b, a])| DropShadow {
+            offset: Vec2::new(x, y),
+            sigma,
+            ..DropShadow::new(Color::from_srgb8(r, g, b, a))
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -46,6 +60,7 @@ enum Op {
         blend: BlendMode,
         /// Isolated, knockout (D-104).
         group: (bool, bool),
+        shadows: Shadows,
         alpha: f32,
         clip: Option<Vec<(u8, f64, f64)>>,
         transform: [f64; 6],
@@ -66,6 +81,8 @@ enum Op {
     },
     /// A layer clipped to the text before it (D-106).
     TextClip,
+    /// A mask for the innermost layer (D-109); the flag is its kind.
+    Mask(bool),
     Glyphs {
         ids: Vec<u32>,
         size: f32,
@@ -179,7 +196,8 @@ fn pattern() -> BoxedStrategy<PaintSpec> {
         .boxed()
 }
 
-fn paint() -> impl Strategy<Value = PaintSpec> {
+/// Boxed, as `shadow` is.
+fn paint() -> BoxedStrategy<PaintSpec> {
     prop_oneof![
         1 => pattern(),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
@@ -188,6 +206,7 @@ fn paint() -> impl Strategy<Value = PaintSpec> {
         1 => ((number(), number()), number(), prop::option::of((number(), number())), stops(), 0u8..3)
             .prop_map(|(c, r, focal, stops, extend)| PaintSpec::Radial { c, r, focal, stops, extend }),
     ]
+    .boxed()
 }
 
 fn text() -> impl Strategy<Value = Option<String>> {
@@ -237,8 +256,8 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(width, join, limit, caps, dash, transform, paint, path)| Op::Stroke {
                 width, join, limit, caps, dash, transform, paint, path,
             }),
-        2 => (blend(), any::<(bool, bool)>(), -0.5f32..1.5, prop::option::of(path()), transform())
-            .prop_map(|(blend, group, alpha, clip, transform)| Op::Push { blend, group, alpha, clip, transform }),
+        2 => (blend(), (any::<(bool, bool)>(), prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((number(), number(), prop_oneof![4 => 0.0f64..30.0, 1 => number()], any::<[u8; 4]>()), 1..3)]), -0.5f32..1.5, prop::option::of(path()), transform())
+            .prop_map(|(blend, (group, shadows), alpha, clip, transform)| Op::Push { blend, group, shadows, alpha, clip, transform }),
         2 => Just(Op::Pop),
         1 => (text(), text(), text(), text())
             .prop_map(|(role, id, alt, lang)| Op::Tag { role, id, alt, lang }),
@@ -254,6 +273,7 @@ fn op() -> impl Strategy<Value = Op> {
                 ids, size, bold: if mode > 3 { 0.0 } else { bold }, skew, variations, transform, mode, stroke,
             }),
         1 => Just(Op::TextClip),
+        1 => any::<bool>().prop_map(Op::Mask),
         2 => shadow(),
     ]
 }
@@ -448,24 +468,36 @@ fn scene(ops: &[Op]) -> Scene {
                 Op::Push {
                     blend,
                     group,
+                    shadows,
                     alpha,
                     clip,
                     transform,
                 } => {
                     let clip = clip.as_ref().map(|c| build_path(c));
                     if sb
-                        .push_layer_with(
+                        .push_layer_with_shadows(
                             &LayerOptions {
                                 blend: *blend,
                                 alpha: *alpha,
                                 isolated: group.0,
                                 knockout: group.1,
                             },
+                            &build_shadows(shadows),
                             Affine::new(*transform),
                             clip.as_ref(),
                         )
                         .is_ok()
                     {
+                        layers += 1;
+                    }
+                }
+                Op::Mask(light) => {
+                    let kind = if *light {
+                        MaskKind::Luminosity
+                    } else {
+                        MaskKind::Alpha
+                    };
+                    if sb.push_mask(kind).is_ok() {
                         layers += 1;
                     }
                 }

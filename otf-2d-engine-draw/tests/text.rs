@@ -5,11 +5,12 @@
 //! as build errors, never panics (TF.1, Doc 05 §7).
 
 use otf_2d_engine_cpu::otf_fonts_core::Font;
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderError, RenderParams};
 use otf_2d_engine_draw::{
-    Affine, Align, BuildError, Collection, Color, Direction, Drawing, FaceId, Family, Fill,
-    FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Shadow, Step, Stop,
-    Stroke, Style, Tag, TextBox, TextRenderMode, VAlign, build, check, measure_text,
+    Affine, Align, BuildError, Collection, Color, Direction, Drawing, DropShadow, FaceId, Family,
+    Fill, FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Shadow, Step,
+    Stop, Stroke, Style, Tag, TextBox, TextRenderMode, TextSpan, VAlign, build, check,
+    measure_text,
 };
 use otf_2d_engine_scene::{
     DrawItem, EncodeError, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, ResolveParams,
@@ -398,6 +399,9 @@ fn text_modes(_: bool) -> Result<Image, String> {
         Step::Text(in_mode(2.0, TextRenderMode::Stroke)),
         Step::Text(in_mode(46.0, TextRenderMode::FillStroke)),
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: inside,
             transform: Affine::IDENTITY,
             opacity: 1.0,
@@ -447,6 +451,7 @@ fn a_text_box_is_the_scene_one_layout_spans_call_makes() {
         LATIN,
         &style,
         &[Span::text(0..LATIN.len(), style)],
+        &[],
         &LayoutOptions::new(size).width(width),
     )
     .expect("layout");
@@ -1068,6 +1073,44 @@ fn mostly(range: core::ops::Range<f32>) -> impl Strategy<Value = f32> {
     ]
 }
 
+/// Mostly a language, or none; now and then not one.
+fn language() -> impl Strategy<Value = Option<String>> {
+    let tags = ["ja", "tr", "sr-Latn", "zz-unknown", "", "not a tag"];
+    prop_oneof![
+        6 => Just(None),
+        6 => prop::sample::select(tags[..4].to_vec()).prop_map(|tag| Some(tag.to_owned())),
+        1 => prop::sample::select(tags[4..].to_vec()).prop_map(|tag| Some(tag.to_owned())),
+    ]
+}
+
+fn any_span() -> impl Strategy<Value = TextSpan> {
+    let text = prop::sample::select(vec![" fire", "", "שלום ", "தமிழ்", "\u{0301}", "\n", "fi"]);
+    let family = prop::sample::select(vec![
+        "Noto Sans",
+        "Noto Sans",
+        "Noto Sans Hebrew",
+        "Missing",
+    ]);
+    let font = (family, mostly(4.0..40.0), 100.0f32..900.0);
+    (
+        text,
+        prop::option::of(font),
+        prop::bool::ANY,
+        prop::bool::ANY,
+        language(),
+    )
+        .prop_map(|(text, font, fill, stroke, language)| TextSpan {
+            text: text.to_owned(),
+            font: font.map(|(family, size, weight)| FontSpec {
+                weight,
+                ..FontSpec::new(family, size)
+            }),
+            fill: fill.then(|| accent().into()),
+            stroke: stroke.then(|| Stroke::new(ink(), 1.0)),
+            language,
+        })
+}
+
 fn any_text_box() -> impl Strategy<Value = TextBox> {
     let text = prop_oneof![
         3 => Just(LATIN.to_owned()),
@@ -1112,6 +1155,11 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
             prop_oneof![2 => Just(None), 1 => (mostly(0.0..30.0), mostly(-10.0..10.0), prop::bool::ANY).prop_map(Some)],
             prop_oneof![4 => Just(Affine::IDENTITY), 1 => (-3.0f64..3.0).prop_map(|t| Affine::rotate_about(t, Point::new(32.0, 32.0)))],
         ),
+        (
+            prop_oneof![1 => Just(Vec::new()), 1 => prop::collection::vec(any_span(), 1..4)],
+            prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((mostly(-9.0..9.0), mostly(0.0..12.0)), 1..3)],
+            language(),
+        ),
     )
         .prop_map(
             |(
@@ -1119,6 +1167,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                 (families, size, weight, italic),
                 (line_height, max_lines, ellipsis, direction, align),
                 (padding, opacity, (stroke, mode), shadow, transform),
+                (spans, text_shadows, language),
             )| {
                 let mut style = Style::fill(ink());
                 style.opacity = opacity;
@@ -1148,6 +1197,12 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                     padding,
                     style,
                     mode: mode.and_then(TextRenderMode::from_u32),
+                    spans,
+                    language,
+                    text_shadows: text_shadows
+                        .into_iter()
+                        .map(|(offset, blur)| DropShadow::new(offset, 2.0, blur, accent()))
+                        .collect(),
                     ..TextBox::new(text, x, y, sans(16.0), ink())
                 }
             },
@@ -1168,7 +1223,15 @@ proptest! {
         let mut scene = Scene::new();
         match build(&drawing, &mut scene, &resources(), &Limits::default()) {
             Ok(()) => {
-                let _ = render(&scene, 64, 64);
+                let mut params = RenderParams::new(64, 64);
+                params.fonts = Some(collection());
+                let mut pixmap = Pixmap::new(64, 64, PixelFormat::Rgba8Premul);
+                // A shadow may be cast from too far away to draw (D-110).
+                match CpuRenderer::new().render(&scene, &mut pixmap.as_target(), &params) {
+                    Err(RenderError::LayerTooLarge { .. }) => {}
+                    Ok(_) => {}
+                    Err(error) => panic!("{error}"),
+                }
             }
             Err(error) => {
                 prop_assert!(scene.is_empty());
@@ -1311,6 +1374,9 @@ fn a_mode_takes_the_paints_it_uses_and_clips_to_the_end_of_its_list() {
     let outline = |mode, opacity| {
         outline_of(&drawn(vec![
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![Step::Text(in_mode(Some(mode), both(opacity))), dot(), dot()],
                 transform: Affine::IDENTITY,
                 opacity: 1.0,

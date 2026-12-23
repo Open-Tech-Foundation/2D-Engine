@@ -27,15 +27,17 @@ mod stroke;
 mod threads;
 
 pub use backend::{
-    Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
+    Backdrop, Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats,
+    Renderer,
 };
 pub use binning::{BinStats, Binner, SurfaceSize, TileBins, TileEntry, TileGeometry};
 pub use fine::{
-    FineStats, FineTables, FloatSolid, GradientGeometry, GradientPaint, GradientStop,
+    EffectWork, FineStats, FineTables, FloatSolid, GradientGeometry, GradientPaint, GradientStop,
     GroupComposite, ImageEdge, ImagePaint, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT,
-    MAX_PATTERN_CELL_BYTES, PatternCell, PatternPaint, ShadowPaint, Simd, SolidPaint,
-    composite_group, composite_layer, composite_layer_f32, decode_premul, encode_f32,
-    encode_f32_in, float_pixel_at, render_gradient, render_gradient_f32, render_image,
+    MAX_LAYER_BYTES, MAX_PATTERN_CELL_BYTES, MaskPixels, PatternCell, PatternPaint, ShadowCast,
+    ShadowPaint, Simd, SolidPaint, cast_shadows, clip_layer, composite_group, composite_layer,
+    composite_layer_f32, decode_f32_in, decode_premul, encode_f32, encode_f32_in, encode_f32_onto,
+    float_pixel_at, mask_layer, render_gradient, render_gradient_f32, render_image,
     render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
     render_solid, render_solid_f32, render_solid_masked, render_solid_paint,
 };

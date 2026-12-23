@@ -1000,3 +1000,125 @@ impl LayerOptions {
         flags
     }
 }
+
+/// What of a mask's content lets the masked layer through (D-109): PDF's
+/// soft-mask subtypes, CSS's `mask-type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MaskKind {
+    /// Its alpha.
+    Alpha,
+    /// How light it is over black: the Rec. 709 luminance of its colour,
+    /// premultiplied, in the scene's blend space. What the content does not
+    /// cover hides.
+    Luminosity,
+}
+
+impl MaskKind {
+    pub(crate) fn flag(self) -> u32 {
+        match self {
+            MaskKind::Alpha => crate::records::LAYER_MASK_ALPHA,
+            MaskKind::Luminosity => crate::records::LAYER_MASK_LUMINOSITY,
+        }
+    }
+
+    /// The kind a layer's flags say it is, if it is a mask.
+    pub(crate) fn from_flags(flags: u32) -> Option<MaskKind> {
+        [MaskKind::Alpha, MaskKind::Luminosity]
+            .into_iter()
+            .find(|kind| flags & kind.flag() != 0)
+    }
+}
+
+/// One shadow cast by whatever a layer shows (D-110): CSS's `drop-shadow()`
+/// and `text-shadow`, SVG's `feDropShadow`.
+///
+/// The layer's finished alpha, moved by `offset`, blurred by a Gaussian and
+/// painted in `color`, beneath the layer's content. Lengths are in the
+/// layer's space, which its transform maps to the device. Under a transform
+/// that both turns and stretches, the blur keeps to the device's axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropShadow {
+    /// How far the shadow is moved.
+    pub offset: Vec2,
+    /// The Gaussian's **standard deviation**, not negative. It is the third
+    /// length of CSS's `drop-shadow()`, and half the blur radius of
+    /// `text-shadow` and `box-shadow`.
+    pub sigma: f64,
+    /// The shadow's colour; its alpha scales the shadow's.
+    pub color: PaintColor,
+}
+
+impl DropShadow {
+    /// The widest blur a renderer draws, as a standard deviation in device
+    /// pixels: the limit browsers have.
+    pub const MAX_DEVICE_SIGMA: f64 = 532.0;
+
+    /// A shadow in `color`, neither moved nor blurred.
+    pub fn new(color: impl Into<PaintColor>) -> DropShadow {
+        DropShadow {
+            offset: Vec2::ZERO,
+            sigma: 0.0,
+            color: color.into(),
+        }
+    }
+
+    /// Whether every length is one a shadow can have: finite, and the blur
+    /// not negative.
+    pub fn is_valid(&self) -> bool {
+        self.offset.x.is_finite()
+            && self.offset.y.is_finite()
+            && self.sigma.is_finite()
+            && self.sigma >= 0.0
+    }
+
+    /// The shadow as `transform` places it on the device.
+    pub fn on_device(&self, transform: Affine) -> DeviceShadow {
+        DeviceShadow::new(self.offset, self.sigma, transform)
+    }
+}
+
+/// A [`DropShadow`]'s lengths in device pixels, along the device's axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceShadow {
+    /// How far it is moved.
+    pub offset: Vec2,
+    /// The standard deviation of its blur across, then down; at most
+    /// [`DropShadow::MAX_DEVICE_SIGMA`].
+    pub sigma: Vec2,
+}
+
+impl DeviceShadow {
+    pub(crate) fn new(offset: Vec2, sigma: f64, transform: Affine) -> DeviceShadow {
+        let [a, b, c, d, _, _] = transform.as_coefficients();
+        let sigma = |x: f64, y: f64| (sigma * x.hypot(y)).min(DropShadow::MAX_DEVICE_SIGMA);
+        DeviceShadow {
+            offset: transform.transform_vec2(offset),
+            sigma: Vec2::new(sigma(a, c), sigma(b, d)),
+        }
+    }
+
+    /// How far past the shape it is cast by, moved, the shadow can reach:
+    /// whole pixels, across and down.
+    pub fn reach(&self) -> Vec2 {
+        Vec2::new(
+            (self.sigma.x * 3.0).ceil() + 2.0,
+            (self.sigma.y * 3.0).ceil() + 2.0,
+        )
+    }
+
+    /// Where the shadow of something inside `rect` can show.
+    pub fn of(&self, rect: Rect) -> Rect {
+        let r = self.reach();
+        let rect = rect.translate(self.offset);
+        Rect::new(rect.x0 - r.x, rect.y0 - r.y, rect.x1 + r.x, rect.y1 + r.y)
+    }
+
+    /// What casts the part of the shadow that shows inside `rect`.
+    pub fn casting_into(&self, rect: Rect) -> Rect {
+        let back = DeviceShadow {
+            offset: Vec2::new(-self.offset.x, -self.offset.y),
+            ..*self
+        };
+        back.of(rect)
+    }
+}

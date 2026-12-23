@@ -123,11 +123,15 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
             .draw_image(image, transform, sampling, alpha)
             .expect("image"),
         DrawItem::BeginLayer {
+            mask: Some(kind), ..
+        } => sb.push_mask(kind).expect("mask"),
+        DrawItem::BeginLayer {
             blend,
             alpha,
             isolated,
             knockout,
             clip,
+            shadows,
             ..
         } => {
             let (transform, path) = match clip.own() {
@@ -149,7 +153,22 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 isolated,
                 knockout,
             };
-            sb.push_layer_with(&options, transform, path.as_ref())
+            if shadows.is_empty() {
+                sb.push_layer_with(&options, transform, path.as_ref())
+                    .expect("layer");
+                return;
+            }
+            // A layer has one transform, and here its shadows need it: the
+            // clip is moved into its space.
+            let shadowed = shadows.transform();
+            let path = match (path, shadowed.inverse()) {
+                (Some(path), Some(back)) if transform != shadowed => {
+                    Some(path.transformed(transform.then(back)))
+                }
+                (path, _) => path,
+            };
+            let list: Vec<_> = shadows.iter().collect();
+            sb.push_layer_with_shadows(&options, &list, shadowed, path.as_ref())
                 .expect("layer");
         }
         DrawItem::EndLayer { .. } => sb.pop_layer().expect("pop layer"),
@@ -351,12 +370,22 @@ pub fn canonical(resolved: &ResolvedScene<'_>) -> Vec<String> {
                     mixes,
                     isolated,
                     knockout,
+                    masked,
+                    mask,
                     clip,
                     bounds,
+                    shadows,
                 } => write!(
                     out,
-                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {} {bounds:?}",
-                    clip_text(clip)
+                    "[ {layer} {blend:?} {alpha} {mixes} {isolated} {knockout} {masked} {mask:?} {} {bounds:?} {:?}",
+                    clip_text(clip),
+                    shadows
+                        .iter()
+                        .map(|shadow| (
+                            shadow.on_device(shadows.transform()),
+                            paint_text(resolved, Paint::Solid(shadow.color)),
+                        ))
+                        .collect::<Vec<_>>()
                 ),
                 DrawItem::EndLayer { layer } => write!(out, "] {layer}"),
                 DrawItem::BeginTag {

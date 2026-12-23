@@ -10,20 +10,22 @@ use otf_2d_engine_color::{
 use otf_2d_engine_geom::{Affine, PathVerb, Point, Rect, Vec2};
 use otf_2d_engine_raster::otf_fonts_core::Rgba;
 use otf_2d_engine_raster::{
-    Binner, Capabilities, CoverageMask, DashSpec, FineStats, FineTables, Flattener, FloatSolid,
-    GradientGeometry, GradientPaint, GradientStop, GroupComposite, ImageEdge, ImagePaint,
-    ImageSource, PatternCell, PatternPaint, Pipeline, PixelFormat, RasterBackend, RenderError,
-    RenderParams, RenderStats, Renderer, Segment, ShadowPaint, ShadowTables, Simd, SolidPaint,
-    Striper, Strips, StrokeSpec, SurfaceSize, TargetMut, clip_segments, composite_group,
-    composite_layer, composite_layer_f32, decode_premul, encode_f32_in, render_gradient,
-    render_gradient_f32, render_image, render_image_f32, render_pattern, render_pattern_f32,
-    render_shadow, render_shadow_f32, render_solid_f32, render_solid_masked, render_solid_paint,
+    Backdrop, Binner, Capabilities, CoverageMask, DashSpec, EffectWork, FineStats, FineTables,
+    Flattener, FloatSolid, GradientGeometry, GradientPaint, GradientStop, GroupComposite,
+    ImageEdge, ImagePaint, ImageSource, MAX_LAYER_BYTES, MaskPixels, PatternCell, PatternPaint,
+    Pipeline, PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
+    Segment, ShadowCast, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec,
+    SurfaceSize, TargetMut, cast_shadows, clip_layer, clip_segments, composite_group,
+    composite_layer, composite_layer_f32, decode_f32_in, decode_premul, encode_f32_in,
+    encode_f32_onto, mask_layer, render_gradient, render_gradient_f32, render_image,
+    render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
+    render_solid_f32, render_solid_masked, render_solid_paint,
 };
 use otf_2d_engine_scene::{
-    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, NO_REF,
-    PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef, ResolveParams,
-    ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling, Scene,
-    StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
+    BoxShadow, Cap, DrawKind, Extend, FillRule, ImageRef, JOIN_BEVEL, JOIN_ROUND, Join, MaskKind,
+    NO_REF, PAINT_FLAG_HAS_FOCAL, PaintDesc, PaintKind, PaintRef, PathRef, PatternRef,
+    ResolveParams, ResolvedDraw, ResolvedKind, ResolvedLayer, ResolvedScene, Resolver, Sampling,
+    Scene, StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
 use crate::text::{Raster, Text};
@@ -213,6 +215,15 @@ impl CpuBackend {
                     let past = (desc.first_draw as usize)
                         .saturating_add(desc.draw_len as usize)
                         .max(index);
+                    if let Some(mask) = desc.mask {
+                        // Drawn over the layer it masks, the innermost open
+                        // one, and multiplied into it when it closes.
+                        if !layers.open_mask(layer, desc, mask) {
+                            index = past;
+                        }
+                        self.mask_clip = None;
+                        continue;
+                    }
                     let alpha = desc.alpha;
                     // One element of a knockout group (D-104): it needs a
                     // buffer whatever it is, and takes the place of what
@@ -223,10 +234,27 @@ impl CpuBackend {
                         index = past;
                         continue;
                     }
-                    let grouped = element || desc.knockout || (desc.isolated && desc.mixes);
+                    let grouped = element
+                        || desc.knockout
+                        || desc.masked
+                        || desc.drop_shadows_len > 0
+                        || (desc.isolated && desc.mixes);
                     if alpha >= 1.0 && desc.blend == BlendMode::SrcOver && !grouped {
                         // Source-over at full opacity composites exactly as
                         // its draws would on their own: no buffer (D-86).
+                        continue;
+                    }
+                    if desc.drop_shadows_len > 0 {
+                        let around = match layers.open.last() {
+                            Some(open) => (open.frame, open.buffer.rect()),
+                            None => (surface, window.unwrap_or(surface.rect())),
+                        };
+                        let group = Group::of(desc);
+                        let format = target.format();
+                        if !layers.open_casting(resolved, draw, desc, around, group, format) {
+                            index = past;
+                        }
+                        self.mask_clip = None;
                         continue;
                     }
                     let within = layers
@@ -260,11 +288,22 @@ impl CpuBackend {
                 }
                 ResolvedKind::EndLayer { layer } => {
                     if layers.open.last().is_some_and(|open| open.layer == layer) {
+                        if layers.open.last().is_some_and(|open| open.mask.is_some()) {
+                            layers.close_mask(&self.tables);
+                            self.mask_clip = None;
+                            continue;
+                        }
+                        let casts = layers.open.last().is_some_and(|open| open.shown.is_some());
+                        if casts {
+                            self.cast_layer_shadows(resolved, &mut layers, params, stats);
+                        }
                         let outer = layers.open.len().checked_sub(2);
                         if outer.is_some_and(|outer| layers.open[outer].knockout) {
                             let inside = resolved.layers().get(layer as usize).and_then(|desc| {
-                                let first = desc.first_draw as usize + 1;
-                                draws.get(first..index - 1)
+                                // One that casts shadows is part of its own
+                                // shape: they widen it.
+                                let own = usize::from(!casts);
+                                draws.get(desc.first_draw as usize + own..index - own)
                             });
                             self.draw_shape(
                                 resolved,
@@ -371,31 +410,173 @@ impl CpuBackend {
         let Some(element) = layers.open.last().copied() else {
             return;
         };
-        let slot = element.slot + 1;
-        layers.clear_buffer(slot, element.len());
+        // Above the element's own buffer, where `close_layer` looks for it.
+        layers.open_layer(
+            u32::MAX,
+            element.frame,
+            element.buffer,
+            Group::PLAIN,
+            element.format,
+        );
         // Not draws of the scene: they are not counted again.
         let mut stats = RenderStats::default();
         self.shape = true;
         // A mask built for a layer inside is not in this frame's pixels.
         self.mask_clip = None;
-        for draw in draws {
-            if !matches!(
-                draw.kind,
-                ResolvedKind::BeginLayer { .. } | ResolvedKind::EndLayer { .. }
-            ) {
-                let mut target = element.target_in(&mut layers.buffers[slot]);
-                self.render_draw(
-                    resolved,
-                    draw,
-                    &mut target,
-                    element.frame,
-                    params,
-                    simd,
-                    &mut stats,
-                );
+        let mut index = 0;
+        while let Some(draw) = draws.get(index) {
+            index += 1;
+            let Some(open) = layers.open.last().copied() else {
+                break;
+            };
+            match draw.kind {
+                ResolvedKind::BeginLayer { layer } => {
+                    let Some(desc) = resolved.layers().get(layer as usize) else {
+                        continue;
+                    };
+                    // A mask is opacity, not shape (D-109). A shadow is as
+                    // much of a shape as it is dense (D-110).
+                    let around = (open.frame, open.buffer.rect());
+                    let (group, format) = (Group::PLAIN, open.format);
+                    if desc.mask.is_some()
+                        || desc.drop_shadows_len > 0
+                            && !layers.open_casting(resolved, draw, desc, around, group, format)
+                    {
+                        index += (desc.draw_len as usize).saturating_sub(1);
+                    }
+                }
+                ResolvedKind::EndLayer { layer } => {
+                    if open.layer == layer && open.shown.is_some() {
+                        self.cast_layer_shadows(resolved, layers, params, &mut stats);
+                        layers.close_plain(&self.tables);
+                    }
+                }
+                _ => {
+                    self.render_draw(
+                        resolved,
+                        draw,
+                        &mut open.target(&mut layers.buffers),
+                        open.frame,
+                        params,
+                        simd,
+                        &mut stats,
+                    );
+                }
             }
         }
+        layers.open.pop();
         self.shape = false;
+    }
+
+    /// Turns the innermost open layer, its content finished, into what it
+    /// shows (D-110): the content over its shadows, under the clip around
+    /// it, which its content was not under.
+    ///
+    /// Out of line for the reason [`LayerStack::open_mask`] is.
+    #[inline(never)]
+    fn cast_layer_shadows(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        layers: &mut LayerStack,
+        params: &RenderParams<'_>,
+        stats: &mut RenderStats,
+    ) {
+        // A mask held for the content is not in this frame's pixels.
+        self.mask_clip = None;
+        let Some(open) = layers.open.last_mut() else {
+            return;
+        };
+        let (Some((frame, buffer)), Some(desc)) = (
+            open.shown.take(),
+            resolved.layers().get(open.layer as usize),
+        ) else {
+            return;
+        };
+        let content = open.buffer;
+        let len = open.len();
+        open.frame = frame;
+        open.buffer = buffer;
+        let open = *open;
+
+        let scene = resolved.scene();
+        let begin = &resolved.draws()[desc.first_draw as usize];
+        layers.casts.clear();
+        for shadow in desc.shadows(scene) {
+            let color = if self.shape {
+                Color::WHITE
+            } else {
+                let paint = &ResolvedDraw {
+                    paint: PaintRef::new(shadow.paint),
+                    ..*begin
+                };
+                match draw_paint(resolved, paint, params.cmyk) {
+                    Some(DrawPaint::Solid(color)) => color,
+                    _ => continue,
+                }
+            };
+            layers.casts.push(ShadowCast {
+                shape: shadow.on_device(begin.transform),
+                color: self.tables.space().premul(color),
+            });
+        }
+        layers.shown.clear();
+        layers.shown.resize(open.len(), 0);
+        cast_shadows(
+            &mut layers.shown,
+            buffer.width,
+            &MaskPixels {
+                pixels: &layers.buffers[open.slot][..len],
+                x: content.x - buffer.x,
+                y: content.y - buffer.y,
+                width: content.width,
+                height: content.height,
+            },
+            open.format,
+            &layers.casts,
+            &self.tables,
+            &mut layers.effects,
+        );
+
+        let shift = Vec2::new(-(frame.x as f64), -(frame.y as f64));
+        let bounds = Rect::new(0.0, 0.0, frame.width as f64, frame.height as f64);
+        let mut clip = resolved.clips()[desc.outer_clip as usize];
+        clip.rect = clip.rect.translate(shift);
+        clip.exact = clip.exact.translate(shift);
+        let masked = !clip.is_rectangular();
+        if masked {
+            build_mask(
+                MaskWorkspace {
+                    mask: &mut self.mask,
+                    flattener: &mut self.flattener,
+                    clipped: &mut self.clipped,
+                    binner: &mut self.binner,
+                    striper: &mut self.striper,
+                    text: &mut self.text,
+                },
+                resolved,
+                &clip,
+                pixel_bounds(clip.rect.intersect(bounds)),
+                Affine::translate(shift),
+                params,
+                SurfaceSize::new(frame.width, frame.height),
+                stats,
+            );
+            stats.clip_masks += 1;
+        }
+        clip_layer(
+            &mut layers.shown,
+            buffer.width,
+            ((buffer.x - frame.x) as u32, (buffer.y - frame.y) as u32),
+            open.format,
+            clip.exact,
+            masked.then_some(&*self.mask),
+            &self.tables,
+        );
+        // Copied, not swapped: buffers that trade places each grow to the
+        // largest any of them needs, a frame at a time (I-9).
+        let pixels = &mut layers.buffers[open.slot];
+        pixels.clear();
+        pixels.extend_from_slice(&layers.shown);
     }
 
     /// Stages 3 to 6 for one draw, rasterized in `frame`'s pixels — the
@@ -995,9 +1176,22 @@ impl RasterBackend for CpuBackend {
             };
             let scene = resolved.scene();
             let tags = 0..scene.tags().len();
-            check_patterns(scene, tags, params.transform, format.bytes_per_pixel())?;
+            check_patterns(
+                scene,
+                tags,
+                params.transform,
+                None,
+                format.bytes_per_pixel(),
+            )?;
             self.forget_cells();
         }
+        if !resolved.scene().drop_shadows().is_empty() {
+            let float = stats.pipeline == Pipeline::F32;
+            check_casting(resolved, params, if float { 16 } else { 4 })?;
+        }
+        // Drawn onto the pixels already there (D-107): nothing else changes,
+        // since blends and knockout groups read the target anyway.
+        let onto = params.backdrop == Backdrop::Target;
         if stats.pipeline == Pipeline::F32
             && (!target.format().is_float() || space != BlendSpace::LinearLight)
         {
@@ -1006,11 +1200,15 @@ impl RasterBackend for CpuBackend {
             // end (D-87). So too a float target when the scene blends in
             // sRGB: its pixels are linear light, so the picture is decoded
             // into it at the end (D-100).
+            // Onto the target's own pixels, they are read into it first.
             let mut work = core::mem::take(&mut self.layers.float_work);
             let len = target.width() as usize
                 * target.height() as usize
                 * PixelFormat::Rgba32FPremul.bytes_per_pixel();
             work.resize(len, 0);
+            if onto {
+                decode_f32_in(target, &mut work, space);
+            }
             if let Ok(float_target) = TargetMut::new(
                 &mut work,
                 target.width(),
@@ -1021,13 +1219,21 @@ impl RasterBackend for CpuBackend {
                     Some((x, y)) => float_target.with_origin(x, y),
                     None => float_target,
                 };
-                float_target.clear(params.base_color, &self.tables);
+                if !onto {
+                    float_target.clear(params.base_color, &self.tables);
+                }
                 self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
             }
-            encode_f32_in(&work, target, space);
+            if onto {
+                encode_f32_onto(&work, target, space);
+            } else {
+                encode_f32_in(&work, target, space);
+            }
             self.layers.float_work = work;
         } else {
-            target.clear(params.base_color, &self.tables);
+            if !onto {
+                target.clear(params.base_color, &self.tables);
+            }
             self.draw_all(resolved, target, params, simd, &mut stats);
         }
 
@@ -1173,6 +1379,42 @@ impl CpuBackend {
     }
 }
 
+/// Checks the size of every layer that casts shadows before anything is
+/// drawn (I-8, D-110). By the surface, not a window onto it, so tiles fail
+/// where the whole does.
+fn check_casting(
+    resolved: &ResolvedScene<'_>,
+    params: &RenderParams<'_>,
+    bytes_per_pixel: usize,
+) -> Result<(), RenderError> {
+    let surface = Rect::new(0.0, 0.0, params.width as f64, params.height as f64);
+    for layer in resolved.layers() {
+        if layer.drop_shadows_len > 0 && !layer.bounds.is_empty() {
+            check_layer_size(pixel_bounds(layer.content), surface, bytes_per_pixel)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_layer_size(layer: Rect, surface: Rect, bytes_per_pixel: usize) -> Result<(), RenderError> {
+    let bytes = |rect: Rect| rect.width() * rect.height() * bytes_per_pixel as f64;
+    // Rasterized in `f32`, which past this many pixels across no longer
+    // holds the 256ths of one that coverage needs.
+    let side = f64::from(1 << 16)
+        .max(surface.width() * 3.0)
+        .max(surface.height() * 3.0);
+    let fits = bytes(layer) <= (MAX_LAYER_BYTES as f64).max(bytes(surface) * 9.0)
+        && layer.width() <= side
+        && layer.height() <= side;
+    if fits || layer.is_empty() {
+        return Ok(());
+    }
+    Err(RenderError::LayerTooLarge {
+        width: layer.width() as u32,
+        height: layer.height() as u32,
+    })
+}
+
 /// Checks every pattern the draws in `tags` paint with, and the patterns
 /// those are painted with, before anything is drawn (I-8, D-105): a render
 /// that would need a cell over the limit fails whole. Read from the scene's
@@ -1181,8 +1423,12 @@ fn check_patterns(
     scene: &Scene,
     tags: core::ops::Range<usize>,
     to_device: Affine,
+    cell: Option<Rect>,
     bytes_per_pixel: usize,
 ) -> Result<(), RenderError> {
+    // In a cell, how far its layers' shadows are cast from: at most this
+    // far around it, all the open ones together.
+    let mut casting = cell;
     let mut next = tags.start;
     while let Some(tag) = scene.tags().get(next).filter(|_| next < tags.end) {
         next += 1;
@@ -1191,6 +1437,31 @@ fn check_patterns(
                 next = next.max(desc.end_tag as usize);
             }
             continue;
+        }
+        if let Some(around) = &mut casting {
+            let opens = tag.kind == DrawKind::PushLayer.to_u8();
+            let layer = scene.layers().get(tag.payload as usize).filter(|layer| {
+                (opens || tag.kind == DrawKind::PopLayer.to_u8()) && layer.drop_shadows_len > 0
+            });
+            if let Some(layer) = layer {
+                let transform = scene
+                    .transform(TransformRef::new(layer.transform))
+                    .then(to_device);
+                let none = Rect::new(0.0, 0.0, 0.0, 0.0);
+                let grown = scene
+                    .layer_shadows(layer)
+                    .iter()
+                    .map(|shadow| shadow.on_device(transform).casting_into(none))
+                    .filter(|rect| rect.is_finite())
+                    .fold(none, Rect::union);
+                let by = if opens { 1.0 } else { -1.0 };
+                around.x0 += grown.x0 * by;
+                around.y0 += grown.y0 * by;
+                around.x1 += grown.x1 * by;
+                around.y1 += grown.y1 * by;
+                let surface = cell.unwrap_or(*around);
+                check_layer_size(*around, surface, bytes_per_pixel)?;
+            }
         }
         // A glyph run paints with what its mode uses, twice at most (D-106).
         let run = (tag.kind == DrawKind::Glyphs.to_u8())
@@ -1247,10 +1518,17 @@ fn check_pattern_paint(
         })?;
     // Patterns nest a fixed, small depth, which the scene checks.
     if let Some(cell) = cell
-        && desc.depth > 1
+        && (desc.depth > 1 || !scene.drop_shadows().is_empty())
     {
         let content = desc.begin_tag as usize + 1..desc.end_tag as usize;
-        check_patterns(scene, content, cell.from_pattern, bytes_per_pixel)?;
+        let whole = Rect::new(0.0, 0.0, cell.width as f64, cell.height as f64);
+        check_patterns(
+            scene,
+            content,
+            cell.from_pattern,
+            Some(whole),
+            bytes_per_pixel,
+        )?;
     }
     Ok(())
 }
@@ -1309,11 +1587,12 @@ fn choose_pipeline(
 }
 
 /// Whether any colour the render draws with is outside sRGB's own space: a
-/// paint or stop recorded in Display P3 or Rec.2020, the base colour, or a
+/// paint or stop recorded in Display P3 or Rec.2020, the base colour if it is
+/// used, or a
 /// CMYK table converting into one while the scene has print colours.
 fn wide_gamut(params: &RenderParams<'_>, scene: &Scene) -> bool {
     let wide = |code: u32| color_space_from_u32(code) != ColorSpace::Srgb;
-    params.base_color.space != ColorSpace::Srgb
+    (params.backdrop == Backdrop::BaseColor && params.base_color.space != ColorSpace::Srgb)
         || (params
             .cmyk
             .is_some_and(|table| table.space != ColorSpace::Srgb)
@@ -1337,23 +1616,28 @@ struct LayerStack {
     /// The layers open now, innermost last; layer `i` draws into
     /// `buffers[i]`.
     open: Vec<OpenLayer>,
+    /// For layers that cast shadows (D-110): the shadows of the one closing,
+    /// what it shows, and the blur's workspaces.
+    casts: Vec<ShadowCast>,
+    shown: Vec<u8>,
+    effects: EffectWork,
 }
 
 /// A rectangle of whole device pixels.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
-    x: u32,
-    y: u32,
+    x: i32,
+    y: i32,
     width: u32,
     height: u32,
 }
 
 impl Frame {
-    /// `rect`, which lies on whole pixels inside the surface.
+    /// `rect`, which lies on whole pixels.
     fn of(rect: Rect) -> Frame {
         Frame {
-            x: rect.x0 as u32,
-            y: rect.y0 as u32,
+            x: rect.x0 as i32,
+            y: rect.y0 as i32,
             width: rect.width() as u32,
             height: rect.height() as u32,
         }
@@ -1363,8 +1647,8 @@ impl Frame {
         Rect::new(
             self.x as f64,
             self.y as f64,
-            (self.x + self.width) as f64,
-            (self.y + self.height) as f64,
+            self.x as f64 + self.width as f64,
+            self.y as f64 + self.height as f64,
         )
     }
 }
@@ -1414,6 +1698,12 @@ struct OpenLayer {
     /// Blends inside stop at it, and elements inside knock out (D-104).
     isolated: bool,
     knockout: bool,
+    /// It is the mask of the layer below it in the stack (D-109).
+    mask: Option<MaskKind>,
+    /// For a layer that casts shadows (D-110), its region with them and the
+    /// part of that a buffer will hold: `frame` and `buffer` are its
+    /// content's until it closes.
+    shown: Option<(Frame, Frame)>,
     /// Which of the stack's buffers it draws into.
     slot: usize,
     /// The destination's format, which the buffer shares: 8-bit or float.
@@ -1431,9 +1721,9 @@ impl OpenLayer {
     }
 
     /// The bytes of surface pixel `(x, y)`, or `None` outside the buffer.
-    fn pixel_at<'b>(&self, buffers: &'b [Vec<u8>], x: u32, y: u32) -> Option<&'b [u8]> {
-        let x = x.checked_sub(self.buffer.x)?;
-        let y = y.checked_sub(self.buffer.y)?;
+    fn pixel_at<'b>(&self, buffers: &'b [Vec<u8>], x: i32, y: i32) -> Option<&'b [u8]> {
+        let x = u32::try_from(x - self.buffer.x).ok()?;
+        let y = u32::try_from(y - self.buffer.y).ok()?;
         if x >= self.buffer.width || y >= self.buffer.height {
             return None;
         }
@@ -1451,10 +1741,7 @@ impl OpenLayer {
             self.format,
         )
         .expect("a layer buffer is sized for its layer")
-        .with_origin(
-            (self.buffer.x - self.frame.x) as i32,
-            (self.buffer.y - self.frame.y) as i32,
-        )
+        .with_origin(self.buffer.x - self.frame.x, self.buffer.y - self.frame.y)
     }
 }
 
@@ -1478,11 +1765,140 @@ impl LayerStack {
             blend: group.blend,
             isolated: group.isolated,
             knockout: group.knockout,
+            mask: None,
+            shown: None,
             slot,
             format,
         };
         self.clear_buffer(slot, open.len());
         self.open.push(open);
+    }
+
+    /// Opens a layer that casts shadows (D-110), over everything in it that
+    /// shows or casts a shadow into the part of `around` — the region
+    /// around it, and what of that is shown. False when none of it does.
+    ///
+    /// Out of line for the reason [`LayerStack::open_mask`] is.
+    #[inline(never)]
+    fn open_casting(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        begin: &ResolvedDraw,
+        desc: &ResolvedLayer,
+        (around, shown): (Frame, Rect),
+        group: Group,
+        format: PixelFormat,
+    ) -> bool {
+        let region = pixel_bounds(desc.bounds.intersect(around.rect()));
+        let part = region.intersect(shown);
+        if region.is_empty() || part.is_empty() {
+            return false;
+        }
+        let content = pixel_bounds(desc.content);
+        let buffer = desc
+            .shadows(resolved.scene())
+            .iter()
+            .map(|shadow| shadow.on_device(begin.transform).casting_into(part))
+            .filter(|casting| casting.is_finite())
+            .fold(part, Rect::union);
+        let buffer = pixel_bounds(buffer).intersect(content);
+        if content.is_empty() || buffer.is_empty() {
+            return false;
+        }
+        let layer = match begin.kind {
+            ResolvedKind::BeginLayer { layer } => layer,
+            _ => return false,
+        };
+        self.open_layer(layer, Frame::of(content), Frame::of(buffer), group, format);
+        if let Some(open) = self.open.last_mut() {
+            open.shown = Some((Frame::of(region), Frame::of(part)));
+        }
+        true
+    }
+
+    /// Closes the innermost layer onto the one around it, source-over at
+    /// full opacity.
+    fn close_plain(&mut self, tables: &FineTables) {
+        let Some(child) = self.open.pop() else {
+            return;
+        };
+        let Some(parent) = self.open.last() else {
+            return;
+        };
+        let (below, above) = self.buffers.split_at_mut(child.slot);
+        let pixels = &above[0][..child.len()];
+        let mut onto = parent.target(below);
+        let (x, y) = (
+            (child.buffer.x - parent.frame.x) as u32,
+            (child.buffer.y - parent.frame.y) as u32,
+        );
+        let (width, height) = (child.buffer.width, child.buffer.height);
+        if child.format.is_float() {
+            composite_layer_f32(&mut onto, x, y, pixels, width, height, 1.0);
+        } else {
+            composite_layer(&mut onto, x, y, pixels, width, height, 1.0, tables);
+        }
+    }
+
+    /// Opens the mask of the innermost open layer, over the part of it the
+    /// mask reaches (D-109). False when there is nothing to draw: a mask
+    /// that reaches none of the layer hides it all.
+    ///
+    /// Out of line, as [`LayerStack::close_mask`] is: inlined, the two grew
+    /// the draw loop enough to cost scenes without a mask 4 to 7%.
+    #[inline(never)]
+    fn open_mask(&mut self, layer: u32, desc: &ResolvedLayer, kind: MaskKind) -> bool {
+        let Some(masked) = self.open.last().copied() else {
+            return false;
+        };
+        let region = pixel_bounds(desc.bounds.intersect(masked.frame.rect()));
+        let buffer = region.intersect(masked.buffer.rect());
+        if region.is_empty() || buffer.is_empty() {
+            self.clear_buffer(masked.slot, masked.len());
+            return false;
+        }
+        let group = Group {
+            isolated: true,
+            ..Group::PLAIN
+        };
+        self.open_layer(
+            layer,
+            Frame::of(region),
+            Frame::of(buffer),
+            group,
+            masked.format,
+        );
+        if let Some(open) = self.open.last_mut() {
+            open.mask = Some(kind);
+        }
+        true
+    }
+
+    /// Closes the mask on top of the stack: multiplies it into the layer it
+    /// masks.
+    #[inline(never)]
+    fn close_mask(&mut self, tables: &FineTables) {
+        let Some(mask) = self.open.pop() else {
+            return;
+        };
+        let (Some(masked), Some(kind)) = (self.open.last(), mask.mask) else {
+            return;
+        };
+        let (below, above) = self.buffers.split_at_mut(mask.slot);
+        mask_layer(
+            &mut below[masked.slot][..masked.len()],
+            masked.buffer.width,
+            masked.format,
+            kind,
+            &MaskPixels {
+                pixels: &above[0][..mask.len()],
+                x: mask.buffer.x - masked.buffer.x,
+                y: mask.buffer.y - masked.buffer.y,
+                width: mask.buffer.width,
+                height: mask.buffer.height,
+            },
+            tables,
+        );
     }
 
     /// Makes `buffers[slot]` `len` transparent bytes.
@@ -1526,8 +1942,10 @@ impl LayerStack {
             return match self.open.last() {
                 None => composite_group(
                     target,
-                    child.buffer.x,
-                    child.buffer.y,
+                    // Inside the surface, where a layer with nothing around
+                    // it is.
+                    child.buffer.x as u32,
+                    child.buffer.y as u32,
                     pixels,
                     width,
                     height,
@@ -1538,13 +1956,13 @@ impl LayerStack {
                     let (outer, own) = below.split_at_mut(parent.slot);
                     let (outer, target, open) = (&*outer, &*target, &self.open[..]);
                     let beneath = |x: u32, y: u32| {
-                        let (x, y) = (x + parent.frame.x, y + parent.frame.y);
+                        let (x, y) = (x as i32 + parent.frame.x, y as i32 + parent.frame.y);
                         beneath_innermost(open, outer, target, tables, x, y)
                     };
                     composite_group(
                         &mut parent.target_in(&mut own[0]),
-                        child.buffer.x.saturating_sub(parent.frame.x),
-                        child.buffer.y.saturating_sub(parent.frame.y),
+                        (child.buffer.x - parent.frame.x) as u32,
+                        (child.buffer.y - parent.frame.y) as u32,
                         pixels,
                         width,
                         height,
@@ -1555,15 +1973,15 @@ impl LayerStack {
             };
         }
         match self.open.last() {
-            None => composite(target, child.buffer.x, child.buffer.y),
+            None => composite(target, child.buffer.x as u32, child.buffer.y as u32),
             Some(parent) => {
                 // Inside its parent's buffer, since a layer's bounds are
                 // part of its parent's; placed in the parent's region.
                 let mut parent_target = parent.target(below);
                 composite(
                     &mut parent_target,
-                    child.buffer.x.saturating_sub(parent.frame.x),
-                    child.buffer.y.saturating_sub(parent.frame.y),
+                    (child.buffer.x - parent.frame.x) as u32,
+                    (child.buffer.y - parent.frame.y) as u32,
                 )
             }
         }
@@ -1572,6 +1990,9 @@ impl LayerStack {
     fn memory_usage(&self) -> usize {
         self.buffers.iter().map(Vec::capacity).sum::<usize>()
             + self.float_work.capacity()
+            + self.shown.capacity()
+            + self.effects.memory_usage()
+            + self.casts.capacity() * core::mem::size_of::<ShadowCast>()
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
     }
@@ -1586,15 +2007,17 @@ fn beneath_innermost(
     buffers: &[Vec<u8>],
     target: &TargetMut<'_>,
     tables: &FineTables,
-    x: u32,
-    y: u32,
+    x: i32,
+    y: i32,
 ) -> [f32; 4] {
     let (first, mut color) = match open.iter().rposition(|layer| layer.isolated) {
         Some(isolated) => (isolated, [0.0; 4]),
         None => (
             0,
-            target
-                .pixel_at(x, y)
+            u32::try_from(x)
+                .ok()
+                .zip(u32::try_from(y).ok())
+                .and_then(|(x, y)| target.pixel_at(x, y))
                 .map_or([0.0; 4], |p| decode_premul(p, target.format(), tables)),
         ),
     };

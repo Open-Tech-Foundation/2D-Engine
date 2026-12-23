@@ -235,6 +235,7 @@ const ELEMENTS: &[&str] = &[
     "rect",
     "image",
     "clipPath",
+    "mask",
     "linearGradient",
     "radialGradient",
     "stop",
@@ -242,6 +243,11 @@ const ELEMENTS: &[&str] = &[
     "title",
     "filter",
     "feGaussianBlur",
+    "feOffset",
+    "feFlood",
+    "feComposite",
+    "feMerge",
+    "feMergeNode",
 ];
 
 /// The document is well-formed, uses only [`ELEMENTS`], has no event

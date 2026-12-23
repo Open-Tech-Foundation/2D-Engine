@@ -26,10 +26,11 @@ use crate::codec::{Record, Source};
 use crate::handles::NO_REF;
 use crate::records::ClipRunDesc;
 use crate::records::{
-    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, FontDesc,
-    GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LayerDesc, NodeDesc, PATTERN_UNCOLORED,
-    PRINT_CMYK, PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec,
-    ShadowDesc, ShapeKind, StrokeDesc, TransformRec,
+    ALTERNATE_CMYK, ALTERNATE_RGB, ColorStopRec, ContentTagDesc, DrawKind, DrawTag, DropShadowDesc,
+    FontDesc, GlyphRec, GlyphRunDesc, LAYER_ISOLATED, LAYER_KNOCKOUT, LAYER_MASK_ALPHA,
+    LAYER_MASK_LUMINOSITY, LAYER_MASKED, LayerDesc, NodeDesc, PATTERN_UNCOLORED, PRINT_CMYK,
+    PRINT_SPOT, PaintDesc, PaintKind, PathDesc, PatternDesc, PrintColorDesc, RunRec, ShadowDesc,
+    ShapeKind, StrokeDesc, TransformRec,
 };
 use crate::scene::Scene;
 use crate::unit::SceneUnit;
@@ -40,14 +41,14 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
 const ENDIAN_SENTINEL: u32 = 0x0102_0304;
 
 /// Number of buffers, and so the number of counts in the header.
-const BUFFER_COUNT: usize = 26;
+const BUFFER_COUNT: usize = 27;
 
 /// `magic 8 | version 4 | endian 4 | layout 4 | unit 1 | blend space 1 | pad 2 | counts 8*N`.
 const HEADER_LEN: usize = 24 + BUFFER_COUNT * 8;
@@ -78,6 +79,7 @@ fn layout_id() -> u32 {
         size_of::<ContentTagDesc>(),
         size_of::<FontDesc>(),
         size_of::<ShadowDesc>(),
+        size_of::<DropShadowDesc>(),
         size_of::<PatternDesc>(),
         size_of::<ClipRunDesc>(),
     ];
@@ -256,6 +258,7 @@ impl Scene {
             self.shadows.len() as u64,
             self.patterns.len() as u64,
             self.clip_runs.len() as u64,
+            self.drop_shadows.len() as u64,
         ];
         for count in counts {
             out.extend_from_slice(&count.to_ne_bytes());
@@ -288,6 +291,7 @@ impl Scene {
         push_buffer(out, start, &self.shadows);
         push_buffer(out, start, &self.patterns);
         push_buffer(out, start, &self.clip_runs);
+        push_buffer(out, start, &self.drop_shadows);
     }
 }
 
@@ -429,6 +433,7 @@ impl Scene {
             shadows: reader.buffer(counts[23])?,
             patterns: reader.buffer(counts[24])?,
             clip_runs: reader.buffer(counts[25])?,
+            drop_shadows: reader.buffer(counts[26])?,
             unit,
             blend_space,
         };
@@ -525,6 +530,83 @@ impl Scene {
         }
         if depth != 0 || seen != self.patterns.len() {
             return invalid("patterns", seen.min(self.patterns.len().saturating_sub(1)));
+        }
+        Ok(())
+    }
+
+    /// What the builder promises of masks (D-109): each directly inside a
+    /// layer that says it has one, last in it, and holding no content tag.
+    fn validate_masks(&self) -> Result<(), SceneDecodeError> {
+        const MASKS: u32 = LAYER_MASK_ALPHA | LAYER_MASK_LUMINOSITY;
+        if self
+            .layers
+            .iter()
+            .all(|l| l.flags & (MASKS | LAYER_MASKED) == 0)
+        {
+            return Ok(());
+        }
+        /// An open layer, or a pattern or tag, which a mask does not cross.
+        struct Open {
+            flags: u32,
+            /// Its mask has closed.
+            done: bool,
+            in_mask: bool,
+        }
+        let mut open: Vec<Open> = Vec::new();
+        for (i, tag) in self.tags.iter().enumerate() {
+            let invalid = Err(SceneDecodeError::InvalidValue {
+                buffer: "tags",
+                index: i,
+            });
+            let kind = DrawKind::from_u8(tag.kind);
+            let around = open.last();
+            if around.is_some_and(|open| open.done) && kind != Some(DrawKind::PopLayer) {
+                return invalid;
+            }
+            let in_mask = around.is_some_and(|open| open.in_mask);
+            match kind {
+                Some(DrawKind::PushLayer) => {
+                    let flags = self
+                        .layers
+                        .get(tag.payload as usize)
+                        .map_or(0, |layer| layer.flags);
+                    let mask = flags & MASKS != 0;
+                    if mask && around.is_none_or(|open| open.flags & LAYER_MASKED == 0) {
+                        return invalid;
+                    }
+                    open.push(Open {
+                        flags,
+                        done: false,
+                        in_mask: in_mask || mask,
+                    });
+                }
+                Some(DrawKind::BeginTag) if in_mask => return invalid,
+                Some(DrawKind::BeginPattern | DrawKind::BeginTag) => open.push(Open {
+                    flags: 0,
+                    done: false,
+                    in_mask,
+                }),
+                Some(DrawKind::PopLayer | DrawKind::EndPattern | DrawKind::EndTag) => {
+                    let Some(closed) = open.pop() else {
+                        continue;
+                    };
+                    if closed.flags & LAYER_MASKED != 0 && !closed.done {
+                        return invalid;
+                    }
+                    if closed.flags & MASKS != 0
+                        && let Some(masked) = open.last_mut()
+                    {
+                        masked.done = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(i) = open.iter().position(|open| open.flags & LAYER_MASKED != 0) {
+            return Err(SceneDecodeError::InvalidValue {
+                buffer: "layers",
+                index: i,
+            });
         }
         Ok(())
     }
@@ -667,6 +749,17 @@ impl Scene {
             }
         }
 
+        for (i, shadow) in self.drop_shadows.iter().enumerate() {
+            let solid = self
+                .paints
+                .get(shadow.paint as usize)
+                .is_some_and(|paint| paint.kind == PaintKind::Solid.to_u32());
+            let numbers = [shadow.offset[0], shadow.offset[1], shadow.sigma];
+            if !solid || !numbers.iter().all(|v| v.is_finite()) || shadow.sigma < 0.0 {
+                return invalid("drop_shadows", i);
+            }
+        }
+
         for (i, run) in self.glyph_runs.iter().enumerate() {
             // Every run names a font the producer identified (D-97).
             if self
@@ -733,6 +826,13 @@ impl Scene {
         }
 
         for (i, layer) in self.layers.iter().enumerate() {
+            let shadows = layer.drop_shadows_len;
+            if !spans(layer.drop_shadows, shadows, self.drop_shadows.len()) {
+                return dangling("layers", i);
+            }
+            if shadows > 0 && layer.flags & LAYER_ISOLATED == 0 {
+                return invalid("layers", i);
+            }
             if !spans(layer.text_clip, layer.text_clip_len, self.clip_runs.len()) {
                 return dangling("layers", i);
             }
@@ -750,8 +850,21 @@ impl Scene {
             if otf_2d_engine_color::BlendMode::from_u32(layer.blend).is_none() {
                 return unknown("layers", i);
             }
-            if layer.flags & !(LAYER_ISOLATED | LAYER_KNOCKOUT) != 0 {
+            let masks = LAYER_MASK_ALPHA | LAYER_MASK_LUMINOSITY;
+            if layer.flags & !(LAYER_ISOLATED | LAYER_KNOCKOUT | LAYER_MASKED | masks) != 0
+                || layer.flags & masks == masks
+            {
                 return unknown("layers", i);
+            }
+            // A mask is a plain isolated group, and has none itself.
+            let plain = layer.blend == otf_2d_engine_color::BlendMode::SrcOver as u32
+                && layer.alpha == 1.0
+                && layer.clip_path == NO_REF
+                && layer.text_clip_len == 0
+                && layer.drop_shadows_len == 0
+                && layer.flags & !masks == LAYER_ISOLATED;
+            if layer.flags & masks != 0 && !plain {
+                return invalid("layers", i);
             }
         }
 
@@ -791,6 +904,7 @@ impl Scene {
         }
 
         self.validate_patterns()?;
+        self.validate_masks()?;
 
         if self.node_hashes.len() != self.node_descs.len() {
             return dangling(

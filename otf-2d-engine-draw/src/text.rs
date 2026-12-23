@@ -1,6 +1,5 @@
-//! Text boxes (DA.4): one `otf-fonts-layout` `layout_spans` call per box,
-//! with one span in one style, so the organisation has one text layout
-//! path. Fonts come from the caller's `Collection` (Doc 05 D5).
+//! Text boxes (DA.4, D-112): one `otf-fonts-layout` `layout_spans` call per
+//! box, whatever spans it has, so the organisation has one text layout path. Fonts come from the caller's `Collection` (Doc 05 D5).
 //!
 //! A box is laid out while it is checked: a font that cannot be used or
 //! text that cannot be laid out is a build error before anything is
@@ -10,16 +9,18 @@ use core::ops::Range;
 
 use otf_2d_engine_geom::{Affine, PathBuilder, Rect, RectRadii};
 use otf_2d_engine_scene::{
-    DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene,
-    SceneBuilder, SourceText, StrokeStyle, TextRenderMode, TextRun, VariationsRef,
+    DrawOptions, EncodeError, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, LayerOptions,
+    Paint, Scene, SceneBuilder, SourceText, StrokeStyle, TextRenderMode, TextRun, VariationsRef,
 };
 use otf_fonts_core::{Font, Query};
 use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 
-use crate::build::{Encoding, Limits, finite, non_negative, paint, positive, shadows};
+use crate::build::{
+    Encoding, Limits, drop_shadows, finite, layered, non_negative, paint, positive, shadows,
+};
 use crate::error::{BuildError, Problem, Trail};
-use crate::model::{Direction, FontSpec, FontStyle, TextBox, VAlign};
+use crate::model::{Direction, Fill, FontSpec, FontStyle, Stroke, TextBox, VAlign};
 use crate::resources::Resources;
 
 /// What an ellipsis is drawn with.
@@ -53,7 +54,7 @@ pub(crate) fn font_conflict<'l>(
     scene: &Scene,
 ) -> Option<EncodeError> {
     laid.into_iter()
-        .flat_map(|laid| &laid.faces)
+        .flat_map(|laid| laid.stacks.iter().flatten())
         .filter_map(|face| {
             let recorded = scene.font_identity(face.font_ref)?;
             (recorded != face.identity()).then_some(EncodeError::FontConflict {
@@ -67,9 +68,23 @@ pub(crate) fn font_conflict<'l>(
         })
 }
 
+/// A piece of a box's text in one style.
+struct Piece {
+    /// Which of the box's stacks it is set in, and how large.
+    stack: usize,
+    size: f32,
+}
+
 /// A text box, laid out and placed.
 pub(crate) struct Laid {
-    faces: Vec<Face>,
+    /// The box's text and its spans', run on.
+    text: String,
+    /// One stack of faces per distinct font the box asks for.
+    stacks: Vec<Vec<Face>>,
+    /// The box's own style, then each span's.
+    pieces: Vec<Piece>,
+    /// Which of the pieces each span of the layout is: those with text.
+    spans: Vec<usize>,
     layout: Layout,
     /// The box's outer rectangle, before the style's transform.
     outer: Rect,
@@ -201,6 +216,93 @@ fn check_font(spec: &FontSpec, at: &Trail<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
+fn layout_style<'s>(
+    piece: &Piece,
+    shapers: &'s [Vec<Shaper>],
+    language: Option<&'s str>,
+) -> otf_fonts_layout::Style<'s> {
+    let mut style = otf_fonts_layout::Style::new(&shapers[piece.stack], piece.size);
+    style.language = language;
+    style
+}
+
+/// Checks that a language has the shape of a BCP 47 tag: subtags of one to
+/// eight letters and digits, the first of them letters. Whether the language
+/// exists is not checked: a font that knows nothing of it sets the text as
+/// it does any other.
+fn check_language(language: Option<&str>, at: &Trail<'_>) -> Result<(), BuildError> {
+    let Some(tag) = language else {
+        return Ok(());
+    };
+    if tag.is_empty() {
+        return Err(at.error(Problem::Empty));
+    }
+    let subtag =
+        |s: &str| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let primary = tag.split('-').next().unwrap_or_default();
+    if tag.split('-').all(subtag) && primary.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Ok(())
+    } else {
+        Err(at.error(Problem::NotALanguage))
+    }
+}
+
+/// The faces to set `chars` in: the families `spec` lists, then a face for
+/// each character they lack (CSS Fonts 4 matching, in the collection).
+fn stack(
+    spec: &FontSpec,
+    chars: &str,
+    resources: &Resources<'_>,
+    at: &Trail<'_>,
+) -> Result<(Vec<Face>, Vec<Shaper>), BuildError> {
+    let no_font = || at.field("families").error(Problem::NoFont);
+    let collection = resources.fonts.ok_or_else(no_font)?;
+    let query = query(spec);
+    if collection.match_font(&query).is_none() {
+        return Err(no_font());
+    }
+    let matches = collection.stack(&query, chars);
+    if matches.is_empty() {
+        return Err(no_font());
+    }
+    let italic = !matches!(spec.style, FontStyle::Normal);
+    let mut faces = Vec::with_capacity(matches.len());
+    let mut shapers = Vec::with_capacity(matches.len());
+    for found in matches {
+        let shaper = Shaper::new(&found.font, &found.variations)
+            .map_err(|e| at.error(Problem::Text(e.to_string())))?;
+        let font_ref = u32::try_from(found.face.0)
+            .map(FontRef::new)
+            .map_err(|_| at.error(Problem::Text("the collection has too many faces".into())))?;
+        let info = found.font.info();
+        let has_axis = |tag: &[u8; 4]| info.axes.iter().any(|a| a.tag.0 == *tag);
+        let coordinates = info
+            .axes
+            .iter()
+            .map(|axis| {
+                found
+                    .variations
+                    .settings()
+                    .iter()
+                    .find(|(tag, _)| *tag == axis.tag)
+                    .map_or(axis.default, |&(_, value)| value)
+            })
+            .collect();
+        faces.push(Face {
+            font_ref,
+            synthetic_bold: spec.weight >= 600.0 && info.weight <= 500.0 && !has_axis(b"wght"),
+            synthetic_italic: italic
+                && matches!(info.style, FontStyle::Normal)
+                && !has_axis(b"slnt")
+                && !has_axis(b"ital"),
+            font: found.font,
+            coordinates,
+        });
+        shapers.push(shaper);
+    }
+    Ok((faces, shapers))
+}
+
 /// Checks a text box's own fields, matches its fonts and lays it out. The
 /// box's style, background and tag are checked with the other steps'.
 pub(crate) fn lay_out(
@@ -209,7 +311,12 @@ pub(crate) fn lay_out(
     resources: &Resources<'_>,
     limits: &Limits,
 ) -> Result<Laid, BuildError> {
-    if text.text.chars().count() > limits.text {
+    if text.spans.len() > limits.spans {
+        let limit = limits.spans;
+        return Err(at.field("spans").error(Problem::TooMany { limit }));
+    }
+    let texts = || core::iter::once(&text.text).chain(text.spans.iter().map(|span| &span.text));
+    if texts().map(|text| text.chars().count()).sum::<usize>() > limits.text {
         return Err(at
             .field("text")
             .error(Problem::TooMany { limit: limits.text }));
@@ -236,65 +343,61 @@ pub(crate) fn lay_out(
     if text.max_lines == Some(0) {
         return Err(at.field("max_lines").error(Problem::NotPositive));
     }
-    let at_font = at.field("font");
-    check_font(&text.font, &at_font)?;
-
-    // Fonts: the families the box lists, then a face for each character
-    // they lack (CSS Fonts 4 matching, in the collection).
-    let no_font = || at_font.field("families").error(Problem::NoFont);
-    let collection = resources.fonts.ok_or_else(no_font)?;
-    let query = query(&text.font);
-    if collection.match_font(&query).is_none() {
-        return Err(no_font());
+    check_font(&text.font, &at.field("font"))?;
+    check_language(text.language.as_deref(), &at.field("language"))?;
+    let at_spans = at.field("spans");
+    for (index, span) in text.spans.iter().enumerate() {
+        let at = at_spans.index(index);
+        if let Some(font) = &span.font {
+            check_font(font, &at.field("font"))?;
+        }
+        check_language(span.language.as_deref(), &at.field("language"))?;
     }
-    // The ellipsis is drawn from the same stack, so a face for it is
+
+    // One stack for all the pieces that ask for the same font, whatever
+    // their sizes: the layout kerns and joins only across spans of one
+    // stack. Each is matched for the characters set in it.
+    let mut fonts = vec![(&text.font, None, text.text.clone())];
+    let mut pieces = vec![Piece {
+        stack: 0,
+        size: text.font.size,
+    }];
+    for (index, span) in text.spans.iter().enumerate() {
+        let font = span.font.as_ref().unwrap_or(&text.font);
+        let same = |(other, ..): &(&FontSpec, Option<usize>, String)| {
+            (&other.families, other.weight, other.style, other.stretch)
+                == (&font.families, font.weight, font.style, font.stretch)
+        };
+        let stack = fonts.iter().position(same).unwrap_or(fonts.len());
+        match fonts.get_mut(stack) {
+            Some((_, _, chars)) => chars.push_str(&span.text),
+            None => fonts.push((font, Some(index), span.text.clone())),
+        }
+        pieces.push(Piece {
+            stack,
+            size: font.size,
+        });
+    }
+    // The ellipsis is drawn in the box's own font, so a face for it is
     // matched as for the text's own characters.
     let cut = text.ellipsis && text.max_lines.is_some();
-    let matches = if cut {
-        collection.stack(&query, &format!("{}{ELLIPSIS}", text.text))
-    } else {
-        collection.stack(&query, &text.text)
-    };
-    if matches.is_empty() {
-        return Err(no_font());
+    if cut {
+        fonts[0].2.push_str(ELLIPSIS);
     }
-    let italic = !matches!(text.font.style, FontStyle::Normal);
-    let mut faces = Vec::with_capacity(matches.len());
-    let mut shapers = Vec::with_capacity(matches.len());
-    for found in matches {
-        let shaper = Shaper::new(&found.font, &found.variations)
-            .map_err(|e| at_font.error(Problem::Text(e.to_string())))?;
-        let font_ref = u32::try_from(found.face.0).map(FontRef::new).map_err(|_| {
-            at_font.error(Problem::Text("the collection has too many faces".into()))
-        })?;
-        let info = found.font.info();
-        let has_axis = |tag: &[u8; 4]| info.axes.iter().any(|a| a.tag.0 == *tag);
-        let coordinates = info
-            .axes
-            .iter()
-            .map(|axis| {
-                found
-                    .variations
-                    .settings()
-                    .iter()
-                    .find(|(tag, _)| *tag == axis.tag)
-                    .map_or(axis.default, |&(_, value)| value)
-            })
-            .collect();
-        faces.push(Face {
-            font_ref,
-            synthetic_bold: text.font.weight >= 600.0 && info.weight <= 500.0 && !has_axis(b"wght"),
-            synthetic_italic: italic
-                && matches!(info.style, FontStyle::Normal)
-                && !has_axis(b"slnt")
-                && !has_axis(b"ital"),
-            font: found.font,
-            coordinates,
-        });
-        shapers.push(shaper);
+    let mut stacks = Vec::with_capacity(fonts.len());
+    let mut shapers = Vec::with_capacity(fonts.len());
+    for (font, span, chars) in &fonts {
+        let (faces, shaped) = match span {
+            None => stack(font, chars, resources, &at.field("font"))?,
+            Some(index) => {
+                let at = at_spans.index(*index);
+                stack(font, chars, resources, &at.field("font"))?
+            }
+        };
+        stacks.push(faces);
+        shapers.push(shaped);
     }
 
-    // One span, one style: the box's whole text.
     let size = text.font.size;
     let mut options = LayoutOptions::new(size);
     if let Some(width) = text.width {
@@ -315,13 +418,24 @@ pub(crate) fn lay_out(
         Direction::Ltr => Some(otf_fonts_shape::Direction::LeftToRight),
         Direction::Rtl => Some(otf_fonts_shape::Direction::RightToLeft),
     };
-    let base = otf_fonts_layout::Style::new(&shapers, size);
-    let spans: Vec<Span<'_>> = if text.text.is_empty() {
-        Vec::new()
-    } else {
-        vec![Span::text(0..text.text.len(), base)]
-    };
-    let layout = layout_spans(&text.text, &base, &spans, &options)
+    let language = text.language.as_deref();
+    let whole: String = texts().map(String::as_str).collect();
+    let mut spans: Vec<Span<'_>> = Vec::with_capacity(pieces.len());
+    let mut shown = Vec::with_capacity(pieces.len());
+    for (index, (piece, piece_text)) in pieces.iter().zip(texts()).enumerate() {
+        let from = spans.last().map_or(0, |span| span.range.end);
+        if piece_text.is_empty() {
+            continue;
+        }
+        let own = index
+            .checked_sub(1)
+            .and_then(|index| text.spans[index].language.as_deref());
+        let style = layout_style(piece, &shapers, own.or(language));
+        spans.push(Span::text(from..from + piece_text.len(), style));
+        shown.push(index);
+    }
+    let base = layout_style(&pieces[0], &shapers, language);
+    let layout = layout_spans(&whole, &base, &spans, &[], &options)
         .map_err(|e| at.field("text").error(Problem::Text(e.to_string())))?;
 
     // Place it: the box, then the text in it.
@@ -335,7 +449,10 @@ pub(crate) fn lay_out(
     };
     let (x, y) = (text.x as f64, text.y as f64);
     Ok(Laid {
-        faces,
+        text: whole,
+        stacks,
+        pieces,
+        spans: shown,
         layout,
         outer: Rect::new(x, y, x + width as f64, y + height as f64),
         origin: (text.x + text.padding, text.y + text.padding + down),
@@ -354,30 +471,42 @@ pub(crate) fn encode_text(
     enc: &Encoding<'_, '_>,
 ) -> Result<bool, EncodeError> {
     let style = &text.style;
-    let mode = text
-        .mode
-        .or(match (style.fill.is_some(), style.stroke.is_some()) {
-            (true, true) => Some(TextRenderMode::FillStroke),
-            (true, false) => Some(TextRenderMode::Fill),
-            (false, true) => Some(TextRenderMode::Stroke),
-            (false, false) => None,
-        });
+    // The box's own style, then each span's, which has the box's where it
+    // gives none of its own.
+    let paints: Vec<PiecePaint<'_>> = core::iter::once((None, None))
+        .chain(
+            text.spans
+                .iter()
+                .map(|span| (span.fill.as_ref(), span.stroke.as_ref())),
+        )
+        .map(|(fill, stroke)| {
+            let fill = fill.or(style.fill.as_ref());
+            let stroke = stroke.or(style.stroke.as_ref());
+            let mode = text.mode.or(match (fill.is_some(), stroke.is_some()) {
+                (true, true) => Some(TextRenderMode::FillStroke),
+                (true, false) => Some(TextRenderMode::Fill),
+                (false, true) => Some(TextRenderMode::Stroke),
+                (false, false) => None,
+            });
+            PiecePaint { fill, stroke, mode }
+        })
+        .collect();
     // Faded to nothing, a box draws nothing; its clip and its unseen text
     // are not drawn in the first place.
     let shown = style.opacity > 0.0;
     let boxed = shown && (text.background.is_some() || !style.shadows.is_empty());
-    let inked = mode.filter(|mode| shown && (mode.fills() || mode.strokes()));
-    let clips = mode.is_some_and(TextRenderMode::clips);
-    let hidden = mode == Some(TextRenderMode::Invisible);
-    if !boxed && inked.is_none() && !clips && !hidden {
+    let inks = |mode: TextRenderMode| mode.fills() || mode.strokes();
+    let inked = shown && paints.iter().any(|paint| paint.mode.is_some_and(inks));
+    let clips = text.mode.is_some_and(TextRenderMode::clips);
+    let hidden = text.mode == Some(TextRenderMode::Invisible);
+    if !boxed && !inked && !clips && !hidden {
         return Ok(false);
     }
     let transform = style.transform.then(outer);
     if let Some(tag) = &text.tag {
         crate::build::push_tag(sb, tag)?;
     }
-    let layered = (boxed || inked.is_some())
-        && (style.opacity < 1.0 || style.blend != otf_2d_engine_color::BlendMode::SrcOver);
+    let layered = (boxed || inked) && layered(style);
     if layered {
         sb.push_layer(style.blend, style.opacity, Affine::IDENTITY, None)?;
     }
@@ -394,23 +523,85 @@ pub(crate) fn encode_text(
         }
         shadows(sb, &style.shadows, true, area, transform)?;
     }
-    let unpainted = Runs {
-        transform,
+    let unpainted = Painted {
         fill: Paint::hex(0x000000ff),
         stroke: None,
-        mode: TextRenderMode::Invisible,
+        mode: Some(TextRenderMode::Invisible),
+    };
+    let runs = Runs {
+        transform,
         options,
         sourced: true,
     };
     let mut drawn = 0;
-    if let Some(mode) = inked {
+    let cast = inked && !text.text_shadows.is_empty();
+    if inked {
+        if cast {
+            let shadows = drop_shadows(sb, &text.text_shadows)?;
+            sb.push_layer_with_shadows(&LayerOptions::default(), &shadows, transform, None)?;
+        }
+        let mut painted = Vec::with_capacity(paints.len());
+        for piece in &paints {
+            painted.push(piece.encode(sb, layered || cast, enc)?);
+        }
+        drawn = draw_runs(sb, laid, &painted, &runs)?;
+        if cast {
+            sb.pop_layer()?;
+        }
+    }
+    if layered {
+        sb.pop_layer()?;
+    }
+    if hidden {
+        draw_runs(sb, laid, core::slice::from_ref(&unpainted), &runs)?;
+    } else if clips && (layered || cast || !inked) {
+        let clip = Painted {
+            mode: Some(TextRenderMode::Clip),
+            ..unpainted
+        };
         let runs = Runs {
-            fill: match &style.fill {
-                Some(fill) if mode.fills() => paint(sb, fill, enc)?,
+            // The text is in the scene once: where it is drawn, if it is.
+            sourced: !inked,
+            ..runs
+        };
+        drawn = draw_runs(sb, laid, core::slice::from_ref(&clip), &runs)?;
+    }
+    if text.tag.is_some() {
+        sb.pop_tag()?;
+    }
+    Ok(clips && drawn > 0)
+}
+
+/// What a piece of a text box is painted with.
+struct PiecePaint<'t> {
+    fill: Option<&'t Fill>,
+    stroke: Option<&'t Stroke>,
+    /// `None` draws nothing.
+    mode: Option<TextRenderMode>,
+}
+
+impl PiecePaint<'_> {
+    /// As the scene takes it. `enclosed` in a layer of the box's own, a run
+    /// cannot clip outside it.
+    fn encode(
+        &self,
+        sb: &mut SceneBuilder<'_>,
+        enclosed: bool,
+        enc: &Encoding<'_, '_>,
+    ) -> Result<Painted, EncodeError> {
+        let mode = self.mode.map(|mode| match mode {
+            TextRenderMode::FillClip if enclosed => TextRenderMode::Fill,
+            TextRenderMode::StrokeClip if enclosed => TextRenderMode::Stroke,
+            TextRenderMode::FillStrokeClip if enclosed => TextRenderMode::FillStroke,
+            mode => mode,
+        });
+        Ok(Painted {
+            fill: match self.fill {
+                Some(fill) if mode.is_some_and(TextRenderMode::fills) => paint(sb, fill, enc)?,
                 _ => Paint::hex(0x000000ff),
             },
-            stroke: match &style.stroke {
-                Some(stroke) if mode.strokes() => Some((
+            stroke: match self.stroke {
+                Some(stroke) if mode.is_some_and(TextRenderMode::strokes) => Some((
                     StrokeStyle {
                         width: stroke.width,
                         join: stroke.join,
@@ -422,44 +613,21 @@ pub(crate) fn encode_text(
                 )),
                 _ => None,
             },
-            // A run inside the box's own layer cannot clip outside it.
-            mode: match mode {
-                TextRenderMode::FillClip if layered => TextRenderMode::Fill,
-                TextRenderMode::StrokeClip if layered => TextRenderMode::Stroke,
-                TextRenderMode::FillStrokeClip if layered => TextRenderMode::FillStroke,
-                mode => mode,
-            },
-            ..unpainted.clone()
-        };
-        drawn = draw_runs(sb, text, laid, &runs)?;
+            mode,
+        })
     }
-    if layered {
-        sb.pop_layer()?;
-    }
-    if hidden {
-        draw_runs(sb, text, laid, &unpainted)?;
-    } else if clips && (layered || inked.is_none()) {
-        let runs = Runs {
-            mode: TextRenderMode::Clip,
-            // The text is in the scene once: where it is drawn, if it is.
-            sourced: inked.is_none(),
-            ..unpainted
-        };
-        drawn = draw_runs(sb, text, laid, &runs)?;
-    }
-    if text.tag.is_some() {
-        sb.pop_tag()?;
-    }
-    Ok(clips && drawn > 0)
+}
+
+/// A piece's paints, in the scene.
+struct Painted {
+    fill: Paint,
+    stroke: Option<(StrokeStyle, Paint)>,
+    mode: Option<TextRenderMode>,
 }
 
 /// How a text box's glyph runs are encoded.
-#[derive(Clone)]
 struct Runs {
     transform: Affine,
-    fill: Paint,
-    stroke: Option<(StrokeStyle, Paint)>,
-    mode: TextRenderMode,
     options: DrawOptions,
     /// Whether they carry their source text.
     sourced: bool,
@@ -467,10 +635,12 @@ struct Runs {
 
 /// One glyph run per laid-out run, each with its source text as per-glyph
 /// clusters, so a vector writer can make it searchable. Says how many.
+///
+/// `painted` is the box's paint, then each span's, or one for them all.
 fn draw_runs(
     sb: &mut SceneBuilder<'_>,
-    text: &TextBox,
     laid: &Laid,
+    painted: &[Painted],
     how: &Runs,
 ) -> Result<usize, EncodeError> {
     let (ox, oy) = laid.origin;
@@ -478,7 +648,19 @@ fn draw_runs(
     let mut glyphs = Vec::new();
     let mut clusters = Vec::new();
     for run in laid.layout.lines.iter().flat_map(|line| &line.runs) {
-        let Some(face) = laid.faces.get(run.font) else {
+        // The ellipsis is of no span: it is set in the box's own style.
+        let index = run
+            .span
+            .and_then(|span| laid.spans.get(span).copied())
+            .unwrap_or(0);
+        let piece = &laid.pieces[index];
+        let Some(face) = laid.stacks[piece.stack].get(run.font) else {
+            continue;
+        };
+        let Some(paint) = painted.get(index).or(painted.first()) else {
+            continue;
+        };
+        let Some(mode) = paint.mode else {
             continue;
         };
         if run.glyphs.is_empty() {
@@ -512,7 +694,7 @@ fn draw_runs(
         let source = if run.ellipsis {
             SourceText::whole(ELLIPSIS)
         } else {
-            SourceText::with_clusters(&text.text, &clusters)
+            SourceText::with_clusters(&laid.text, &clusters)
         };
         sb.add_font(face.font_ref, face.identity())?;
         sb.draw_text_run(&TextRun {
@@ -520,9 +702,9 @@ fn draw_runs(
             options: glyph_options,
             text: how.sourced.then_some(source),
             draw: how.options,
-            mode: how.mode,
-            stroke: how.stroke.as_ref().map(|(style, paint)| (style, paint)),
-            ..TextRun::new(face.font_ref, text.font.size, &how.fill, &glyphs)
+            mode,
+            stroke: paint.stroke.as_ref().map(|(style, paint)| (style, paint)),
+            ..TextRun::new(face.font_ref, piece.size, &paint.fill, &glyphs)
         })?;
         drawn += 1;
     }

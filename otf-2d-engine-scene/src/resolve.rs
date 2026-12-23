@@ -36,10 +36,12 @@ use otf_2d_engine_geom::{Affine, Rect};
 
 use crate::handles::{GlyphRunRef, ImageRef, PaintRef, PathRef, PatternRef, ShadowRef, StrokeRef};
 use crate::records::LayerDesc;
-use crate::records::{DrawKind, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT};
+use crate::records::{
+    DrawKind, DropShadowDesc, FLAG_EVEN_ODD, LAYER_ISOLATED, LAYER_KNOCKOUT, LAYER_MASKED,
+};
 use crate::scene::Scene;
 use crate::style::TextRenderMode;
-use crate::style::{Cap, FillRule, Sampling};
+use crate::style::{Cap, FillRule, MaskKind, Sampling};
 
 /// What a resolved entry does.
 ///
@@ -118,10 +120,25 @@ pub struct ResolvedLayer {
     pub alpha: f32,
     /// The clip in force inside the layer.
     pub clip: u32,
-    /// Device-space extent of the layer's content, already intersected with
-    /// its clip. This is what stage 7 sizes its offscreen buffer from — never
-    /// the full surface (Doc 01 §4).
+    /// Device-space extent of what the layer shows, its shadows included,
+    /// already intersected with its clip and those around it. This is what
+    /// stage 7 sizes its offscreen buffer from — never the full surface
+    /// (Doc 01 §4).
     pub bounds: Rect,
+    /// The clip around the layer. What is inside a layer that casts shadows
+    /// is under [`ResolvedLayer::clip`] alone, which reaches as far past
+    /// this one as something can cast a shadow into it; the finished layer,
+    /// shadows and all, is under this one (D-110). For any other layer
+    /// `clip` is already within it.
+    pub outer_clip: u32,
+    /// Extent of the content without the shadows; the same as `bounds` when
+    /// there are none.
+    pub content: Rect,
+    /// The shadows the layer casts (D-110): a range of
+    /// [`Scene::drop_shadows`], the first on top. Their lengths are in the
+    /// space of the `BeginLayer` draw's transform.
+    pub drop_shadows: u32,
+    pub drop_shadows_len: u32,
     /// Index of this layer's `BeginLayer` draw.
     pub first_draw: u32,
     /// Draws from `BeginLayer` through `EndLayer`, inclusive.
@@ -145,6 +162,23 @@ pub struct ResolvedLayer {
     pub isolated: bool,
     /// Elements inside replace each other rather than overlap (D-104).
     pub knockout: bool,
+    /// This layer is the mask of its parent, not part of the picture
+    /// (D-109). It is the last thing in the parent.
+    pub mask: Option<MaskKind>,
+    /// The last layer inside is this one's mask (D-109).
+    pub masked: bool,
+}
+
+impl ResolvedLayer {
+    /// The records of the shadows the layer casts, in `scene`, which it was
+    /// resolved from.
+    pub fn shadows<'a>(&self, scene: &'a Scene) -> &'a [DropShadowDesc] {
+        let start = self.drop_shadows as usize;
+        scene
+            .drop_shadows()
+            .get(start..start.saturating_add(self.drop_shadows_len as usize))
+            .unwrap_or(&[])
+    }
 }
 
 /// A fully collapsed clip.
@@ -456,7 +490,7 @@ impl Resolver {
             };
             match kind {
                 DrawKind::PushLayer => self.open_layer(scene, params, tag.payload),
-                DrawKind::PopLayer => self.close_layer(),
+                DrawKind::PopLayer => self.close_layer(scene),
                 DrawKind::BeginTag => self.begin_tag(scene, tag.payload),
                 DrawKind::EndTag => self.end_tag(tag.payload),
                 // A pattern's content is drawn where it is used, not here.
@@ -478,7 +512,7 @@ impl Resolver {
         // backend sees is balanced whatever it was handed.
         while !self.stack.is_empty() {
             self.stats.unclosed_layers += 1;
-            self.close_layer();
+            self.close_layer(scene);
         }
         self.close_tags_down_to(0);
 
@@ -556,7 +590,8 @@ impl Resolver {
             .transform(crate::handles::TransformRef::new(desc.transform))
             .then(params.transform);
 
-        let clip = self.push_clip(scene, parent_clip, &desc, transform);
+        let around = self.shadow_clip(scene, parent_clip, &desc, transform);
+        let clip = self.push_clip(scene, around, &desc, transform);
 
         let blend = blend_from_u32(desc.blend);
         if blend != BlendMode::SrcOver {
@@ -586,9 +621,15 @@ impl Resolver {
             mixes: false,
             isolated: desc.flags & LAYER_ISOLATED != 0,
             knockout: desc.flags & LAYER_KNOCKOUT != 0,
+            mask: MaskKind::from_flags(desc.flags),
+            masked: desc.flags & LAYER_MASKED != 0,
             alpha: desc.alpha,
             clip,
+            outer_clip: parent_clip,
+            drop_shadows: desc.drop_shadows,
+            drop_shadows_len: desc.drop_shadows_len,
             bounds: Rect::NOTHING,
+            content: Rect::NOTHING,
             first_draw,
             draw_len: 0,
         });
@@ -609,7 +650,7 @@ impl Resolver {
         });
     }
 
-    fn close_layer(&mut self) {
+    fn close_layer(&mut self, scene: &Scene) {
         let Some(open) = self.stack.pop() else {
             // A pop with nothing open. Ignore it rather than panic: stage 2
             // must survive a hand-built scene (I-8).
@@ -618,7 +659,8 @@ impl Resolver {
         };
         self.close_tags_down_to(open.tags_outside);
         let clip_rect = self.clips[open.clip as usize].rect;
-        let bounds = open.bounds.intersect(clip_rect);
+        let content = open.bounds.intersect(clip_rect);
+        let bounds = self.with_shadows(scene, &open, content);
 
         self.draws.push(ResolvedDraw {
             kind: ResolvedKind::EndLayer { layer: open.layer },
@@ -632,10 +674,68 @@ impl Resolver {
         let draw_len = self.draws.len() as u32 - open.first_draw;
         let layer = &mut self.layers[open.layer as usize];
         layer.bounds = bounds;
+        layer.content = content;
         layer.draw_len = draw_len;
 
-        // A nested layer contributes its extent to its parent.
-        self.accumulate(bounds);
+        // A nested layer contributes its extent to its parent. A mask only
+        // ever takes away from it.
+        if self.layers[open.layer as usize].mask.is_none() {
+            self.accumulate(bounds);
+        }
+    }
+
+    /// The extent of a closing layer whose content reaches `content`, its
+    /// shadows included (D-110).
+    fn with_shadows(&self, scene: &Scene, open: &Open, content: Rect) -> Rect {
+        let layer = &self.layers[open.layer as usize];
+        if layer.drop_shadows_len == 0 || content.is_empty() {
+            return content;
+        }
+        let transform = self.draws[open.first_draw as usize].transform;
+        layer
+            .shadows(scene)
+            .iter()
+            .map(|shadow| shadow.on_device(transform).of(content))
+            .filter(|bounds| bounds.is_finite())
+            .fold(content, Rect::union)
+            .intersect(self.clips[layer.outer_clip as usize].rect)
+    }
+
+    /// The clip a layer's own clip narrows: `parent`, or for a layer that
+    /// casts shadows a rectangle around everything that can cast one into
+    /// `parent` (D-110), without the clips that made `parent` up.
+    fn shadow_clip(
+        &mut self,
+        scene: &Scene,
+        parent: u32,
+        layer: &LayerDesc,
+        transform: Affine,
+    ) -> u32 {
+        let shown = self.clips[parent as usize].rect;
+        if layer.drop_shadows_len == 0 || shown.is_empty() {
+            return parent;
+        }
+        let rect = scene
+            .layer_shadows(layer)
+            .iter()
+            .map(|shadow| shadow.on_device(transform).casting_into(shown))
+            // Past what a float holds, it casts nothing that shows.
+            .filter(|rect| rect.is_finite())
+            .fold(shown, Rect::union);
+        // On whole pixels, so its own edge cuts nothing twice.
+        let rect = Rect::new(
+            rect.x0.floor(),
+            rect.y0.floor(),
+            rect.x1.ceil(),
+            rect.y1.ceil(),
+        );
+        self.clips.push(ResolvedClip {
+            rect,
+            exact: rect,
+            mask_offset: 0,
+            mask_len: 0,
+        });
+        (self.clips.len() - 1) as u32
     }
 
     /// Adds `bounds` to the innermost open layer's extent.

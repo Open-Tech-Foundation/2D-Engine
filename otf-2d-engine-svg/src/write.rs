@@ -3,12 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use otf_2d_engine_color::BlendMode;
-use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size};
+use otf_2d_engine_color::{BlendMode, BlendSpace};
+use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size, Vec2};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef,
-    Items, Join, Paint, PaintColor, PathView, PatternRef, ResolveParams, ResolvedScene, Resolver,
-    Sampling, Scene, SceneUnit, StrokeView, Tiling, TransformRef, VectorBackend, VectorParams,
+    Items, Join, LayerIndex, LayerShadows, MaskKind, Paint, PaintColor, PathView, PatternRef,
+    ResolveParams, ResolvedScene, Resolver, Sampling, Scene, SceneUnit, StrokeView, Tiling,
+    TransformRef, VectorBackend, VectorParams,
 };
 
 use crate::error::{SvgError, Unsupported};
@@ -153,6 +154,7 @@ impl VectorBackend for SvgWriter<'_> {
             body: String::new(),
             gradients: HashMap::new(),
             patterns: Vec::new(),
+            masks: Vec::new(),
             stencil: None,
             faces: Vec::new(),
             item: 0,
@@ -213,6 +215,8 @@ fn paints_over_exactly(resolved: &ResolvedScene<'_>, items: Items<'_>) -> bool {
             DrawItem::EndLayer { .. } => depth -= 1,
             DrawItem::BeginTag { .. } | DrawItem::EndTag => {}
             DrawItem::Glyphs { run, .. } if !run.mode().fills() && !run.mode().strokes() => {}
+            // The layer's own mask is no element of it.
+            DrawItem::BeginLayer { mask: Some(_), .. } => depth += 1,
             _ => {
                 if depth == 0 {
                     elements += 1;
@@ -253,6 +257,16 @@ fn tag_ids(resolved: &ResolvedScene<'_>) -> Result<HashSet<String>, SvgError> {
     Ok(ids)
 }
 
+/// The mask of an open layer (D-109). Its layer names it before its content
+/// is known, so the ID is made up first and the definition written last.
+struct OpenMask {
+    id: String,
+    kind: Option<MaskKind>,
+    /// What the document held when the mask opened; its content is written
+    /// in the body's place meanwhile.
+    body: String,
+}
+
 struct Document<'r, 'o> {
     resolved: &'r ResolvedScene<'r>,
     options: &'o SvgOptions<'o>,
@@ -265,6 +279,8 @@ struct Document<'r, 'o> {
     gradients: HashMap<String, String>,
     /// Each pattern written, with its placing and colour, and its ID.
     patterns: Vec<(Paint, String)>,
+    /// The masks of the open layers that have one, innermost last.
+    masks: Vec<OpenMask>,
     /// The colour every solid paint takes, inside an uncoloured pattern
     /// (D-105): its hex, and the alpha the paint's own scales.
     stencil: Option<(String, f32)>,
@@ -442,8 +458,20 @@ impl Document<'_, '_> {
                 mixes,
                 isolated,
                 knockout,
+                masked,
+                mask,
+                shadows,
+                layer,
                 ..
             } => {
+                if let Some(kind) = mask {
+                    // Its layer is open, so it is on the stack.
+                    if let Some(open) = self.masks.last_mut() {
+                        open.kind = Some(kind);
+                        open.body = core::mem::take(&mut self.body);
+                    }
+                    return Ok(());
+                }
                 if knockout && !paints_over_exactly(self.resolved, rest.clone()) {
                     return Err(self.refuse(Unsupported::Knockout));
                 }
@@ -453,6 +481,23 @@ impl Document<'_, '_> {
                 let mut attrs = String::new();
                 if let Some(id) = self.clip(&clip)? {
                     let _ = write!(attrs, " clip-path=\"url(#{id})\"");
+                }
+                if masked {
+                    let id = self.fresh("m");
+                    let _ = write!(attrs, " mask=\"url(#{id})\"");
+                    self.masks.push(OpenMask {
+                        id,
+                        kind: None,
+                        body: String::new(),
+                    });
+                }
+                // Filters come before an element's own clip and mask, and
+                // these shadows are cast by what is left after both.
+                let mut inside = None;
+                if !shadows.is_empty() {
+                    let filter = self.drop_shadows(layer, &shadows)?;
+                    inside = Some(attrs);
+                    attrs = format!(" filter=\"url(#{filter})\"");
                 }
                 if alpha < 1.0 {
                     let _ = write!(attrs, " opacity=\"{}\"", num(f64::from(alpha.max(0.0)), 4));
@@ -476,7 +521,11 @@ impl Document<'_, '_> {
                 if !style.is_empty() {
                     let _ = write!(attrs, " style=\"{style}\"");
                 }
-                let _ = writeln!(self.body, "<g{attrs}>");
+                let _ = write!(self.body, "<g{attrs}>");
+                if let Some(attrs) = inside {
+                    let _ = write!(self.body, "<g{attrs}>");
+                }
+                self.body.push('\n');
             }
             DrawItem::Shadow {
                 shadow,
@@ -484,7 +533,17 @@ impl Document<'_, '_> {
                 paint,
                 ..
             } => self.shadow(&shadow, transform, &paint)?,
-            DrawItem::EndLayer { .. } | DrawItem::EndTag => self.body.push_str("</g>\n"),
+            DrawItem::EndLayer { layer } => {
+                let layer = self.resolved.layers().get(layer as usize);
+                if layer.is_none_or(|layer| layer.mask.is_none()) {
+                    let casts = layer.is_some_and(|layer| layer.drop_shadows_len > 0);
+                    self.body
+                        .push_str(if casts { "</g></g>\n" } else { "</g>\n" });
+                } else if let Some(open) = self.masks.pop() {
+                    self.mask(open);
+                }
+            }
+            DrawItem::EndTag => self.body.push_str("</g>\n"),
             DrawItem::BeginTag {
                 role,
                 id,
@@ -522,6 +581,38 @@ impl Document<'_, '_> {
             _ => return Err(self.refuse(Unsupported::UnknownItem)),
         }
         Ok(())
+    }
+
+    /// Defines the mask that just closed, whose content is the body, and
+    /// goes back to what the body was.
+    fn mask(&mut self, open: OpenMask) {
+        let content = core::mem::replace(&mut self.body, open.body);
+        // The whole of what is written: past it nothing shows anyway.
+        let region = self
+            .resolved
+            .clips()
+            .first()
+            .map_or(Rect::NOTHING, |c| c.rect);
+        let _ = write!(
+            self.defs,
+            "<mask id=\"{}\" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+             width=\"{}\" height=\"{}\"",
+            open.id,
+            num(region.x0, COORD_PLACES),
+            num(region.y0, COORD_PLACES),
+            num(region.width(), COORD_PLACES),
+            num(region.height(), COORD_PLACES),
+        );
+        match open.kind {
+            // CSS Masking's property; SVG 1.1 has luminance masks alone.
+            Some(MaskKind::Alpha) => self.defs.push_str(" style=\"mask-type:alpha\""),
+            // Light is measured in the space the scene blends in (D-100).
+            _ if self.resolved.blend_space() == BlendSpace::LinearLight => {
+                self.defs.push_str(" color-interpolation=\"linearRGB\"");
+            }
+            _ => {}
+        }
+        let _ = write!(self.defs, ">\n{content}</mask>\n");
     }
 
     /// The font behind `font` at `variations`, resolved once per write.
@@ -806,6 +897,7 @@ impl Document<'_, '_> {
             body: String::new(),
             gradients: core::mem::take(&mut self.gradients),
             patterns: core::mem::take(&mut self.patterns),
+            masks: Vec::new(),
             stencil: color.map(color_of),
             faces: core::mem::take(&mut self.faces),
             item: self.item,
@@ -969,6 +1061,96 @@ impl Document<'_, '_> {
             "<g{group} clip-path=\"url(#{clip_id})\"><path d=\"{shape}\"{attrs}/></g>"
         );
         Ok(())
+    }
+
+    /// Defines the filter that gives a group its drop shadows (D-110), as a
+    /// browser builds `drop-shadow()`: each the group's alpha moved, blurred
+    /// and filled, merged beneath the group.
+    fn drop_shadows(
+        &mut self,
+        layer: LayerIndex,
+        shadows: &LayerShadows<'_>,
+    ) -> Result<String, SvgError> {
+        let id = self.fresh("f");
+        // Room for every step: the region cuts what each reads and leaves,
+        // the blurs before they are moved too.
+        let content = self
+            .resolved
+            .layers()
+            .get(layer as usize)
+            .map_or(Rect::NOTHING, |layer| layer.content);
+        let region = if content.is_empty() {
+            Rect::new(0.0, 0.0, 1.0, 1.0)
+        } else {
+            shadows.iter().fold(content, |region, shadow| {
+                let mut device = shadow.on_device(shadows.transform());
+                let moved = device.of(content);
+                device.offset = Vec2::ZERO;
+                region.union(moved).union(device.of(content))
+            })
+        }
+        .inflate(1.0);
+        // The shadows mix with each other and the group in the space the
+        // scene blends in (D-100).
+        let space = match self.resolved.blend_space() {
+            BlendSpace::LinearLight => "linearRGB",
+            _ => "sRGB",
+        };
+        let _ = write!(
+            self.defs,
+            "<filter id=\"{id}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
+             width=\"{}\" height=\"{}\" color-interpolation-filters=\"{space}\">",
+            num(region.x0, COORD_PLACES),
+            num(region.y0, COORD_PLACES),
+            num(region.width(), COORD_PLACES),
+            num(region.height(), COORD_PLACES),
+        );
+        for (i, shadow) in shadows.iter().enumerate() {
+            let device = shadow.on_device(shadows.transform());
+            let numbers = [
+                device.offset.x,
+                device.offset.y,
+                device.sigma.x,
+                device.sigma.y,
+            ];
+            if !numbers.iter().all(|v| v.is_finite()) {
+                return Err(self.refuse(Unsupported::NonFinite));
+            }
+            let (mut hex, mut alpha) = color_of(shadow.color);
+            if let Some((color, scale)) = &self.stencil {
+                hex.clone_from(color);
+                alpha *= scale;
+            }
+            let mut from = "SourceAlpha".to_owned();
+            if device.sigma.x > 0.0 || device.sigma.y > 0.0 {
+                let _ = write!(
+                    self.defs,
+                    "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{} {}\" result=\"b{i}\"/>",
+                    num(device.sigma.x, COORD_PLACES),
+                    num(device.sigma.y, COORD_PLACES),
+                );
+                from = format!("b{i}");
+            }
+            let _ = write!(
+                self.defs,
+                "<feOffset in=\"{from}\" dx=\"{}\" dy=\"{}\" result=\"a{i}\"/>",
+                num(device.offset.x, COORD_PLACES),
+                num(device.offset.y, COORD_PLACES),
+            );
+            let _ = write!(
+                self.defs,
+                "<feFlood flood-color=\"{hex}\" flood-opacity=\"{}\"/>\
+                 <feComposite in2=\"a{i}\" operator=\"in\" result=\"s{i}\"/>",
+                num(f64::from(alpha), 4),
+            );
+        }
+        self.defs.push_str("<feMerge>");
+        for i in (0..shadows.len()).rev() {
+            let _ = write!(self.defs, "<feMergeNode in=\"s{i}\"/>");
+        }
+        self.defs
+            .push_str("<feMergeNode in=\"SourceGraphic\"/></feMerge></filter>\n");
+        Ok(id)
     }
 
     fn clip(&mut self, clip: &ClipView<'_>) -> Result<Option<String>, SvgError> {

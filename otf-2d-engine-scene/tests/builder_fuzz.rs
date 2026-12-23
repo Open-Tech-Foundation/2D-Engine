@@ -14,13 +14,27 @@ use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, EncodeError, Extend,
-    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, NO_REF,
-    NodeId, OverprintMode, Paint, PaintColor, PatternRef, ResolveParams, Resolver, Sampling, Scene,
-    SceneBuilder, ShadowRef, SourceText, SpotRef, StopsRef, StrokeStyle, TextRenderMode, TextRun,
-    Tiling, VariationsRef,
+    BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, DropShadow,
+    EncodeError, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join,
+    LayerOptions, MaskKind, NO_REF, NodeId, OverprintMode, Paint, PaintColor, PatternRef,
+    ResolveParams, Resolver, Sampling, Scene, SceneBuilder, ShadowRef, SourceText, SpotRef,
+    StopsRef, StrokeStyle, TextRenderMode, TextRun, Tiling, VariationsRef,
 };
 use proptest::prelude::*;
+
+/// Drop shadows as offset, deviation and colour (D-110).
+type Shadows = Vec<(f64, f64, f64, [u8; 4])>;
+
+fn build_shadows(shadows: &Shadows) -> Vec<DropShadow> {
+    shadows
+        .iter()
+        .map(|&(x, y, sigma, [r, g, b, a])| DropShadow {
+            offset: Vec2::new(x, y),
+            sigma,
+            ..DropShadow::new(Color::from_srgb8(r, g, b, a))
+        })
+        .collect()
+}
 
 /// One builder call. Handles are generated as raw indices, including ones that
 /// name nothing, because a consumer can hold a handle from a scene that has
@@ -70,6 +84,7 @@ enum Op {
         blend: BlendMode,
         /// Isolated, knockout (D-104).
         group: (bool, bool),
+        shadows: Shadows,
         alpha: f32,
         transform: [f64; 6],
         clip: Option<PathSpec>,
@@ -77,6 +92,8 @@ enum Op {
     PopLayer,
     /// A layer clipped to the text before it (D-106).
     PushTextClip,
+    /// A mask for the innermost layer (D-109); the flag is its kind.
+    PushMask(bool),
     /// A box shadow (D-99): a box, radii, an offset, a blur and a spread,
     /// any of them invalid.
     Shadow {
@@ -315,23 +332,26 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
         Op::PushLayer {
             blend,
             group,
+            shadows,
             alpha,
             transform,
             clip,
         } => {
             let clip = clip.as_ref().map(build_path);
-            sb.push_layer_with(
+            sb.push_layer_with_shadows(
                 &LayerOptions {
                     blend: *blend,
                     alpha: *alpha,
                     isolated: group.0,
                     knockout: group.1,
                 },
+                &build_shadows(shadows),
                 Affine::new(*transform),
                 clip.as_ref(),
             )
         }
         Op::PopLayer => sb.pop_layer(),
+        Op::PushMask(light) => sb.push_mask(mask_kind(*light)),
         Op::PushTextClip => {
             let runs = sb.scene().clip_runs().len();
             let result = sb.push_text_clip();
@@ -550,21 +570,28 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 }),
         }),
         Just(Op::PushTextClip),
+        any::<bool>().prop_map(Op::PushMask),
         (arb_f32(), arb_affine()).prop_map(|(alpha, transform)| Op::Image { alpha, transform }),
         (
             blend(),
-            any::<(bool, bool)>(),
+            (
+                any::<(bool, bool)>(),
+                prop::collection::vec((arb_f64(), arb_f64(), arb_f64(), any::<[u8; 4]>()), 0..3)
+            ),
             arb_f32(),
             arb_affine(),
             prop::option::of(arb_path())
         )
-            .prop_map(|(blend, group, alpha, transform, clip)| Op::PushLayer {
-                blend,
-                group,
-                alpha,
-                transform,
-                clip
-            }),
+            .prop_map(
+                |(blend, (group, shadows), alpha, transform, clip)| Op::PushLayer {
+                    shadows,
+                    blend,
+                    group,
+                    alpha,
+                    transform,
+                    clip
+                }
+            ),
         Just(Op::PopLayer),
         (
             (
@@ -616,6 +643,14 @@ fn arb_affine() -> impl Strategy<Value = [f64; 6]> {
 fn add_font(sb: &mut SceneBuilder<'_>) {
     sb.add_font(FontRef::new(0), FontIdentity::new(0, 0))
         .expect("a font");
+}
+
+fn mask_kind(light: bool) -> MaskKind {
+    if light {
+        MaskKind::Luminosity
+    } else {
+        MaskKind::Alpha
+    }
 }
 
 fn assert_sound(scene: &Scene) {

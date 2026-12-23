@@ -6,9 +6,10 @@
 use otf_2d_engine_color::{BlendMode, Cmyk, Color};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Size};
 use otf_2d_engine_scene::{
-    Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Join, LayerOptions, OverprintMode, Paint, PaintColor, Sampling, Scene,
-    SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
+    BlendSpace, Cap, ColorStop, ContentTag, Dash, DrawOptions, Extend, FillRule, FontIdentity,
+    FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, OverprintMode, Paint,
+    PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle, TextRenderMode, TextRun,
+    Tiling, TransformRef,
 };
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgError, SvgOptions, Unsupported, render_svg};
@@ -552,6 +553,67 @@ fn a_layer_is_a_group_with_its_clip_and_opacity() {
 }
 
 // ------------------------------------------------------------- tags
+
+/// D-109: the group names the mask, whose definition says which kind it is.
+#[test]
+fn a_masked_layer_is_a_group_with_a_mask() {
+    let draw = |kind, space, blends: bool| {
+        write(&scene(|sb| {
+            sb.set_blend_space(space).unwrap();
+            sb.push_layer(BlendMode::SrcOver, 0.5, Affine::IDENTITY, None)
+                .unwrap();
+            if blends {
+                blend_square(sb, BlendMode::Multiply, 255);
+            }
+            fill_square(sb, 255);
+            sb.push_mask(kind).unwrap();
+            fill_square(sb, 128);
+            sb.pop_layer().unwrap();
+            sb.pop_layer().unwrap();
+            fill_square(sb, 255);
+        }))
+    };
+    for (kind, space, attribute) in [
+        (
+            MaskKind::Alpha,
+            BlendSpace::Srgb,
+            " style=\"mask-type:alpha\"",
+        ),
+        (
+            MaskKind::Alpha,
+            BlendSpace::LinearLight,
+            " style=\"mask-type:alpha\"",
+        ),
+        (MaskKind::Luminosity, BlendSpace::Srgb, ""),
+        (
+            MaskKind::Luminosity,
+            BlendSpace::LinearLight,
+            " color-interpolation=\"linearRGB\"",
+        ),
+    ] {
+        let svg = draw(kind, space, false).unwrap();
+        let mask = format!(
+            "<mask id=\"m0\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" \
+             width=\"40\" height=\"40\"{attribute}>\n<path"
+        );
+        assert!(svg.contains(&mask), "{svg}");
+        assert!(
+            svg.contains("<g mask=\"url(#m0)\" opacity=\"0.5\">\n<path"),
+            "{svg}"
+        );
+        let body = &svg[svg.find("</defs>").unwrap()..];
+        assert_eq!(
+            body.matches("<path").count(),
+            2,
+            "the mask is not drawn: {svg}"
+        );
+        // SVG isolates what it masks.
+        assert!(matches!(
+            refused(draw(kind, space, true)),
+            Unsupported::BlendThroughGroup
+        ));
+    }
+}
 
 #[test]
 fn a_tag_is_a_group_with_its_id_language_and_title() {

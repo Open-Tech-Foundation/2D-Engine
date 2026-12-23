@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+### Added
+
+- Drawing onto existing pixels (D-107). `RenderParams::backdrop` is
+  `Backdrop::BaseColor`, which clears the target as before and is the
+  default, or `Backdrop::Target`, which draws onto the pixels the target
+  holds. Blend modes and knockout groups see them as they do a Canvas's,
+  and isolated groups still start transparent. Works for 8-bit and float
+  targets, in both blend spaces and pipelines, and with a render origin,
+  where tiles equal the whole render byte for byte. A pixel nothing is
+  drawn on keeps its exact bytes. Multiply and screen over a photo match
+  Chrome's Canvas within 2 codes away from antialiased edges.
+- Soft masks (D-109): `SceneBuilder::push_mask(MaskKind)` opens a group
+  that masks the layer around it, by its alpha or its luminosity, as PDF's
+  `SMask` and SVG's `<mask>` do. Rendered in both blend spaces and
+  pipelines, tiles equal to the whole; content behind a mask still blends
+  with what is beneath, the target's own pixels included. Matches Chrome
+  and resvg within 2 codes. The SVG writer writes `<mask>`.
+  `ResolvedLayer` and `DrawItem::BeginLayer` have `mask` and `masked`.
+- Drop shadows of any shape (D-110):
+  `SceneBuilder::push_layer_with_shadows(&LayerOptions, &[DropShadow], ..)`
+  opens a layer that casts CSS `drop-shadow()`s: its finished alpha moved,
+  blurred and coloured, beneath it. Text, images and groups all take this
+  path. Rendered in both blend spaces and pipelines, tiles equal to the
+  whole, what is off the surface casting onto it. Matches Chrome within 3
+  codes from a deviation of 2 up. The SVG writer writes a `<filter>`.
+  `DrawItem::BeginLayer` has `shadows`.
+- `-draw`: `Step::Group` has `isolated`, `knockout` and `shadows` (D-111).
+  A `DropShadow { offset_x, offset_y, blur, color }` is cast by everything
+  the group shows; `blur` is a CSS blur radius, twice the deviation.
+- `-draw`: text boxes of several styles (D-112). `TextBox::spans` is more
+  text after the box's own, each `TextSpan` with its own font, fill, stroke
+  and language, laid out as one paragraph: it wraps, kerns and orders
+  right-to-left text across spans. `TextBox::language` is a BCP 47 tag.
+  `TextBox::text_shadows` is CSS `text-shadow`. `Limits::spans` bounds them.
+- `-raster`: `Backdrop`, `decode_f32_in` and `encode_f32_onto`.
+
+### Changed
+
+- **Breaking:** `RenderParams` has a `backdrop` field. Code that starts from
+  `RenderParams::new` is unaffected.
+- **Breaking:** the scene byte format is version 8; scenes saved by 0.5
+  are refused. `EncodeError` has `NoMaskedLayer`, `AfterMask` and `InMask`,
+  and `RenderError` has `LayerTooLarge`.
+- **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.9 (D-108).
+  Their types are in the public API, so consumers must move with them.
+- **Breaking:** `-draw`: `Step::Group`, `TextBox` and `Limits` have more
+  fields. Code that starts from `TextBox::new` or `Limits::default` is
+  unaffected.
+
+### Fixed
+
+- `-draw`: a drawing nested to the deepest level allowed overflowed a 2 MiB
+  thread stack in a debug build with recent compilers. Checking and building
+  a group now take a small part of the stack they did.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

@@ -38,13 +38,39 @@ pub enum Pipeline {
     F32,
 }
 
+/// What a scene is drawn onto (D-107).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Backdrop {
+    /// The target is cleared to [`RenderParams::base_color`] first.
+    #[default]
+    BaseColor,
+    /// The pixels the target already holds, as drawing on a Canvas keeps
+    /// them. Blend modes and knockout groups see them; an isolated group
+    /// still starts transparent.
+    ///
+    /// They are read as the target's format says a render leaves them, so a
+    /// scene can be drawn onto an earlier render. An 8-bit target holds
+    /// premultiplied sRGB for a scene that blends in sRGB, and the sRGB
+    /// encoding of premultiplied linear light for a linear-light scene; the
+    /// two agree on opaque pixels. A float target holds linear light for
+    /// either, and is converted to blend in sRGB.
+    ///
+    /// A pixel nothing is drawn on keeps its exact bytes, as do the pixels
+    /// outside [`RenderParams::damage`] and those of a window that lie past
+    /// the surface.
+    Target,
+}
+
 /// How a scene is rendered onto a target.
 #[derive(Clone, Copy)]
 pub struct RenderParams<'a> {
     pub width: u32,
     pub height: u32,
-    /// What the surface is cleared to before drawing.
+    /// What the surface is cleared to before drawing. Not used with
+    /// [`Backdrop::Target`].
     pub base_color: Color,
+    /// Whether the target is cleared or drawn onto as it is.
+    pub backdrop: Backdrop,
     /// `None` renders the whole surface. `Some` is an incremental redraw.
     pub damage: Option<Rect>,
     /// Caller-supplied. `None` is single-threaded — the engine spawns nothing.
@@ -79,6 +105,7 @@ impl fmt::Debug for RenderParams<'_> {
         f.debug_struct("RenderParams")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("backdrop", &self.backdrop)
             .field("pipeline", &self.pipeline)
             .field("threaded", &self.threads.is_some())
             .field("simd", &self.simd)
@@ -96,6 +123,7 @@ impl RenderParams<'_> {
             width,
             height,
             base_color: Color::TRANSPARENT,
+            backdrop: Backdrop::BaseColor,
             damage: None,
             threads: None,
             pipeline: Pipeline::Auto,
@@ -143,6 +171,11 @@ pub enum RenderError {
         width: u32,
         height: u32,
     },
+    /// What casts a shadow into the surface, or into a pattern's cell, would
+    /// take more memory than [`crate::MAX_LAYER_BYTES`] allows (D-110): text
+    /// or an image under a shadow moved very far. `width` and `height` are
+    /// its pixels, saturated.
+    LayerTooLarge { width: u32, height: u32 },
     /// The scene draws text in a font [`RenderParams::fonts`] does not have,
     /// or there is no font registry at all.
     MissingFont(FontRef),
@@ -168,6 +201,10 @@ impl fmt::Display for RenderError {
             } => write!(
                 f,
                 "a step of pattern {pattern:?} is {width}×{height} pixels, over the memory limit"
+            ),
+            Self::LayerTooLarge { width, height } => write!(
+                f,
+                "what casts a shadow is {width}×{height} pixels, over the memory limit"
             ),
             Self::TargetSize { expected, found } => write!(
                 f,

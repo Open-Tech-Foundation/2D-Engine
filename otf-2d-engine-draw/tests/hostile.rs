@@ -51,6 +51,9 @@ fn drawing(steps: Vec<Step>) -> Drawing {
 
 fn group(steps: Vec<Step>) -> Step {
     Step::Group {
+        isolated: false,
+        knockout: false,
+        shadows: Vec::new(),
         steps,
         transform: Affine::IDENTITY,
         opacity: 1.0,
@@ -95,6 +98,7 @@ fn limits_accept_exactly_the_limit_and_refuse_one_more() {
         path_commands: 4,
         stops: 2,
         text: 8,
+        spans: 1,
         shadows: 1,
     };
 
@@ -174,6 +178,9 @@ fn deepest(levels: usize) -> Drawing {
     };
     for _ in 0..levels {
         step = Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![step],
             transform: Affine::IDENTITY,
             opacity: 0.5,
@@ -189,6 +196,33 @@ fn deepest(levels: usize) -> Drawing {
         };
     }
     drawing(vec![rect(0.0, 0.0, 4.0, 4.0), step])
+}
+
+/// The deepest drawing builds on half the stack a Rust thread gets by
+/// default, unoptimised too: what a level costs is a group's locals, not
+/// every step kind's.
+#[test]
+fn the_deepest_drawing_needs_little_stack() {
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let limits = Limits {
+                depth: Limits::MAX_DEPTH,
+                ..Limits::default()
+            };
+            let images = [(4, 4)];
+            let mut scene = Scene::new();
+            build(
+                &deepest(Limits::MAX_DEPTH),
+                &mut scene,
+                &Resources::images(&images),
+                &limits,
+            )
+            .expect("builds");
+        })
+        .expect("a thread")
+        .join()
+        .expect("it fits");
 }
 
 #[test]
@@ -272,6 +306,9 @@ fn an_empty_tag_is_refused_before_anything_is_encoded() {
     let bad = drawing(vec![
         rect(0.0, 0.0, 10.0, 10.0),
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![rect(4.0, 4.0, 8.0, 8.0)],
             transform: Affine::IDENTITY,
             opacity: 0.5,
@@ -369,6 +406,9 @@ fn resetting_and_rebuilding_reuses_the_arenas_and_the_picture() {
             style: Style::stroke(Stroke::new(ink(), 3.0)),
         },
         Step::Group {
+            isolated: false,
+            knockout: false,
+            shadows: Vec::new(),
             steps: vec![Step::Line {
                 points: vec![Point::new(4.0, 54.0), Point::new(60.0, 44.0)],
                 style: Style::stroke(Stroke::new(ink(), 2.0)),
@@ -479,6 +519,9 @@ fn huge_but_finite_coordinates_build_and_render() {
                 style: Style::fill(accent()),
             },
             Step::Group {
+                isolated: false,
+                knockout: false,
+                shadows: Vec::new(),
                 steps: vec![Step::Rect {
                     x: -big,
                     y: -big,

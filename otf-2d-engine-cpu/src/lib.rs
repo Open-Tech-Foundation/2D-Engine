@@ -13,7 +13,8 @@ mod text;
 
 pub use otf_2d_engine_cache::{CacheBudgets, CacheStats};
 pub use otf_2d_engine_raster::{
-    Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
+    Backdrop, Capabilities, Pipeline, RasterBackend, RenderError, RenderParams, RenderStats,
+    Renderer,
 };
 pub use otf_2d_engine_raster::{
     FineTables, FontRegistry, GlyphError, ImageError, ImageSource, ImageView, PixelFormat, Simd,
