@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "Apache-2.0"
@@ -23,12 +23,12 @@ repository = "https://github.com/Open-Tech-Foundation/2D-Engine"
 authors = ["Open Tech Foundation"]
 
 [workspace.dependencies]
-otf-2d-engine-geom = { path = "otf-2d-engine-geom", version = "0.5.0" }
-otf-2d-engine-color = { path = "otf-2d-engine-color", version = "0.5.0" }
-otf-2d-engine-scene = { path = "otf-2d-engine-scene", version = "0.5.0" }
-otf-2d-engine-raster = { path = "otf-2d-engine-raster", version = "0.5.0" }
-otf-2d-engine-cpu = { path = "otf-2d-engine-cpu", version = "0.5.0" }
-otf-2d-engine-cache = { path = "otf-2d-engine-cache", version = "0.5.0" }
+otf-2d-engine-geom = { path = "otf-2d-engine-geom", version = "0.6.0" }
+otf-2d-engine-color = { path = "otf-2d-engine-color", version = "0.6.0" }
+otf-2d-engine-scene = { path = "otf-2d-engine-scene", version = "0.6.0" }
+otf-2d-engine-raster = { path = "otf-2d-engine-raster", version = "0.6.0" }
+otf-2d-engine-cpu = { path = "otf-2d-engine-cpu", version = "0.6.0" }
+otf-2d-engine-cache = { path = "otf-2d-engine-cache", version = "0.6.0" }
 
 static_assertions = "1"
 
