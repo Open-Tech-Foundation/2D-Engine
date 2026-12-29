@@ -20,6 +20,7 @@ use otf_2d_engine_scene::{
     ResolveParams, Resolver, Sampling, Scene, SceneBuilder, ShadowRef, SourceText, SpotRef,
     StopsRef, StrokeStyle, TextRenderMode, TextRun, Tiling, VariationsRef,
 };
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 /// Drop shadows as offset, deviation and colour (D-110).
@@ -653,6 +654,22 @@ fn mask_kind(light: bool) -> MaskKind {
     }
 }
 
+/// What the builder targets are to reach: the scene took something to draw.
+fn draws(scene: &Scene) -> bool {
+    scene.tags().iter().any(|tag| {
+        matches!(
+            DrawKind::from_u8(tag.kind),
+            Some(
+                DrawKind::Fill
+                    | DrawKind::Stroke
+                    | DrawKind::Glyphs
+                    | DrawKind::Image
+                    | DrawKind::Shadow
+            )
+        )
+    })
+}
+
 fn assert_sound(scene: &Scene) {
     // `from_bytes` runs the full handle validation, so a round trip is the
     // strongest structural check available without stage 2 existing yet.
@@ -713,12 +730,11 @@ fn assert_sound(scene: &Scene) {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 192, ..ProptestConfig::default() })]
-
-    /// A random call sequence never panics and always leaves a sound scene.
-    #[test]
-    fn random_call_sequences_are_sound(ops in prop::collection::vec(arb_op(), 0..24)) {
+/// A random call sequence never panics and always leaves a sound scene.
+#[test]
+fn random_call_sequences_are_sound() {
+    let reach = Reach::new("random_call_sequences_are_sound");
+    proptest!(ProptestConfig { cases: 192, ..ProptestConfig::default() }, |(ops in prop::collection::vec(arb_op(), 0..24))| {
         let mut scene = Scene::new();
         {
             let mut sb = SceneBuilder::new(&mut scene);
@@ -728,16 +744,22 @@ proptest! {
             }
             let _ = sb.finish();
         }
+        reach.input(draws(&scene));
         assert_sound(&scene);
-    }
+    });
+    reach.check();
+}
 
-    /// The same, across frame boundaries: `reset` must not leave the builder
-    /// holding indices into buffers that no longer have them.
-    #[test]
-    fn call_sequences_survive_reset(
+/// The same, across frame boundaries: `reset` must not leave the builder
+/// holding indices into buffers that no longer have them.
+#[test]
+fn call_sequences_survive_reset() {
+    let reach = Reach::new("call_sequences_survive_reset");
+    proptest!(ProptestConfig { cases: 192, ..ProptestConfig::default() }, |(
         frames in prop::collection::vec(prop::collection::vec(arb_op(), 0..12), 1..4),
-    ) {
+    )| {
         let mut scene = Scene::new();
+        let mut drew = false;
         for ops in &frames {
             scene.reset();
             {
@@ -748,7 +770,10 @@ proptest! {
                 }
                 let _ = sb.finish();
             }
+            drew |= draws(&scene);
             assert_sound(&scene);
         }
-    }
+        reach.input(drew);
+    });
+    reach.check();
 }

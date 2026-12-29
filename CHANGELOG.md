@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cargo deny` is a gate (`tsr deny`) and a CI job (D-115). `serde_json` and
   `serde`, used by the test harness and benchmarks alone, are updated past
   three advisories and a yanked release.
+- Every fuzz target reports how many inputs reach what it tests, and fails
+  under 20% (D-115). The drawing, parser and scene decoder targets have new
+  generators for it: 2% of random drawings were drawn before, 32% are now.
 
 ## [0.6.0] - 2026-12-23
 

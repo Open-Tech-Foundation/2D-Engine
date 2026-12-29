@@ -20,6 +20,7 @@ use otf_2d_engine_scene::{
 };
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 #[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
@@ -1571,46 +1572,48 @@ fn any_step() -> BoxedStrategy<Step> {
     .boxed()
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Whatever arrives builds or is refused, never panics; what builds
-    /// renders; what is refused leaves the scene empty.
-    #[test]
-    fn any_drawing_builds_or_is_refused(steps in prop::collection::vec(any_step(), 0..6)) {
-        let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
-        let mut scene = Scene::new();
-        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
-            Ok(()) => render_or_refuse(&scene),
-            Err(error) => {
-                prop_assert!(scene.is_empty());
-                prop_assert!(!error.field.is_empty());
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------ renderable fuzz
 //
 // The generator above mostly produces values a validator must refuse (an
 // arbitrary `f32` is almost never an opacity in `0..=1` or a gradient whose
 // stops increase), which leaves the render path barely exercised. This second
 // generator is biased the other way: most drawings are valid, so most cases
-// reach rasterization. Its coordinates stay in a sane range because a curve
+// reach rasterization. A drawing has dozens of fields, so each may be bad one
+// time in a hundred at most. Its coordinates stay in a sane range because a curve
 // with a 1e30 radius is a known open performance question in stage 3, not a
 // drawing-API question (see `hostile.rs` for the build-only extreme cases).
 
 fn any_sane_f32() -> impl Strategy<Value = f32> {
     prop_oneof![
-        16 => -200.0f32..200.0,
+        400 => -200.0f32..200.0,
         1 => Just(f32::NAN),
         1 => Just(f32::INFINITY),
-        1 => Just(-1.0f32),
     ]
 }
 
 fn any_side() -> impl Strategy<Value = f32> {
-    prop_oneof![16 => 0.0f32..200.0, 1 => Just(0.0f32), 1 => Just(-1.0f32)]
+    prop_oneof![200 => 0.0f32..200.0, 10 => Just(0.0f32), 1 => Just(-1.0f32)]
+}
+
+/// Mostly a colour that is one: channels in or a little out of gamut, and
+/// alpha and tints in range.
+fn any_renderable_ink() -> BoxedStrategy<Ink> {
+    let part = || 0.0f32..=1.0;
+    let color = (-0.2f32..1.2, part(), part(), part()).prop_map(|(r, g, b, a)| {
+        Color::from_premul_f32(r * a, g * a, b * a, a, Color::BLACK.space)
+    });
+    prop_oneof![
+        200 => color.clone().prop_map(Ink::Rgb),
+        100 => (part(), part(), part(), part())
+            .prop_map(|(c, m, y, k)| Ink::Cmyk(Cmyk::new(c, m, y, k))),
+        100 => (part(), color).prop_map(|(tint, alternate)| Ink::Spot {
+            name: "Gold".into(),
+            tint,
+            alternate: ProcessColor::Rgb(alternate),
+        }),
+        2 => any_ink(),
+    ]
+    .boxed()
 }
 
 fn any_renderable_radius() -> BoxedStrategy<Radius> {
@@ -1629,14 +1632,34 @@ fn sorted_stops(stops: Vec<(f32, Ink)>) -> Vec<Stop> {
     stops.into_iter().map(|(o, c)| Stop::new(o, c)).collect()
 }
 
+fn any_renderable_shadows() -> BoxedStrategy<Vec<Shadow>> {
+    let shadow = (
+        (-60.0f32..60.0, -60.0f32..60.0),
+        any_side(),
+        -30.0f32..60.0,
+        any_renderable_ink(),
+        prop::bool::ANY,
+    )
+        .prop_map(|(offset, blur, spread, color, inset)| Shadow {
+            spread,
+            inset,
+            ..Shadow::new(offset.0, offset.1, blur, color)
+        });
+    prop_oneof![
+        3 => Just(Vec::new()),
+        1 => prop::collection::vec(shadow, 1..3),
+    ]
+    .boxed()
+}
+
 fn any_renderable_fill() -> BoxedStrategy<Fill> {
     prop_oneof![
-        any_ink().prop_map(Fill::Color),
-        any_pattern(any_side().boxed(), any_ink().boxed()),
+        any_renderable_ink().prop_map(Fill::Color),
+        any_pattern(any_side().boxed(), any_renderable_ink().boxed()),
         (
             any_sane_f32(),
             any_sane_f32(),
-            prop::collection::vec((0.0f32..=1.0, any_ink()), 1..4)
+            prop::collection::vec((0.0f32..=1.0, any_renderable_ink()), 1..4)
         )
             .prop_map(|(x, y, stops)| Fill::Linear {
                 from: Point::new(x as f64, y as f64),
@@ -1648,7 +1671,7 @@ fn any_renderable_fill() -> BoxedStrategy<Fill> {
             any_sane_f32(),
             any_sane_f32(),
             0.0f32..80.0,
-            prop::collection::vec((0.0f32..=1.0, any_ink()), 1..4)
+            prop::collection::vec((0.0f32..=1.0, any_renderable_ink()), 1..4)
         )
             .prop_map(|(x, y, radius, stops)| Fill::Radial {
                 center: Point::new(x as f64, y as f64),
@@ -1699,26 +1722,23 @@ fn any_renderable_style() -> BoxedStrategy<Style> {
 }
 
 fn any_renderable_tag() -> BoxedStrategy<Option<Tag>> {
-    prop::option::of(
-        (
-            prop::option::of(prop_oneof![
-                Just("Figure"),
-                Just("H1"),
-                Just("Artifact"),
-                Just("")
-            ]),
-            prop::option::of(prop_oneof![Just("id-1"), Just("")]),
-            prop::option::of(prop_oneof![Just("Alt text"), Just("")]),
-            prop::option::of(Just("ta-IN")),
-        )
-            .prop_map(|(role, id, alt, lang)| Tag {
-                role: role.map(String::from),
-                id: id.map(String::from),
-                alt: alt.map(String::from),
-                lang: lang.map(String::from),
-            }),
+    let bad = Tag {
+        role: Some(String::new()),
+        ..Tag::default()
+    };
+    let good = (
+        prop::option::of(prop_oneof![Just("Figure"), Just("H1"), Just("Artifact"),]),
+        prop::option::of(Just("id-1")),
+        prop::option::of(prop_oneof![Just("Alt text"), Just("")]),
+        prop::option::of(Just("ta-IN")),
     )
-    .boxed()
+        .prop_map(|(role, id, alt, lang)| Tag {
+            role: role.or(id.is_none().then_some("Span")).map(String::from),
+            id: id.map(String::from),
+            alt: alt.map(String::from),
+            lang: lang.map(String::from),
+        });
+    prop::option::of(prop_oneof![60 => good, 1 => Just(bad)]).boxed()
 }
 
 fn any_renderable_clip() -> BoxedStrategy<Option<ClipShape>> {
@@ -1786,7 +1806,7 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
             any_side(),
             any_renderable_radius(),
             any_renderable_style(),
-            any_shadows((-60.0f32..60.0).boxed(), any_side().boxed())
+            any_renderable_shadows()
         )
             .prop_map(|(x, y, width, height, radius, style, shadows)| Step::Rect {
                 x,
@@ -1860,14 +1880,15 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
     leaf.prop_recursive(3, 24, 4, |inner| {
         (
             prop::collection::vec(inner, 0..4),
-            -2.0f32..2.0,
+            -1.5f32..1.5,
             0.0f32..=1.0,
             any_renderable_clip(),
             any_renderable_tag(),
             (
                 any::<bool>(),
                 any::<bool>(),
-                prop::collection::vec((any_sane_f32(), any_sane_f32(), 0.0f32..20.0), 0..3),
+                // Near shadows: a far one costs a layer as large as it is far.
+                prop::collection::vec((-24.0f32..24.0, -24.0f32..24.0, 0.0f32..12.0), 0..3),
             ),
         )
             .prop_map(|(steps, scale, opacity, clip, tag, group)| Step::Group {
@@ -1885,24 +1906,39 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
     .boxed()
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Mostly-valid drawings reach the renderer, and still never panic.
-    #[test]
-    fn any_renderable_drawing_builds_or_is_refused(
-        steps in prop::collection::vec(any_renderable_step(), 0..6)
-    ) {
+/// Whatever arrives builds or is refused, never panics; what builds renders;
+/// what is refused leaves the scene empty. A drawing of hostile steps, one of
+/// mostly valid ones, or such a one with a hostile step in it.
+///
+/// Reached: it was built, with something in it to draw.
+#[test]
+fn any_drawing_builds_or_is_refused() {
+    let valid = || prop::collection::vec(any_renderable_step(), 1..6);
+    let steps = prop_oneof![
+        1 => prop::collection::vec(any_step(), 0..6),
+        2 => valid(),
+        1 => (valid(), any_step(), any::<prop::sample::Index>()).prop_map(
+            |(mut steps, hostile, at)| {
+                steps.insert(at.index(steps.len() + 1), hostile);
+                steps
+            }
+        ),
+    ];
+    let reach = Reach::new("any_drawing_builds_or_is_refused");
+    proptest!(ProptestConfig::with_cases(768), |(steps in steps)| {
         let drawing = Drawing { width: 64.0, height: 64.0, background: None, steps };
         let mut scene = Scene::new();
-        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
+        let result = build(&drawing, &mut scene, &resources(), &Limits::default());
+        reach.input(result.is_ok() && !scene.is_empty());
+        match result {
             Ok(()) => render_or_refuse(&scene),
             Err(error) => {
                 prop_assert!(scene.is_empty());
                 prop_assert!(!error.field.is_empty());
             }
         }
-    }
+    });
+    reach.check();
 }
 
 // ------------------------------------------------------------ golden cases

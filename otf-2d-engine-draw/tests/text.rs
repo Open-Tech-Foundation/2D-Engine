@@ -19,6 +19,7 @@ use otf_2d_engine_scene::{
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
+use otf_2d_engine_testing::reach::Reach;
 use otf_fonts_layout::{LayoutOptions, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 use proptest::prelude::*;
@@ -1256,19 +1257,21 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
         )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Any text box builds, and then renders, or is refused with the scene
-    /// untouched and a field named; never a panic (I-8).
-    #[test]
-    fn any_text_box_builds_or_is_refused(text in any_text_box()) {
+/// Any text box builds, and then renders, or is refused with the scene
+/// untouched and a field named; never a panic (I-8).
+#[test]
+fn any_text_box_builds_or_is_refused() {
+    let reach = Reach::new("any_text_box_builds_or_is_refused");
+    proptest!(ProptestConfig::with_cases(256), |(text in any_text_box())| {
         let mut drawing = Drawing::new(64.0, 64.0);
         drawing.steps.push(Step::Text(text));
         // Something for a clipping mode to clip.
         drawing.steps.push(dot());
         let mut scene = Scene::new();
-        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
+        let result = build(&drawing, &mut scene, &resources(), &Limits::default());
+        // Reached: it was built, with glyphs to draw.
+        reach.input(result.is_ok() && !scene.glyph_runs().is_empty());
+        match result {
             Ok(()) => {
                 let mut params = RenderParams::new(64, 64);
                 params.fonts = Some(collection());
@@ -1285,7 +1288,8 @@ proptest! {
                 prop_assert!(error.field.starts_with("steps[0]"));
             }
         }
-    }
+    });
+    reach.check();
 }
 
 #[test]

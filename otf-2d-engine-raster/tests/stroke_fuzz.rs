@@ -14,6 +14,7 @@
 use otf_2d_engine_geom::{Affine, PathBuilder, Point};
 use otf_2d_engine_raster::{DashSpec, Flattener, StrokeSpec};
 use otf_2d_engine_scene::{Cap, Join};
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 /// One path verb, with room for the degenerate cases: coordinates that repeat,
@@ -142,11 +143,10 @@ fn build(verbs: &[Verb]) -> (Vec<u8>, Vec<f64>) {
     )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
-
-    #[test]
-    fn expansion_never_panics_and_never_leaves_a_coordinate_unreal(
+#[test]
+fn expansion_never_panics_and_never_leaves_a_coordinate_unreal() {
+    let reach = Reach::new("expansion_never_panics_and_never_leaves_a_coordinate_unreal");
+    proptest!(ProptestConfig { cases: 3000, ..ProptestConfig::default() }, |(
         verbs in prop::collection::vec(verb(), 0..24),
         width in width(),
         join in join(),
@@ -155,7 +155,7 @@ proptest! {
         transform in transform(),
         tolerance in prop_oneof![Just(0.25f64), 1e-3f64..4.0, Just(0.0), Just(f64::NAN)],
         dash in dash(),
-    ) {
+    )| {
         let (raw_verbs, points) = build(&verbs);
         let spec = StrokeSpec {
             width,
@@ -169,11 +169,14 @@ proptest! {
         };
         let mut flattener = Flattener::new();
         flattener.add_stroke(&raw_verbs, &points, transform, tolerance, &spec);
+        // Reached: an outline came out.
+        reach.input(!flattener.segments().is_empty());
         for segment in flattener.segments() {
             prop_assert!(
                 segment.is_finite(),
                 "stroke expansion produced {segment:?}"
             );
         }
-    }
+    });
+    reach.check();
 }
