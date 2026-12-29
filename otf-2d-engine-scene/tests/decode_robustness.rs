@@ -7,8 +7,10 @@
 use otf_2d_engine_color::Color;
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
-    ColorStop, Extend, FillRule, Glyph, GlyphOptions, NO_REF, Paint, Scene, SceneUnit, StrokeStyle,
+    ColorStop, Extend, FillRule, Glyph, GlyphOptions, NO_REF, Paint, Scene, SceneDecodeError,
+    SceneUnit, StrokeStyle,
 };
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 /// A scene touching every buffer, so mutations have somewhere interesting to
@@ -161,4 +163,57 @@ proptest! {
         let round = Scene::from_bytes(&source.to_bytes()).expect("decode");
         prop_assert_eq!(round.content_hash(), source.content_hash());
     }
+}
+
+/// Any bytes may follow a good header: a few of a real scene's changed, a
+/// piece of it cut out or doubled, or nothing but noise. Reached: the
+/// buffers behind the header were read, whatever came of it.
+#[test]
+fn whatever_follows_a_valid_header_never_panics() {
+    // Magic, version, byte order, unit, blend space and layout fingerprint;
+    // the element counts follow.
+    const FIXED: usize = 24;
+    let good = sample_scene().to_bytes();
+    let changes = prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..12);
+    let cut = prop::option::weighted(
+        0.3,
+        (any::<prop::sample::Index>(), 0usize..64, any::<bool>()),
+    );
+    let noise = prop::option::weighted(0.1, prop::collection::vec(any::<u8>(), 0..512));
+    let reach = Reach::new("whatever_follows_a_valid_header_never_panics");
+    proptest!(ProptestConfig::with_cases(2048), |(changes in changes, cut in cut, noise in noise)| {
+        let mut bytes = good.clone();
+        if let Some(noise) = noise {
+            bytes.truncate(FIXED);
+            bytes.extend(noise);
+        }
+        for (at, value) in changes {
+            let rest = &mut bytes[FIXED..];
+            if !rest.is_empty() {
+                rest[at.index(rest.len())] = value;
+            }
+        }
+        if let Some((at, len, double)) = cut {
+            let at = FIXED + at.index(bytes.len() - FIXED + 1);
+            let piece = at..(at + len).min(bytes.len());
+            let copy = if double { bytes[piece.clone()].repeat(2) } else { Vec::new() };
+            bytes.splice(piece, copy);
+        }
+        let decoded = Scene::from_bytes(&bytes);
+        reach.input(!matches!(
+            decoded,
+            Err(SceneDecodeError::BadMagic
+                | SceneDecodeError::UnsupportedVersion { .. }
+                | SceneDecodeError::ForeignEndian
+                | SceneDecodeError::UnknownUnit(_)
+                | SceneDecodeError::UnknownBlendSpace(_)
+                | SceneDecodeError::LayoutMismatch { .. }
+                | SceneDecodeError::CountOverflow
+                | SceneDecodeError::Truncated { .. })
+        ));
+        if let Ok(scene) = decoded {
+            assert_handles_in_range(&scene);
+        }
+    });
+    reach.check();
 }

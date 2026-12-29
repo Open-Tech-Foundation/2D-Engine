@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders the references of `tests/spans.rs` with headless Chrome (D-112).
+"""Renders the references of `tests/spans.rs` with headless Chrome (D-112, D-113).
 
 Each page sets one paragraph of several spans in the test fonts. The cases
 here and in `tests/spans.rs` must be kept the same.
@@ -21,6 +21,15 @@ CASES = {
                      '<span style="font-size:14px;color:#fb2c36">in summer</span> as rivers run'),
     "spans_shadow": ("text-shadow:3px 3px 0 #ffb900,0 0 12px #2b7fff",
                      'Hamburg <span style="font-size:36px;color:#fb2c36">rests</span> in green'),
+    # A span that may not wrap, one that breaks inside words, one spaced out.
+    "wrap_spans": ("", 'Hamburg is <span style="white-space:nowrap;color:#2b7fff">a fine stone '
+                   'fountain</span> to rest at in <span style="word-break:break-all;color:#fb2c36">'
+                   'summer as rivers run over stones</span>'
+                   '<span style="word-spacing:12px"> a green forest</span>'),
+    # Spaces and line breaks as they are given.
+    "wrap_spaces": ("white-space:pre-wrap",
+                    'Hamburg   a   fine\n    stone fountain to rest       <span style="color:#fb2c36">'
+                    'in summer</span>\n\nas rivers'),
 }
 
 

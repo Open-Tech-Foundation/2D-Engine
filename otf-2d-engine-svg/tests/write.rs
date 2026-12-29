@@ -1061,12 +1061,37 @@ fn a_pattern_is_written_once_with_its_transform() {
     assert!(
         svg.contains(
             "patternUnits=\"userSpaceOnUse\" x=\"1\" y=\"2\" width=\"40\" height=\"35.5\" \
-             patternTransform=\"matrix(0.25 0 0 0.25 0 0)\">"
+             viewBox=\"1 2 40 35.5\" patternTransform=\"matrix(0.25 0 0 0.25 0 0)\">"
         ),
         "{svg}"
     );
     assert_eq!(svg.matches("fill=\"url(#p0)\"").count(), 2, "{svg}");
     assert!(!svg.contains("clip-path"), "tiles edge to edge: {svg}");
+}
+
+/// SVG measures a pattern's content from the corner of its tile: a `viewBox`
+/// that is the tile keeps it where the scene has it, whatever the corner, and
+/// a tile at the origin needs none.
+#[test]
+fn a_tile_away_from_the_origin_gets_a_view_box() {
+    let written = |x: f64, y: f64| {
+        let tiling = Tiling {
+            x_step: 50.0,
+            ..Tiling::new(Rect::new(x, y, x + 40.0, y + 40.0))
+        };
+        write(&tiled(tiling, None, Affine::IDENTITY)).unwrap()
+    };
+    for (x, y, view_box) in [
+        (3.0, 0.0, "3 0 50 40"),
+        (0.0, -7.0, "0 -7 50 40"),
+        (-2.5, 0.125, "-2.5 0.125 50 40"),
+    ] {
+        let svg = written(x, y);
+        assert!(svg.contains(&format!(" viewBox=\"{view_box}\">")), "{svg}");
+    }
+    let pattern = written(0.0, -0.0);
+    let pattern = &pattern[pattern.find("<pattern").unwrap()..];
+    assert!(!pattern.contains("viewBox"), "{pattern}");
 }
 
 /// SVG has no step: the pattern's box is the step, and the tile is cut to

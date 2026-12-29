@@ -1,12 +1,14 @@
 //! Text boxes of several styles and languages, and text shadows (D-112):
 //! goldens, Chrome setting the same paragraphs, the scene and measures they
-//! give, and invalid spans as build errors.
+//! give, and invalid spans as build errors. And where lines wrap, for a box
+//! and for each span, and the limit on the work of laying one out (D-113).
 
 use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_draw::{
-    BuildError, Collection, Color, Drawing, DropShadow, FontSpec, Limits, Problem, Resources, Step,
-    Stroke, Style, TextBox, TextRenderMode, TextSpan, build, measure_text,
+    BuildError, Collection, Color, Drawing, DropShadow, FontSpec, Limits, OverflowWrap, Problem,
+    Resources, Step, Stroke, Style, TextBox, TextLine, TextRenderMode, TextSpan, WhiteSpace,
+    WordBreak, build, measure_text,
 };
 use otf_2d_engine_scene::{DrawItem, Paint, PaintColor, ResolveParams, Resolver, Scene};
 use otf_2d_engine_testing::fonts;
@@ -97,6 +99,40 @@ fn shadowed() -> TextBox {
     }
 }
 
+fn wrap_spans() -> TextBox {
+    paragraph(
+        "Hamburg is ",
+        vec![
+            TextSpan {
+                white_space: Some(WhiteSpace::NoWrap),
+                ..span("a fine stone fountain", None, Some(BLUE))
+            },
+            span(" to rest at in ", None, None),
+            TextSpan {
+                word_break: Some(WordBreak::BreakAll),
+                ..span("summer as rivers run over stones", None, Some(RED))
+            },
+            TextSpan {
+                word_spacing: Some(12.0),
+                ..span(" a green forest", None, None)
+            },
+        ],
+    )
+}
+
+fn wrap_spaces() -> TextBox {
+    TextBox {
+        white_space: WhiteSpace::PreWrap,
+        ..paragraph(
+            "Hamburg   a   fine\n    stone fountain to rest       ",
+            vec![
+                span("in summer", None, Some(RED)),
+                span("\n\nas rivers", None, None),
+            ],
+        )
+    }
+}
+
 fn built_with(text: TextBox, limits: &Limits) -> Result<Scene, BuildError> {
     let mut drawing = Drawing::new(WIDTH as f32, HEIGHT as f32);
     drawing.background = Some(Color::WHITE.into());
@@ -154,6 +190,10 @@ fn span_goldens() {
     let mut suite = GoldenSuite::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden"));
     suite.register(GoldenCase::new("spans_styles", |_| Ok(render(styles()))));
     suite.register(GoldenCase::new("spans_shadow", |_| Ok(render(shadowed()))));
+    suite.register(GoldenCase::new("wrap_spans", |_| Ok(render(wrap_spans()))));
+    suite.register(GoldenCase::new("wrap_spaces", |_| {
+        Ok(render(wrap_spaces()))
+    }));
     suite.register(GoldenCase::new("spans_everything", |_| {
         let mut outlined = span("fire", Some(bold(44.0)), Some(0xffffff));
         outlined.stroke = Some(Stroke::new(hex(RED), 2.0));
@@ -190,6 +230,8 @@ fn spans_match_chrome() {
     for (name, text, on, bound) in [
         ("spans_styles", styles(), 44.0, 12.0),
         ("spans_shadow", shadowed(), 48.0, 18.0),
+        ("wrap_spans", wrap_spans(), 31.0, 12.0),
+        ("wrap_spaces", wrap_spaces(), 31.0, 12.0),
     ] {
         let resources = Resources::fonts(collection());
         let metrics = measure_text(&text, &resources, &Limits::default()).unwrap();
@@ -505,4 +547,243 @@ fn an_invalid_span_is_an_error_that_names_the_field() {
         }),
         (at("spans[1].stroke"), Problem::ModeNeeds { what: "stroke" })
     );
+}
+
+// ------------------------------------------------- wrapping and its limit
+
+/// The lines of a box over the test fonts, and the text on each.
+fn lines(text: &TextBox) -> Vec<(TextLine, String)> {
+    let whole: String = core::iter::once(&text.text)
+        .chain(text.spans.iter().map(|span| &span.text))
+        .map(String::as_str)
+        .collect();
+    let metrics = measure_text(text, &Resources::fonts(collection()), &Limits::default());
+    let lines = metrics.expect("a valid box").lines;
+    lines
+        .into_iter()
+        .map(|line| (line.clone(), whole[line.range].to_owned()))
+        .collect()
+}
+
+fn shown(text: &TextBox) -> Vec<String> {
+    lines(text).into_iter().map(|(_, text)| text).collect()
+}
+
+fn narrow(text: &str, width: f32) -> TextBox {
+    TextBox {
+        width: Some(width),
+        ..TextBox::new(text, 0.0, 0.0, sans(20.0), hex(INK))
+    }
+}
+
+#[test]
+fn white_space_says_whether_lines_wrap_and_keeps_or_drops_spaces() {
+    let set = |white_space| TextBox {
+        white_space,
+        ..narrow(
+            "stone   
+fire is      a green",
+            90.0,
+        )
+    };
+    let wrapped = ["stone", "fire is", "a green"];
+    assert_eq!(shown(&set(WhiteSpace::Normal)), wrapped);
+    assert_eq!(shown(&set(WhiteSpace::PreLine)), wrapped);
+    assert_eq!(
+        shown(&set(WhiteSpace::NoWrap)),
+        ["stone", "fire is      a green"]
+    );
+    assert_eq!(
+        shown(&set(WhiteSpace::Pre)),
+        ["stone   ", "fire is      a green"]
+    );
+
+    // Kept spaces count in the width; hanging ones do not take it past the box.
+    let width = |white_space| lines(&set(white_space))[0].0.width;
+    assert!(width(WhiteSpace::Pre) > width(WhiteSpace::NoWrap) + 10.0);
+    assert!(
+        lines(&set(WhiteSpace::PreWrap))
+            .iter()
+            .all(|(line, _)| line.width <= 90.0)
+    );
+    // Break-spaces wraps after any space, so none sticks out of the box.
+    let kept = lines(&set(WhiteSpace::BreakSpaces));
+    assert!(kept.iter().all(|(line, _)| line.width <= 90.0));
+    let all: String = kept.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(all, "stone   fire is      a green");
+}
+
+#[test]
+fn a_long_word_breaks_as_overflow_wrap_and_word_break_say() {
+    let word = "fountainfountain";
+    let mut text = narrow(word, 60.0);
+    // The default: anywhere, where the word is too wide.
+    assert!(shown(&text).len() > 1);
+    text.overflow_wrap = OverflowWrap::BreakWord;
+    assert!(shown(&text).len() > 1);
+    text.overflow_wrap = OverflowWrap::Normal;
+    assert_eq!(shown(&text), [word]);
+    assert!(lines(&text)[0].0.width > 60.0, "it overflows");
+
+    // A span's own overrides the box's.
+    text.text = "is ".into();
+    text.spans = vec![TextSpan::new(word)];
+    assert_eq!(shown(&text), ["is", word]);
+    text.spans[0].overflow_wrap = Some(OverflowWrap::Anywhere);
+    assert!(shown(&text).len() > 2);
+
+    // Break-all does not wait for a word that is too wide.
+    let mut text = narrow("is stone", 60.0);
+    assert_eq!(shown(&text), ["is", "stone"]);
+    text.word_break = WordBreak::BreakAll;
+    assert!(shown(&text)[0].starts_with("is s"), "{:?}", shown(&text));
+}
+
+/// A span's `white_space` is its own, as CSS on an element: between two that
+/// may not wrap, the box around them still says that a line may.
+#[test]
+fn a_line_wraps_between_two_spans_that_do_not_wrap() {
+    let kana = |n| "あ".repeat(n);
+    let one = measure_text(
+        &TextBox::new(kana(10), 0.0, 0.0, sans(20.0), hex(INK)),
+        &Resources::fonts(collection()),
+        &Limits::default(),
+    )
+    .unwrap()
+    .text_width
+        / 10.0;
+    let mut text = narrow("", one * 4.5);
+    text.spans = [3, 3]
+        .map(|n| TextSpan {
+            white_space: Some(WhiteSpace::NoWrap),
+            ..TextSpan::new(kana(n))
+        })
+        .to_vec();
+    assert_eq!(shown(&text), [kana(3), kana(3)]);
+    // One span of all of it has no such place, and a box that does not wrap
+    // has none either.
+    text.white_space = WhiteSpace::NoWrap;
+    assert_eq!(shown(&text), [kana(6)]);
+    text.spans[1].white_space = Some(WhiteSpace::Normal);
+    assert_eq!(shown(&text).concat(), kana(6));
+    assert!(
+        shown(&text).len() > 1,
+        "a span may wrap in a box that does not"
+    );
+}
+
+/// A line that may not wrap and is too wide ends in `…` if asked, without a
+/// line limit; one that fits, or that has no width to fit, does not.
+#[test]
+fn a_line_that_may_not_wrap_is_cut_with_an_ellipsis() {
+    let mut text = narrow("Hamburg is a fine stone fountain", 120.0);
+    text.white_space = WhiteSpace::NoWrap;
+    assert!(!lines(&text)[0].0.ellipsis);
+    text.ellipsis = true;
+    let cut = lines(&text);
+    assert_eq!(cut.len(), 1);
+    assert!(cut[0].0.ellipsis && cut[0].0.width <= 120.0, "{cut:?}");
+    text.width = Some(1000.0);
+    assert!(!lines(&text)[0].0.ellipsis);
+    text.width = None;
+    assert!(!lines(&text)[0].0.ellipsis);
+    // Wrapping text is cut by a line limit alone, as before.
+    text.width = Some(120.0);
+    text.white_space = WhiteSpace::Normal;
+    assert!(lines(&text).iter().all(|(line, _)| !line.ellipsis));
+}
+
+#[test]
+fn word_spacing_widens_each_space_of_its_text() {
+    let width = |of_box: f32, of_span: Option<f32>| {
+        let mut text = TextBox::new("a fine ", 0.0, 0.0, sans(20.0), hex(INK));
+        text.word_spacing = of_box;
+        text.spans = vec![TextSpan {
+            word_spacing: of_span,
+            ..TextSpan::new("stone is a")
+        }];
+        lines(&text)[0].0.width
+    };
+    let plain = width(0.0, None);
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} and {b}");
+    near(width(5.0, None), plain + 20.0);
+    near(width(5.0, Some(0.0)), plain + 10.0);
+    near(width(0.0, Some(-1.0)), plain - 2.0);
+}
+
+#[test]
+fn a_word_spacing_that_is_no_number_names_its_field() {
+    for bad in [f32::NAN, f32::INFINITY] {
+        let mut text = narrow("fire", 100.0);
+        text.word_spacing = bad;
+        let error = built_with(text, &Limits::default()).unwrap_err();
+        let found = (error.field.as_str(), &error.problem);
+        assert_eq!(found, ("steps[0].word_spacing", &Problem::NotFinite));
+
+        let mut text = narrow("fire", 100.0);
+        text.spans = vec![TextSpan::new(" a"), TextSpan::new(" b")];
+        text.spans[1].word_spacing = Some(bad);
+        let error = built_with(text, &Limits::default()).unwrap_err();
+        let found = (error.field.as_str(), &error.problem);
+        assert_eq!(
+            found,
+            ("steps[0].spans[1].word_spacing", &Problem::NotFinite)
+        );
+    }
+}
+
+/// A box that takes more work than allowed is an error of its own, with the
+/// limit, from `build` and `measure_text` alike; and the same box takes the
+/// same work every time.
+#[test]
+fn too_much_layout_work_is_a_typed_error() {
+    let with = |text_work| Limits {
+        text_work,
+        ..Limits::default()
+    };
+    let error = built_with(styles(), &with(10)).unwrap_err();
+    assert_eq!(error.field, "steps[0].text");
+    assert_eq!(error.problem, Problem::TooMuchWork { limit: 10 });
+    assert_eq!(
+        error.to_string(),
+        "steps[0].text: takes more than the limit of 10 steps to lay out"
+    );
+    let resources = Resources::fonts(collection());
+    let error = measure_text(&styles(), &resources, &with(10)).unwrap_err();
+    assert_eq!(error.problem, Problem::TooMuchWork { limit: 10 });
+
+    // The least that is enough is so again, and one less never is.
+    let fits = |work| measure_text(&styles(), &resources, &with(work)).is_ok();
+    let (mut low, mut high) = (10, 1 << 20);
+    assert!(fits(high));
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if fits(middle) {
+            high = middle
+        } else {
+            low = middle
+        }
+    }
+    assert!(fits(high) && !fits(high - 1), "{high}");
+}
+
+/// The default work is enough for the longest text the default limits allow,
+/// in as many spans as they allow, one word to a line.
+#[test]
+fn the_default_work_is_enough_for_the_default_text() {
+    let limits = Limits::default();
+    let mut text = narrow("", 30.0);
+    text.spans = (0..limits.spans)
+        .map(|i| TextSpan {
+            white_space: Some([WhiteSpace::NoWrap, WhiteSpace::PreWrap][i % 2]),
+            ..TextSpan::new(
+                "ab ab ab a"
+                    .chars()
+                    .take(limits.text / limits.spans)
+                    .collect::<String>(),
+            )
+        })
+        .collect();
+    let metrics = measure_text(&text, &Resources::fonts(collection()), &limits).expect("fits");
+    assert!(metrics.lines.len() > 1000);
 }

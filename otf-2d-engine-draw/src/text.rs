@@ -13,7 +13,9 @@ use otf_2d_engine_scene::{
     Paint, Scene, SceneBuilder, SourceText, StrokeStyle, TextRenderMode, TextRun, VariationsRef,
 };
 use otf_fonts_core::{Font, Query};
-use otf_fonts_layout::{Layout, LayoutOptions, LineHeight, Span, layout_spans};
+use otf_fonts_layout::{
+    InlineBox, Layout, LayoutOptions, LineHeight, Span, WhiteSpace, layout_spans,
+};
 use otf_fonts_shape::Shaper;
 
 use crate::build::{
@@ -345,6 +347,7 @@ pub(crate) fn lay_out(
     }
     check_font(&text.font, &at.field("font"))?;
     check_language(text.language.as_deref(), &at.field("language"))?;
+    finite(text.word_spacing, &at.field("word_spacing"))?;
     let at_spans = at.field("spans");
     for (index, span) in text.spans.iter().enumerate() {
         let at = at_spans.index(index);
@@ -352,6 +355,9 @@ pub(crate) fn lay_out(
             check_font(font, &at.field("font"))?;
         }
         check_language(span.language.as_deref(), &at.field("language"))?;
+        if let Some(spacing) = span.word_spacing {
+            finite(spacing, &at.field("word_spacing"))?;
+        }
     }
 
     // One stack for all the pieces that ask for the same font, whatever
@@ -380,7 +386,10 @@ pub(crate) fn lay_out(
     }
     // The ellipsis is drawn in the box's own font, so a face for it is
     // matched as for the text's own characters.
-    let cut = text.ellipsis && text.max_lines.is_some();
+    let one_line = |space: WhiteSpace| matches!(space, WhiteSpace::NoWrap | WhiteSpace::Pre);
+    let unwrapped = one_line(text.white_space)
+        || (text.spans.iter()).any(|span| span.white_space.is_some_and(one_line));
+    let cut = text.ellipsis && (text.max_lines.is_some() || (unwrapped && text.width.is_some()));
     if cut {
         fonts[0].2.push_str(ELLIPSIS);
     }
@@ -409,10 +418,14 @@ pub(crate) fn lay_out(
     );
     if let Some(lines) = text.max_lines {
         options.max_lines = Some(lines as usize);
-        if cut {
-            options.ellipsis = Some(ELLIPSIS.to_owned());
-        }
     }
+    if cut {
+        options.ellipsis = Some(ELLIPSIS.to_owned());
+    }
+    options.white_space = text.white_space;
+    options.word_break = text.word_break;
+    options.overflow_wrap = text.overflow_wrap;
+    options.max_work = limits.text_work;
     options.shape.direction = match text.direction {
         Direction::Auto => None,
         Direction::Ltr => Some(otf_fonts_shape::Direction::LeftToRight),
@@ -422,21 +435,41 @@ pub(crate) fn lay_out(
     let whole: String = texts().map(String::as_str).collect();
     let mut spans: Vec<Span<'_>> = Vec::with_capacity(pieces.len());
     let mut shown = Vec::with_capacity(pieces.len());
+    // A span with a `white_space` of its own is an element with one: only a
+    // box says that a line may not break between two such spans, or may
+    // beside one (CSS Text 3 §5.1). It has no edges, so no `direction` that
+    // would say which side they are on.
+    let mut boxes = Vec::new();
     for (index, (piece, piece_text)) in pieces.iter().zip(texts()).enumerate() {
         let from = spans.last().map_or(0, |span| span.range.end);
         if piece_text.is_empty() {
             continue;
         }
-        let own = index
-            .checked_sub(1)
-            .and_then(|index| text.spans[index].language.as_deref());
-        let style = layout_style(piece, &shapers, own.or(language));
-        spans.push(Span::text(from..from + piece_text.len(), style));
+        let range = from..from + piece_text.len();
+        let own = index.checked_sub(1).map(|index| &text.spans[index]);
+        let own_language = own.and_then(|span| span.language.as_deref());
+        let mut style = layout_style(piece, &shapers, own_language.or(language));
+        style.word_spacing = text.word_spacing;
+        if let Some(own) = own {
+            style.white_space = own.white_space;
+            style.word_break = own.word_break;
+            style.overflow_wrap = own.overflow_wrap;
+            style.word_spacing = own.word_spacing.unwrap_or(text.word_spacing);
+            if let Some(space) = own.white_space {
+                boxes.push(InlineBox::new(range.clone()).white_space(space));
+            }
+        }
+        spans.push(Span::text(range, style));
         shown.push(index);
     }
-    let base = layout_style(&pieces[0], &shapers, language);
-    let layout = layout_spans(&whole, &base, &spans, &[], &options)
-        .map_err(|e| at.field("text").error(Problem::Text(e.to_string())))?;
+    let mut base = layout_style(&pieces[0], &shapers, language);
+    base.word_spacing = text.word_spacing;
+    let layout = layout_spans(&whole, &base, &spans, &boxes, &options).map_err(|e| {
+        at.field("text").error(match e {
+            otf_fonts_layout::Error::TooMuchWork { max } => Problem::TooMuchWork { limit: max },
+            e => Problem::Text(e.to_string()),
+        })
+    })?;
 
     // Place it: the box, then the text in it.
     let width = text.width.unwrap_or(layout.width + room);

@@ -1,0 +1,36 @@
+# cargo-deny: the supply-chain gate (D-115). Run as `cargo deny check`
+# (`tsr deny`). The same rules as otf-fonts, whose crates this one builds on.
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+# The project ships under Apache-2.0. The list is that of otf-fonts.
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path-only dev-dependencies between crates here have no version on purpose:
+# see scripts/check-publish-order.sh.
+allow-wildcard-paths = true
+# One Fontations generation across the ecosystem: two would put two kinds of
+# font in one program.
+deny = [
+    { name = "read-fonts", deny-multiple-versions = true },
+    { name = "skrifa", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

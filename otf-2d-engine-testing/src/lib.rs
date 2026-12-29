@@ -13,6 +13,7 @@ pub mod fonts;
 pub mod golden;
 pub mod image;
 pub mod pool;
+pub mod reach;
 
 /// Creates a unique scratch directory under `target/` and removes any previous
 /// contents. Used by harness self-tests that need a private reference dir.

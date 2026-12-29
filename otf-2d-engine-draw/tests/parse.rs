@@ -14,6 +14,7 @@ use otf_2d_engine_geom::{PathVerb, Rect};
 use otf_2d_engine_scene::Scene;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 #[path = "../../otf-2d-engine-cpu/tests/svg_round_trip/mod.rs"]
@@ -532,28 +533,84 @@ fn svg_data_draws_as_the_path_it_parses_to() {
 
 // ------------------------------------------------------------ hostile input
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2048))]
+/// `text`, now and then with one character changed, put in or taken out.
+fn nearly(text: impl Strategy<Value = String>) -> impl Strategy<Value = String> {
+    let slip = (
+        any::<prop::sample::Index>(),
+        prop::option::of(any::<char>()),
+        any::<bool>(),
+    );
+    (text, prop::option::weighted(0.4, slip)).prop_map(|(text, slip)| {
+        let Some((at, new, keep)) = slip else {
+            return text;
+        };
+        let mut chars: Vec<char> = text.chars().collect();
+        let at = at.index(chars.len() + 1);
+        if !keep && at < chars.len() {
+            chars.remove(at);
+        }
+        if let Some(new) = new {
+            chars.insert(at.min(chars.len()), new);
+        }
+        chars.into_iter().collect()
+    })
+}
 
-    #[test]
-    fn no_string_panics_the_colour_parser(text in "\\PC{0,24}") {
-        let _ = parse_color(&text);
-    }
+/// Any string, one of the characters colours are written in, or nearly a
+/// colour.
+fn colour_text() -> impl Strategy<Value = String> {
+    let written = prop_oneof![
+        "#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})",
+        "rgba?\\([0-9]{1,3}, [0-9]{1,3}, [0-9]{1,3}(, 0?\\.[0-9]{1,3})?\\)",
+        "hsl\\(-?[0-9]{1,3}(deg)? [0-9]{1,2}% [0-9]{1,2}%( / [0-9]{1,2}%)?\\)",
+        "oklab\\(0\\.[0-9]{1,3} -?0\\.[0-9]{1,3} -?0\\.[0-9]{1,3}\\)",
+        "oklch\\([0-9]{1,2}% 0\\.[0-9]{1,3} [0-9]{1,3}\\.[0-9]{1,2}( / [01])?\\)",
+        "device-cmyk\\([0-9]{1,2}% [0-9]{1,2}% [0-9]{1,2}% [0-9]{1,2}%\\)",
+        "(red|RebeccaPurple|transparent|white)",
+    ];
+    prop_oneof![
+        "\\PC{0,24}",
+        "(#|rgb\\(|hsl\\(|oklab\\(|oklch\\(|device-cmyk\\()[0-9a-f.,/% +-eEdgrntu]{0,20}\\)?",
+        nearly(written),
+    ]
+}
 
-    #[test]
-    fn no_colour_like_string_panics(text in "(#|rgb\\(|hsl\\(|oklab\\(|oklch\\(|device-cmyk\\()[0-9a-f.,/% +-eEdgrntu]{0,20}\\)?") {
-        let _ = parse_color(&text);
-    }
+/// Any string, one of the characters paths are written in, or nearly a path.
+fn path_text() -> impl Strategy<Value = String> {
+    let command = prop_oneof![
+        "[MLTmlt]-?[0-9]{1,3} [0-9]{1,3}",
+        "[HVhv]-?[0-9]{1,3}(\\.[0-9]{1,2})?",
+        "[Cc][0-9]{1,2},[0-9]{1,2} [0-9]{1,2},[0-9]{1,2} -?[0-9]{1,2}-[0-9]{1,2}",
+        "[SQsq][0-9]{1,2} [0-9]{1,2} [0-9]{1,2}\\.[0-9]\\.[0-9]",
+        "[Aa][0-9]{1,2} [0-9]{1,2} -?[0-9]{1,3} [01] [01] [0-9]{1,2} [0-9]{1,2}",
+        "[Zz]",
+    ];
+    let written = prop::collection::vec(command, 0..8)
+        .prop_map(|commands| format!("M10 10 {}", commands.join(" ")));
+    prop_oneof![
+        "\\PC{0,32}",
+        "M[MmLlHhVvCcSsQqTtAaZz0-9.e, -]{0,60}",
+        nearly(written),
+    ]
+}
 
-    #[test]
-    fn no_string_panics_the_path_parser(text in "\\PC{0,32}") {
-        let _ = parse_path(&text);
-    }
+/// Whatever the string, a colour or an error. Reached: a colour.
+#[test]
+fn no_string_panics_the_colour_parser() {
+    let reach = Reach::new("no_string_panics_the_colour_parser");
+    proptest!(ProptestConfig::with_cases(6144), |(text in colour_text())| {
+        reach.input(parse_color(&text).is_ok());
+    });
+    reach.check();
+}
 
-    /// Strings made of path syntax reach deep into the parser, arcs and all;
-    /// whatever parses is finite or refused by the drawing, never a panic.
-    #[test]
-    fn no_path_like_string_panics(text in "M[MmLlHhVvCcSsQqTtAaZz0-9.e, -]{0,60}") {
+/// Whatever the string, a path or an error; and whatever parses is finite or
+/// refused by the drawing, never a panic. Reached: a path that is drawn.
+#[test]
+fn no_string_panics_the_path_parser() {
+    let reach = Reach::new("no_string_panics_the_path_parser");
+    proptest!(ProptestConfig::with_cases(6144), |(text in path_text())| {
+        let mut drawn = false;
         if let Ok(path) = parse_path(&text) {
             let mut drawing = Drawing::new(32.0, 32.0);
             drawing.steps.push(Step::Path { data: PathData::Path(path), style: Style::fill(Color::BLACK) });
@@ -563,9 +620,12 @@ proptest! {
                 CpuRenderer::new()
                     .render(&scene, &mut pixmap.as_target(), &RenderParams::new(32, 32))
                     .unwrap();
+                drawn = !scene.is_empty();
             }
         }
-    }
+        reach.input(drawn);
+    });
+    reach.check();
 }
 
 // ------------------------------------------------------------ golden
@@ -859,16 +919,15 @@ fn a_bad_font_shorthand_names_the_byte_at_fault() {
     }
 }
 
-proptest! {
-    #[test]
-    fn no_string_makes_the_font_parser_panic(text in any::<String>()) {
-        let _ = parse_font(&text);
-    }
-
-    #[test]
-    fn no_near_font_string_makes_it_panic(
-        text in "(italic |oblique -?[0-9]{1,3}deg |bold |[0-9]{1,4} |condensed )*[0-9.]{1,4}(px|pt|em|%|)(/[0-9.]{0,3}(px|%|))? ?(\"[a-z ]*\"?|[a-z-]*)(, ?[a-z-]*)*"
-    ) {
-        let _ = parse_font(&text);
-    }
+/// Any string, or nearly a font shorthand. Reached: a font.
+#[test]
+fn no_string_makes_the_font_parser_panic() {
+    let near = "(italic |oblique -?[0-9]{1,3}deg |bold |[0-9]{1,4} |condensed )*[0-9.]{1,4}(px|pt|em|%|)(/[0-9.]{0,3}(px|%|))? ?(\"[a-z ]*\"?|[a-z-]*)(, ?[a-z-]*)*";
+    let written = "(italic |oblique -?[0-8][0-9]deg )?(bold |[1-9]00 )?(condensed )?[1-9][0-9]?(\\.[0-9])?(px|pt)(/1\\.[0-9]|/[1-9]0px)? (\"[a-z ]{1,9}\"|[a-z]{1,9})(, ?[a-z]{1,9}){0,3}";
+    let reach = Reach::new("no_string_makes_the_font_parser_panic");
+    let text = prop_oneof![1 => any::<String>(), 1 => near, 2 => nearly(written)];
+    proptest!(ProptestConfig::with_cases(1024), |(text in text)| {
+        reach.input(parse_font(&text).is_ok());
+    });
+    reach.check();
 }

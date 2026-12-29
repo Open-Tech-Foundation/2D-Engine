@@ -8,9 +8,9 @@ use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderError, RenderParams};
 use otf_2d_engine_draw::{
     Affine, Align, BuildError, Collection, Color, Direction, Drawing, DropShadow, FaceId, Family,
-    Fill, FontSpec, FontStyle, Generic, Limits, Point, Problem, Radius, Resources, Shadow, Step,
-    Stop, Stroke, Style, Tag, TextBox, TextRenderMode, TextSpan, VAlign, build, check,
-    measure_text,
+    Fill, FontSpec, FontStyle, Generic, Limits, OverflowWrap, Point, Problem, Radius, Resources,
+    Shadow, Step, Stop, Stroke, Style, Tag, TextBox, TextRenderMode, TextSpan, VAlign, WhiteSpace,
+    WordBreak, build, check, measure_text,
 };
 use otf_2d_engine_scene::{
     DrawItem, EncodeError, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, ResolveParams,
@@ -19,6 +19,7 @@ use otf_2d_engine_scene::{
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
+use otf_2d_engine_testing::reach::Reach;
 use otf_fonts_layout::{LayoutOptions, Span, layout_spans};
 use otf_fonts_shape::Shaper;
 use proptest::prelude::*;
@@ -1083,6 +1084,33 @@ fn language() -> impl Strategy<Value = Option<String>> {
     ]
 }
 
+fn white_space() -> impl Strategy<Value = WhiteSpace> {
+    prop::sample::select(vec![
+        WhiteSpace::Normal,
+        WhiteSpace::NoWrap,
+        WhiteSpace::Pre,
+        WhiteSpace::PreWrap,
+        WhiteSpace::BreakSpaces,
+        WhiteSpace::PreLine,
+    ])
+}
+
+fn word_break() -> impl Strategy<Value = WordBreak> {
+    prop::sample::select(vec![
+        WordBreak::Normal,
+        WordBreak::BreakAll,
+        WordBreak::KeepAll,
+    ])
+}
+
+fn overflow_wrap() -> impl Strategy<Value = OverflowWrap> {
+    prop::sample::select(vec![
+        OverflowWrap::Normal,
+        OverflowWrap::Anywhere,
+        OverflowWrap::BreakWord,
+    ])
+}
+
 fn any_span() -> impl Strategy<Value = TextSpan> {
     let text = prop::sample::select(vec![" fire", "", "שלום ", "தமிழ்", "\u{0301}", "\n", "fi"]);
     let family = prop::sample::select(vec![
@@ -1098,8 +1126,14 @@ fn any_span() -> impl Strategy<Value = TextSpan> {
         prop::bool::ANY,
         prop::bool::ANY,
         language(),
+        (
+            prop::option::of(white_space()),
+            prop::option::of(word_break()),
+            prop::option::of(overflow_wrap()),
+            prop::option::of(mostly(-4.0..12.0)),
+        ),
     )
-        .prop_map(|(text, font, fill, stroke, language)| TextSpan {
+        .prop_map(|(text, font, fill, stroke, language, wrapping)| TextSpan {
             text: text.to_owned(),
             font: font.map(|(family, size, weight)| FontSpec {
                 weight,
@@ -1108,6 +1142,10 @@ fn any_span() -> impl Strategy<Value = TextSpan> {
             fill: fill.then(|| accent().into()),
             stroke: stroke.then(|| Stroke::new(ink(), 1.0)),
             language,
+            white_space: wrapping.0,
+            word_break: wrapping.1,
+            overflow_wrap: wrapping.2,
+            word_spacing: wrapping.3,
         })
 }
 
@@ -1159,6 +1197,12 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
             prop_oneof![1 => Just(Vec::new()), 1 => prop::collection::vec(any_span(), 1..4)],
             prop_oneof![2 => Just(Vec::new()), 1 => prop::collection::vec((mostly(-9.0..9.0), mostly(0.0..12.0)), 1..3)],
             language(),
+            (
+                white_space(),
+                word_break(),
+                overflow_wrap(),
+                prop_oneof![2 => Just(0.0f32), 1 => mostly(-4.0..12.0)],
+            ),
         ),
     )
         .prop_map(
@@ -1167,7 +1211,7 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                 (families, size, weight, italic),
                 (line_height, max_lines, ellipsis, direction, align),
                 (padding, opacity, (stroke, mode), shadow, transform),
-                (spans, text_shadows, language),
+                (spans, text_shadows, language, wrapping),
             )| {
                 let mut style = Style::fill(ink());
                 style.opacity = opacity;
@@ -1199,6 +1243,10 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
                     mode: mode.and_then(TextRenderMode::from_u32),
                     spans,
                     language,
+                    white_space: wrapping.0,
+                    word_break: wrapping.1,
+                    overflow_wrap: wrapping.2,
+                    word_spacing: wrapping.3,
                     text_shadows: text_shadows
                         .into_iter()
                         .map(|(offset, blur)| DropShadow::new(offset, 2.0, blur, accent()))
@@ -1209,19 +1257,21 @@ fn any_text_box() -> impl Strategy<Value = TextBox> {
         )
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// Any text box builds, and then renders, or is refused with the scene
-    /// untouched and a field named; never a panic (I-8).
-    #[test]
-    fn any_text_box_builds_or_is_refused(text in any_text_box()) {
+/// Any text box builds, and then renders, or is refused with the scene
+/// untouched and a field named; never a panic (I-8).
+#[test]
+fn any_text_box_builds_or_is_refused() {
+    let reach = Reach::new("any_text_box_builds_or_is_refused");
+    proptest!(ProptestConfig::with_cases(256), |(text in any_text_box())| {
         let mut drawing = Drawing::new(64.0, 64.0);
         drawing.steps.push(Step::Text(text));
         // Something for a clipping mode to clip.
         drawing.steps.push(dot());
         let mut scene = Scene::new();
-        match build(&drawing, &mut scene, &resources(), &Limits::default()) {
+        let result = build(&drawing, &mut scene, &resources(), &Limits::default());
+        // Reached: it was built, with glyphs to draw.
+        reach.input(result.is_ok() && !scene.glyph_runs().is_empty());
+        match result {
             Ok(()) => {
                 let mut params = RenderParams::new(64, 64);
                 params.fonts = Some(collection());
@@ -1238,7 +1288,8 @@ proptest! {
                 prop_assert!(error.field.starts_with("steps[0]"));
             }
         }
-    }
+    });
+    reach.check();
 }
 
 #[test]

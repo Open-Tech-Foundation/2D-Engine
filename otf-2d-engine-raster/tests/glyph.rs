@@ -6,6 +6,7 @@ use otf_2d_engine_raster::{FontRegistry, GlyphError, GlyphOutlines};
 use otf_2d_engine_scene::FontRef;
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::fonts;
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 #[global_allocator]
@@ -236,17 +237,16 @@ fn extraction_into_a_reused_builder_allocates_nothing() {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
-
-    /// I-8: damaged fonts are errors or empty outlines, never panics.
-    #[test]
-    fn damaged_fonts_never_panic(
+/// I-8: damaged fonts are errors or empty outlines, never panics.
+#[test]
+fn damaged_fonts_never_panic() {
+    let reach = Reach::new("damaged_fonts_never_panic");
+    proptest!(ProptestConfig::with_cases(1024), |(
         which in 0usize..3,
         edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..24),
-        cut in proptest::option::of(any::<prop::sample::Index>()),
+        cut in proptest::option::weighted(0.25, any::<prop::sample::Index>()),
         coords in proptest::collection::vec(prop_oneof![Just(f32::NAN), -1e6f32..1e6], 0..3),
-    ) {
+    )| {
         let name = [fonts::TRUETYPE_VARIABLE, fonts::CFF, fonts::CFF2_VARIABLE][which];
         let mut bytes = fonts::bytes(name).to_vec();
         for (at, value) in edits {
@@ -256,12 +256,23 @@ proptest! {
         if let Some(cut) = cut {
             bytes.truncate(cut.index(bytes.len()));
         }
-        let Ok(font) = Font::from_bytes(bytes.into(), 0) else { return Ok(()) };
-        let Ok(outlines) = GlyphOutlines::new(&font, &coords) else { return Ok(()) };
+        let Ok(font) = Font::from_bytes(bytes.into(), 0) else {
+            reach.input(false);
+            return Ok(());
+        };
+        let Ok(outlines) = GlyphOutlines::new(&font, &coords) else {
+            reach.input(false);
+            return Ok(());
+        };
+        let mut drew = false;
         let mut builder = PathBuilder::new();
         for glyph in (0..font.info().glyph_count.min(300)).chain([u32::MAX]) {
             builder.reset();
-            let _ = outlines.outline(glyph, Affine::scale(0.01), &mut builder);
+            let outlined = outlines.outline(glyph, Affine::scale(0.01), &mut builder);
+            drew |= outlined.is_ok() && !builder.build().is_empty();
         }
-    }
+        // Reached: it still had an outline to extract.
+        reach.input(drew);
+    });
+    reach.check();
 }

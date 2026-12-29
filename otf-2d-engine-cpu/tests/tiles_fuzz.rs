@@ -28,6 +28,7 @@ use otf_2d_engine_scene::{
 };
 use otf_2d_engine_testing::fonts;
 use otf_2d_engine_testing::pool::ScopedPool;
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 use support::tiles;
@@ -560,12 +561,11 @@ fn window() -> impl Strategy<Value = (i32, i32, u32, u32)> {
     (-10i32..70, -10i32..70, 1u32..40, 1u32..40)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    /// Every window of a random scene is the whole render's bytes.
-    #[test]
-    fn a_window_is_exactly_the_whole_render_there(
+/// Every window of a random scene is the whole render's bytes.
+#[test]
+fn a_window_is_exactly_the_whole_render_there() {
+    let reach = Reach::new("a_window_is_exactly_the_whole_render_there");
+    proptest!(ProptestConfig::with_cases(512), |(
         ops in prop::collection::vec(op(), 1..10),
         size in (1u32..64, 1u32..64),
         windows in prop::collection::vec(window(), 1..5),
@@ -580,7 +580,7 @@ proptest! {
         shift in (0.0..1.0f64, 0.0..1.0f64),
         srgb in any::<bool>(),
         onto in prop::option::of(any::<u32>()),
-    ) {
+    )| {
         let space = if srgb { BlendSpace::Srgb } else { BlendSpace::LinearLight };
         let scene = scene(&ops, space);
         let pixels = picture();
@@ -612,6 +612,15 @@ proptest! {
         )
         .expect("the clear");
 
+        // Reached: the scene drew on the surface.
+        let drew = (0..size.0 * size.1).any(|i| {
+            let (x, y) = ((i % size.0) as i32, (i / size.0) as i32);
+            let at = i as usize * bytes;
+            let bare = if onto.is_some() { &noise(x, y)[..bytes] } else { &base[..] };
+            whole[at..at + bytes] != *bare
+        });
+        reach.input(drew);
+
         for (x, y, width, height) in windows {
             let tile = tiles::render_onto(
                 &mut renderer, &scene, &params, format, Some((x, y)), (width, height), under,
@@ -639,5 +648,6 @@ proptest! {
                 }
             }
         }
-    }
+    });
+    reach.check();
 }

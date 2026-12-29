@@ -85,6 +85,9 @@ pub enum Problem {
     /// No font in the resources matches any family a text box lists, or
     /// the resources have no fonts.
     NoFont,
+    /// Laying out a text box takes more steps than
+    /// [`Limits::text_work`](crate::Limits::text_work) allows.
+    TooMuchWork { limit: u64 },
     /// A font the text box matched cannot be used, or its text cannot be
     /// laid out; the message says why.
     Text(String),
@@ -133,6 +136,9 @@ impl fmt::Display for Problem {
             Problem::OutOfRange { min, max } => write!(f, "must be between {min} and {max}"),
             Problem::NoRoom => f.write_str("leaves no room for text inside the padding"),
             Problem::NoFont => f.write_str("no font in the resources matches"),
+            Problem::TooMuchWork { limit } => {
+                write!(f, "takes more than the limit of {limit} steps to lay out")
+            }
             Problem::Text(reason) => f.write_str(reason),
             Problem::Encode(error) => write!(f, "the scene refused it: {error}"),
         }

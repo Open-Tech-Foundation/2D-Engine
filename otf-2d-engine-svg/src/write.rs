@@ -856,6 +856,10 @@ impl Document<'_, '_> {
     /// SVG shows a `<pattern>`'s box alone, one step wide, so tiles that
     /// overlap are written once for each step they reach over, and a tile
     /// narrower than its step under a clip.
+    ///
+    /// A `<pattern>`'s content is measured from its `x` and `y`, the scene's
+    /// from the origin of pattern space. Where those differ a `viewBox` that
+    /// is the tile puts the content back where it is, at its own size.
     fn pattern(
         &mut self,
         paint: &Paint,
@@ -871,16 +875,17 @@ impl Document<'_, '_> {
             return Err(self.refuse(Unsupported::NonFinite));
         };
         let rect = tiling.rect;
+        let [x, y, width, height] =
+            [rect.x0, rect.y0, tiling.x_step, tiling.y_step].map(|v| num(v, COORD_PLACES));
         let mut open = String::new();
         let _ = write!(
             open,
-            "<pattern id=\"{{id}}\" patternUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" \
-             width=\"{}\" height=\"{}\"",
-            num(rect.x0, COORD_PLACES),
-            num(rect.y0, COORD_PLACES),
-            num(tiling.x_step, COORD_PLACES),
-            num(tiling.y_step, COORD_PLACES),
+            "<pattern id=\"{{id}}\" patternUnits=\"userSpaceOnUse\" x=\"{x}\" y=\"{y}\" \
+             width=\"{width}\" height=\"{height}\"",
         );
+        if (x.as_str(), y.as_str()) != ("0", "0") {
+            let _ = write!(open, " viewBox=\"{x} {y} {width} {height}\"");
+        }
         let mut placed = String::new();
         self.transform(&mut placed, scene.transform(transform))?;
         open.push_str(&placed.replacen(" transform=", " patternTransform=", 1));

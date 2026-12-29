@@ -22,6 +22,7 @@ use otf_2d_engine_scene::{
 use otf_2d_engine_svg::otf_fonts_core::Font;
 use otf_2d_engine_svg::{EncodedImage, SvgOptions, render_svg};
 use otf_2d_engine_testing::fonts;
+use otf_2d_engine_testing::reach::Reach;
 use proptest::prelude::*;
 
 /// Drop shadows as offset, deviation and colour (D-110).
@@ -663,17 +664,16 @@ fn check(svg: &str) {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    #[test]
-    fn any_scene_is_written_or_refused_never_half_written(
+#[test]
+fn any_scene_is_written_or_refused_never_half_written() {
+    let reach = Reach::new("any_scene_is_written_or_refused_never_half_written");
+    proptest!(ProptestConfig::with_cases(512), |(
         ops in prop::collection::vec(op(), 0..14),
         width in prop_oneof![20 => 1.0..500.0f64, 1 => Just(f64::NAN), 1 => Just(0.0)],
         prefix in prop_oneof![12 => Just(""), 4 => Just("p-"), 2 => Just("_x"), 1 => Just("bad prefix")],
         omit in any::<bool>(),
         image_bytes in prop::collection::vec(any::<u8>(), 0..40),
-    ) {
+    )| {
         let scene = scene(&ops);
         let png: Vec<u8> = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02\x08\x06\0\0\0".to_vec();
         let jpeg = [0xFF, 0xD8, 0xFF, 0xDB];
@@ -693,8 +693,13 @@ proptest! {
         let first = render_svg(&scene, size, &options);
         let second = render_svg(&scene, size, &options);
         prop_assert_eq!(&first, &second);
+        // Reached: the scene was written, with something in it.
+        reach.input(first.as_ref().is_ok_and(|svg| {
+            ["<path ", "<image "].iter().any(|shape| svg.contains(shape))
+        }));
         if let Ok(svg) = first {
             check(&svg);
         }
-    }
+    });
+    reach.check();
 }

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="96" height="64" viewBox="0 0 96 64">
+<defs>
+<pattern id="p0" patternUnits="userSpaceOnUse" x="5" y="3" width="16" height="12" viewBox="5 3 16 12">
+<path d="M 5 3 L 13 3 L 13 9 L 5 9 Z" fill="#e69628"/>
+<path d="M 11 7 L 19 7 L 19 13 L 11 13 Z" fill="#182a60"/>
+</pattern>
+<clipPath id="c1" clipPathUnits="userSpaceOnUse"><path d="M-7 -10H9V2H-7Z"/></clipPath>
+<pattern id="p2" patternUnits="userSpaceOnUse" x="-7" y="-10" width="20" height="15" viewBox="-7 -10 20 15">
+<g clip-path="url(#c1)">
+<path d="M -7 -10 L 1 -10 L 1 -4 L -7 -4 Z" fill="#e69628"/>
+<path d="M -1 -6 L 7 -6 L 7 0 L -1 0 Z" fill="#182a60"/>
+</g>
+</pattern>
+<clipPath id="c3" clipPathUnits="userSpaceOnUse"><path d="M9 -5H25V7H9Z"/></clipPath>
+<pattern id="p4" patternUnits="userSpaceOnUse" x="9" y="-5" width="11" height="12" viewBox="9 -5 11 12">
+<g transform="translate(-11 0)" clip-path="url(#c3)">
+<path d="M 9 -5 L 17 -5 L 17 1 L 9 1 Z" fill="#e69628"/>
+<path d="M 15 -1 L 23 -1 L 23 5 L 15 5 Z" fill="#182a60"/>
+</g>
+<g clip-path="url(#c3)">
+<path d="M 9 -5 L 17 -5 L 17 1 L 9 1 Z" fill="#e69628"/>
+<path d="M 15 -1 L 23 -1 L 23 5 L 15 5 Z" fill="#182a60"/>
+</g>
+</pattern>
+<pattern id="p5" patternUnits="userSpaceOnUse" x="2.5" y="-1.25" width="16" height="12" viewBox="2.5 -1.25 16 12">
+<path d="M 2.5 -1.25 L 10.5 -1.25 L 10.5 4.75 L 2.5 4.75 Z" fill="#e69628"/>
+<path d="M 8.5 2.75 L 16.5 2.75 L 16.5 8.75 L 8.5 8.75 Z" fill="#182a60"/>
+</pattern>
+<pattern id="p6" patternUnits="userSpaceOnUse" x="-4" y="6" width="16" height="12" viewBox="-4 6 16 12" patternTransform="matrix(2 0 0 2 3 1)">
+<path d="M -4 6 L 4 6 L 4 12 L -4 12 Z" fill="#e69628"/>
+<path d="M 2 10 L 10 10 L 10 16 L 2 16 Z" fill="#182a60"/>
+</pattern>
+<pattern id="p7" patternUnits="userSpaceOnUse" x="-3" y="2" width="16" height="12" viewBox="-3 2 16 12">
+<path d="M -3 2 L 5 2 L 5 8 L -3 8 Z" fill="#e69628"/>
+<path d="M 3 6 L 11 6 L 11 12 L 3 12 Z" fill="#182a60"/>
+</pattern>
+<pattern id="p8" patternUnits="userSpaceOnUse" x="-9" y="5" width="20" height="16" viewBox="-9 5 20 16">
+<path d="M -7 7 L 10 7 L 10 19 L -7 19 Z" fill="url(#p7)"/>
+</pattern>
+</defs>
+<path d="M 1 1 L 31 1 L 31 31 L 1 31 Z" fill="url(#p0)"/>
+<path d="M 33 1 L 63 1 L 63 31 L 33 31 Z" fill="url(#p2)"/>
+<path d="M 65 1 L 95 1 L 95 31 L 65 31 Z" fill="url(#p4)"/>
+<path d="M 1 33 L 31 33 L 31 63 L 1 63 Z" fill="url(#p5)"/>
+<path d="M 33 33 L 63 33 L 63 63 L 33 63 Z" fill="url(#p6)"/>
+<path d="M 65 33 L 95 33 L 95 63 L 65 63 Z" fill="url(#p8)"/>
+</svg>

@@ -12,7 +12,7 @@ use otf_2d_engine_scene::{
     Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling, TextRenderMode,
 };
 use otf_fonts_core::{Family, Generic};
-use otf_fonts_layout::Align;
+use otf_fonts_layout::{Align, OverflowWrap, WhiteSpace, WordBreak};
 
 /// A whole drawing: a size, an optional background and the steps, painted in
 /// order.
@@ -540,7 +540,8 @@ pub struct TextBox {
     pub language: Option<String>,
     pub x: f32,
     pub y: f32,
-    /// The box's width, padding included. Lines wrap at it; `None` sets each
+    /// The box's width, padding included. Lines wrap at it, unless
+    /// [`white_space`](Self::white_space) says not to; `None` sets each
     /// paragraph on one line.
     pub width: Option<f32>,
     /// The box's height, padding included, for [`valign`](Self::valign).
@@ -558,9 +559,22 @@ pub struct TextBox {
     /// The most lines to show; text after them is cut.
     pub max_lines: Option<u32>,
     /// End the last line [`max_lines`](Self::max_lines) keeps with `…` when
-    /// text was cut. A one-line label that ends in `…` when too long is a
+    /// text was cut, and cut a line that is too wide and may not wrap the
+    /// same way. A one-line label that ends in `…` when too long is a
     /// width with `max_lines: Some(1)`.
     pub ellipsis: bool,
+    /// Whether lines wrap, and what becomes of the spaces at their end (CSS
+    /// `white-space`). Spaces are never collapsed and `\n` always ends a
+    /// line: the text is set as it is given.
+    pub white_space: WhiteSpace,
+    /// Where lines may break between letters (CSS `word-break`).
+    pub word_break: WordBreak,
+    /// Whether a word wider than the box may break inside (CSS
+    /// `overflow-wrap`).
+    pub overflow_wrap: OverflowWrap,
+    /// Space added after each word separator, in scene units (CSS
+    /// `word-spacing`). May be negative.
+    pub word_spacing: f32,
     /// The paragraph direction.
     pub direction: Direction,
     /// Painted over the whole box, under the text.
@@ -592,7 +606,8 @@ pub struct TextBox {
 impl TextBox {
     /// `text` at `(x, y)` in `font`, filled with `fill`, on one line per
     /// paragraph: no width, no height, start-aligned, top, normal line
-    /// height, no padding, no background.
+    /// height, no padding, no background. Given a width it wraps between
+    /// words, and inside a word that is wider than the box.
     pub fn new(
         text: impl Into<String>,
         x: f32,
@@ -614,6 +629,10 @@ impl TextBox {
             line_height: None,
             max_lines: None,
             ellipsis: false,
+            white_space: WhiteSpace::Normal,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Anywhere,
+            word_spacing: 0.0,
             direction: Direction::Auto,
             background: None,
             padding: 0.0,
@@ -635,6 +654,12 @@ pub struct TextSpan {
     pub stroke: Option<Stroke>,
     /// The piece's language, a BCP 47 tag.
     pub language: Option<String>,
+    /// As CSS on an element around the piece: inside it this says whether
+    /// lines wrap, and before and after it the box's does.
+    pub white_space: Option<WhiteSpace>,
+    pub word_break: Option<WordBreak>,
+    pub overflow_wrap: Option<OverflowWrap>,
+    pub word_spacing: Option<f32>,
 }
 
 impl TextSpan {
