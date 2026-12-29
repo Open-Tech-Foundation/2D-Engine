@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-svg`: a pattern whose tile does not start at the origin was drawn in the
   wrong place, or not at all. Its `<pattern>` has a `viewBox` now (D-114).
 
+### Internal
+
+- `cargo deny` is a gate (`tsr deny`) and a CI job (D-115). `serde_json` and
+  `serde`, used by the test harness and benchmarks alone, are updated past
+  three advisories and a yanked release.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

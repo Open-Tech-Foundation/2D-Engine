@@ -55,6 +55,11 @@ run = "rustup target add aarch64-unknown-linux-gnu && cargo check --workspace --
 [tasks.msrv]
 run = "rustup toolchain install 1.98.1 --profile minimal && cargo +1.98.1 check --workspace"
 
+# Advisories, licences, bans (one Fontations generation) and sources
+# (deny.toml, D-115). Needs cargo-deny.
+[tasks.deny]
+run = "cargo deny check"
+
 # TP.1, TP.2 / D-78: the crates published at 0.x, in one invocation so each
 # builds against the others as packaged, in dependency order: geom, color,
 # scene, raster, cache, cpu, draw. Uploads nothing. Local, before a release;
@@ -85,7 +90,7 @@ run = "./scripts/check-package-readmes.sh"
 run = "./scripts/check-publish-order.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
-# `msrv` installs a toolchain and runs as its own CI job. `cross`, `package`,
+# `msrv` installs a toolchain, `deny` needs a tool, and each runs as its own CI job. `cross`, `package`,
 # `test:exhaustive` and `bench` are local.
 [tasks.ci]
 deps = ["fmt", "clippy", "invariants", "readmes", "publish-order", "test", "test:doc", "doc"]
