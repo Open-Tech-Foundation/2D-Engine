@@ -1216,6 +1216,7 @@ fn limits_hold() {
         stops: 2,
         text: 8,
         spans: 1,
+        text_work: 1_000,
         shadows: 1,
     };
     let refused = |drawing: Drawing| {
@@ -1298,6 +1299,7 @@ fn the_default_limits_are_doc_05s() {
             stops: 256,
             text: 10_000,
             spans: 1_000,
+            text_work: 1 << 24,
             shadows: 64,
         }
     );

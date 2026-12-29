@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `-draw`: where text wraps (D-113). `TextBox` has `white_space`,
+  `word_break`, `overflow_wrap` and `word_spacing`, as the CSS properties, and
+  each `TextSpan` may have its own.
+- `-draw`: `Limits::text_work` bounds the steps laying out one text box may
+  take. A box that needs more is `Problem::TooMuchWork`.
+
+### Changed
+
+- **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.11 (D-113).
+  Their types are in this API, so the callers move with it. No golden moved.
+- **Breaking:** `-draw`: `TextBox`, `TextSpan` and `Limits` have more fields.
+  Code that starts from `TextBox::new`, `TextSpan::new` or `Limits::default`
+  is unaffected.
+- `-draw`: `TextBox::ellipsis` also cuts a line that may not wrap and is wider
+  than the box.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

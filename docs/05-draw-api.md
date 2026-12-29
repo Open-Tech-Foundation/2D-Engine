@@ -147,6 +147,10 @@ pub struct TextBox {
     pub line_height: Option<f32>,      // a multiple of the size; None = normal
     pub max_lines: Option<u32>,
     pub ellipsis: bool,
+    pub white_space: WhiteSpace,       // CSS white-space, word-break, overflow-wrap (D-113);
+    pub word_break: WordBreak,         //   otf-fonts-layout's
+    pub overflow_wrap: OverflowWrap,
+    pub word_spacing: f32,
     pub direction: Direction,          // Auto | Ltr | Rtl
     pub background: Option<Fill>,      // label backgrounds (annotations)
     pub padding: f32,
@@ -161,6 +165,8 @@ pub struct TextSpan {                  // None: the box's
     pub font: Option<FontSpec>,
     pub fill: Option<Fill>, pub stroke: Option<Stroke>,
     pub language: Option<String>,
+    pub white_space: Option<WhiteSpace>, pub word_break: Option<WordBreak>,
+    pub overflow_wrap: Option<OverflowWrap>, pub word_spacing: Option<f32>,
 }
 
 pub struct FontSpec {
@@ -221,7 +227,8 @@ fresh scene, or one another drawing built, takes it as it is.
 `steps[3].font.size: must be greater than 0`.
 
 **Limits** (all configurable): steps (10,000), nesting depth (32), text per box
-(10,000 characters, in at most 1,000 spans), path commands per path (100,000), stops per gradient (256),
+(10,000 characters, in at most 1,000 spans, laid out in at most 2²⁴ steps),
+path commands per path (100,000), stops per gradient (256),
 shadows per box, group or text (64).
 Nesting depth is capped at `Limits::MAX_DEPTH` (255) however high it is set:
 each group opens at most one layer and one tag, and the step inside may open
@@ -287,11 +294,37 @@ Each phase is part of TF.1 and lands with its golden cases.
 | **DA.8** | Text render modes: `TextBox.mode`, stroked, invisible and clipping text | TD.6 (D-106) | Done |
 | **DA.9** | `Group.isolated`, `Group.knockout` and `Group.shadows` (D-111) | TD.3 (D-104), D-110 | Done |
 | **DA.10** | `TextBox.spans`, `TextBox.language`, `TextBox.text_shadows` (D-112) | `otf-fonts` 0.9 (D-108), D-110 | Done |
+| **DA.11** | `white_space`, `word_break`, `overflow_wrap`, `word_spacing` on `TextBox` and `TextSpan`; `Limits::text_work` (D-113) | `otf-fonts` 0.11 | Done |
 | **DA.6** | Pixels `draw` glue, then ES-Runtime `runtime:images` | A 2D-Engine release with this crate (0.1.0 is on crates.io) | After DA.2 |
 
 DA.1–DA.2 give Pixels and ES-Runtime shapes and images before text is ready.
 
 ---
+
+### Settled while building DA.11 (2026-12-29)
+
+- **The text is set as it is given.** `white_space` says whether lines wrap
+  and what becomes of the spaces at their end. Nothing collapses spaces or
+  turns line feeds into them, as the layout does not: a caller with HTML text
+  does that first.
+- **The defaults are what boxes did before**: wrap between words, and inside
+  a word that is wider than the box (`OverflowWrap::Anywhere`, where CSS
+  starts from `normal`). No golden moved.
+- **A span's `white_space` is an element's.** Inside the span its own holds.
+  Between two spans that may not wrap a line still may, if the box wraps, as
+  between two such elements in CSS. No ligature crosses the end of such a
+  span.
+- **`ellipsis` also cuts a line that may not wrap** and is wider than the box,
+  as CSS `text-overflow`, with no `max_lines`. Text that wraps is cut by
+  `max_lines` alone, as before.
+- **`Limits::text_work`** counts the layout's steps, not time, so a box is
+  refused on every machine or on none. `Limits::text` is raised together
+  with it.
+- **No direction for a span.** `InlineBox::direction` places edges, and spans
+  have none. What CSS `<span dir="rtl">` does besides, isolating its text,
+  takes the Unicode isolates U+2067 and U+2069 in the text.
+- Checked against Chrome on a paragraph with a span that does not wrap, one
+  that breaks inside words and one spaced out, and on `pre-wrap` text.
 
 ### Settled while building DA.10 (2026-12-23)
 
@@ -630,7 +663,7 @@ rounded bars.
 Written after the text goldens, `measure_text` and the text fuzz target
 (`tests/text.rs`).
 
-8. **`TextBox` has twenty fields.** `TextBox::new` sets the defaults, and
+8. **`TextBox` has twenty-four fields.** `TextBox::new` sets the defaults, and
    every test and golden writes `TextBox { width: …, ..TextBox::new(…) }`.
    That reads well; a box with a width is common enough that
    `TextBox::wrapped(text, x, y, width, font, fill)` would be worth having.

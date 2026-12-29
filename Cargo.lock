@@ -389,28 +389,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "icu_casemap"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a6f143e9349267b80ae071a6ec25d4797c45756d8b2671a8b24b7b25b81ab94"
-dependencies = [
- "icu_casemap_data",
- "icu_collections",
- "icu_locale_core",
- "icu_properties",
- "icu_provider",
- "potential_utf",
- "writeable",
- "zerovec",
-]
-
-[[package]]
-name = "icu_casemap_data"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71a5c321208537711696af55bc2ab5dad939e4f6e0aef92dd6a2555deceedf3a"
-
-[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -418,7 +396,6 @@ checksum = "fe090a42a0d3140fed8c63263ed1fecc02422cb2f4bfe55cd8de2de1b8e105dd"
 dependencies = [
  "displaydoc",
  "potential_utf",
- "serde",
  "utf8_iter",
  "yoke",
  "zerofrom",
@@ -749,9 +726,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbcef815872f3798ce28be73c38325662df198e80e79c75ac1e7d8b0853e3104"
+checksum = "23a02f54a5373f143411e75a4132601e638482a4258de9986a0f32bf5f27114c"
 dependencies = [
  "read-fonts",
  "skrifa",
@@ -759,11 +736,10 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-layout"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b87922f4bf3f04e61cccc798cc55ebd5cfef46acca6b8c34be73cf50e0071c6"
+checksum = "e1241d73cd5fe835ab8c691e255d30f495b1a4dc4eed50640c9a52b170f8b92a"
 dependencies = [
- "icu_casemap",
  "icu_locale_core",
  "icu_properties",
  "icu_segmenter",
@@ -773,9 +749,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-shape"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3719352f20136072c5f5d974b66cc75bce606df7c69e084513da0500e083246"
+checksum = "319de1dd888a039a38fbedfc90a65bf0cc6293adf225d2d866892817c4f7cf76"
 dependencies = [
  "harfrust",
  "icu_properties",

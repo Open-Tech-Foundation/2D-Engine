@@ -48,6 +48,11 @@ pub struct Limits {
     pub text: usize,
     /// Spans in one text box.
     pub spans: usize,
+    /// Steps laying out one text box may take, where a step is about a byte
+    /// of text each time it is looked at: ordinary text takes two to four a
+    /// byte. The same box takes the same steps on any machine. Raise it
+    /// along with [`text`](Self::text).
+    pub text_work: u64,
     /// Shadows on one box, on one group, or of one box's text.
     pub shadows: usize,
 }
@@ -79,6 +84,7 @@ impl Default for Limits {
             stops: 256,
             text: 10_000,
             spans: 1_000,
+            text_work: otf_fonts_layout::LayoutOptions::DEFAULT_MAX_WORK,
             shadows: 64,
         }
     }

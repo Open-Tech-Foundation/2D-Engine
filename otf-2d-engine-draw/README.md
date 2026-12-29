@@ -71,6 +71,8 @@ writer such as `otf-pdf` unchanged.
 - `parse_font`: the CSS `font` shorthand, as Canvas 2D's `ctx.font` takes it
 - Text render modes: stroked, invisible, and text that clips what follows
 - Text of several styles and languages in one box, laid out as one paragraph
+- CSS `white-space`, `word-break`, `overflow-wrap` and `word-spacing`, for a
+  box and for each span
 - Drop shadows of groups and of text, as CSS `drop-shadow()` and
   `text-shadow`; isolated and knockout groups
 - Box shadows on rects and text boxes, outer and inset, as CSS
@@ -81,8 +83,8 @@ writer such as `otf-pdf` unchanged.
 - `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
   and `device-cmyk()`, as CSS and Canvas 2D write them
 - `parse_path`: SVG path data, arcs included
-- `Limits` on steps, nesting, path commands, gradient stops, shadows and text, for
-  drawings from untrusted input
+- `Limits` on steps, nesting, path commands, gradient stops, shadows, text and
+  the work of laying it out, for drawings from untrusted input
 
 ## Status
 

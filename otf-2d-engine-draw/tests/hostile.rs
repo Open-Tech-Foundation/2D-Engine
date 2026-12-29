@@ -99,6 +99,7 @@ fn limits_accept_exactly_the_limit_and_refuse_one_more() {
         stops: 2,
         text: 8,
         spans: 1,
+        text_work: 1_000,
         shadows: 1,
     };
 

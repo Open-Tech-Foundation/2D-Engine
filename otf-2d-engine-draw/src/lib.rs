@@ -101,7 +101,7 @@ pub use otf_2d_engine_scene::{
     Cap, Dash, Extend, ImageRef, Join, OverprintMode, Sampling, TextRenderMode,
 };
 pub use otf_fonts_core::{Collection, FaceId, Family, Generic};
-pub use otf_fonts_layout::Align;
+pub use otf_fonts_layout::{Align, OverflowWrap, WhiteSpace, WordBreak};
 
 // The README examples run as doctests.
 #[cfg(doctest)]
