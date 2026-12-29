@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `-draw`: `TextBox::ellipsis` also cuts a line that may not wrap and is wider
   than the box.
 
+### Fixed
+
+- `-svg`: a pattern whose tile does not start at the origin was drawn in the
+  wrong place, or not at all. Its `<pattern>` has a `viewBox` now (D-114).
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

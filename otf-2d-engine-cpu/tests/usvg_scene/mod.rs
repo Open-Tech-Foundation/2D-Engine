@@ -447,7 +447,9 @@ fn paint(
             ));
             sb.push_pattern(&tiling)
                 .map_err(|e| format!("pattern: {e}"))?;
-            group(sb, cx, pattern.root(), Affine::IDENTITY)?;
+            // Its content is measured from the corner of its tile.
+            let corner = Affine::translate((tiling.rect.x0, tiling.rect.y0).into());
+            group(sb, cx, pattern.root(), corner)?;
             Ok((
                 Paint::Pattern {
                     pattern: sb.pop_pattern().map_err(|e| format!("pattern: {e}"))?,

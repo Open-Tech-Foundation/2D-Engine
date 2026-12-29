@@ -201,6 +201,55 @@ fn nested(sb: &mut SceneBuilder<'_>) {
         .expect("stroke");
 }
 
+/// The bricks of [`bricks`], from the corner of a tile box at `(x, y)`.
+fn bricks_at(sb: &mut SceneBuilder<'_>, x: f64, y: f64) {
+    solid(sb, color(230, 150, 40), &rect(x, y, x + 8.0, y + 6.0));
+    solid(
+        sb,
+        color(24, 42, 96),
+        &rect(x + 6.0, y + 4.0, x + 14.0, y + 10.0),
+    );
+}
+
+/// A 16×12 tile box with its corner at `(x, y)`.
+fn boxed(x: f64, y: f64, x_step: f64, y_step: f64) -> Tiling {
+    Tiling {
+        x_step,
+        y_step,
+        ..Tiling::new(Rect::new(x, y, x + 16.0, y + 12.0))
+    }
+}
+
+/// Patterns whose tile box does not start at the origin (D-114), a panel
+/// each: past it, before it with gaps, overlapping, on fractions of a pixel,
+/// under a transform, and one pattern in another.
+fn origins(sb: &mut SceneBuilder<'_>) {
+    sb.set_blend_space(BlendSpace::Srgb).expect("space");
+    let plain = |sb: &mut SceneBuilder<'_>, tiling: Tiling, place: Affine| {
+        pattern(sb, tiling, place, None, |sb| {
+            bricks_at(sb, tiling.rect.x0, tiling.rect.y0);
+        })
+    };
+    let still = Affine::IDENTITY;
+    let twice = Affine::scale(2.0).then(Affine::translate(Vec2::new(3.0, 1.0)));
+    let inner = plain(sb, boxed(-3.0, 2.0, 16.0, 12.0), still);
+    let nested = Tiling::new(Rect::new(-9.0, 5.0, 11.0, 21.0));
+    let paints = [
+        plain(sb, boxed(5.0, 3.0, 16.0, 12.0), still),
+        plain(sb, boxed(-7.0, -10.0, 20.0, 15.0), still),
+        plain(sb, boxed(9.0, -5.0, 11.0, 12.0), still),
+        plain(sb, boxed(2.5, -1.25, 16.0, 12.0), still),
+        plain(sb, boxed(-4.0, 6.0, 16.0, 12.0), twice),
+        pattern(sb, nested, still, None, |sb| {
+            fill(sb, &inner, &rect(-7.0, 7.0, 10.0, 19.0));
+        }),
+    ];
+    for (i, paint) in paints.iter().enumerate() {
+        let (x, y) = ((i % 3) as f64 * 32.0, (i / 3) as f64 * 32.0);
+        fill(sb, paint, &rect(x + 1.0, y + 1.0, x + 31.0, y + 31.0));
+    }
+}
+
 // ------------------------------------------------------------------ goldens
 
 /// `render_case` also checks the `f32` pipeline and every tiling of each.
@@ -235,7 +284,10 @@ fn golden_corpus_matches() {
     suite.register(GoldenCase::new("pattern_nested_stroke", |_| {
         render_case(WIDTH, HEIGHT, nested)
     }));
-    assert_eq!(suite.len(), 6);
+    suite.register(GoldenCase::new("pattern_origins", |_| {
+        render_case(WIDTH, HEIGHT, origins)
+    }));
+    assert_eq!(suite.len(), 7);
     suite.run_or_panic();
 }
 
@@ -263,13 +315,14 @@ type Page<'a> = (&'a str, &'a dyn Fn(&mut SceneBuilder<'_>));
 /// upright pages on whole pixels, drawn by resvg.
 #[test]
 fn patterns_round_trip_through_svg() {
-    let pages: [Page<'_>; 6] = [
+    let pages: [Page<'_>; 7] = [
         ("colored", &|sb| ghostscript_page(sb, GHOSTSCRIPT[0])),
         ("spaced", &|sb| ghostscript_page(sb, GHOSTSCRIPT[1])),
         ("turned", &|sb| ghostscript_page(sb, GHOSTSCRIPT[2])),
         ("uncolored", &|sb| ghostscript_page(sb, GHOSTSCRIPT[3])),
         ("slanted", &slanted),
         ("nested", &nested),
+        ("origins", &origins),
     ];
     let mut failed = Vec::new();
     for (name, page) in pages {
@@ -288,6 +341,87 @@ fn patterns_round_trip_through_svg() {
             let worst = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b)).max();
             if worst > Some(1) {
                 failed.push(format!("{name}: resvg differs by {worst:?}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Chrome drawing the SVG the writer makes of `pattern_origins`
+/// (`tests/chrome/patterns.py`) shows what this engine draws, to a code: tiles
+/// on fractions of a pixel round theirs their own way.
+#[test]
+fn chrome_puts_a_written_pattern_where_the_scene_has_it() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chrome");
+    let scene = svg_round_trip::pixel_scene(origins);
+    let svg = svg_round_trip::write(&scene, WIDTH, HEIGHT, &Default::default()).expect("written");
+    let path = format!("{dir}/pattern_origins.svg");
+    if std::env::var_os("OTF_BLESS").is_some() {
+        std::fs::write(&path, &svg).expect("write");
+    }
+    let drawn = std::fs::read_to_string(&path).expect("the SVG Chrome drew");
+    assert_eq!(svg, drawn, "bless it, then run tests/chrome/patterns.py");
+
+    let ours = Image::from_rgba8(WIDTH, HEIGHT, render(&scene)).expect("image");
+    let theirs = Image::read_png(format!("{dir}/pattern_origins.png")).expect("the reference");
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (a, b) = (ours.pixel(x, y), theirs.pixel(x, y));
+            let off = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+            assert!(off <= 1, "({x}, {y}): {a:?}, Chrome {b:?}");
+        }
+    }
+}
+
+/// Wherever its tile box starts, a pattern comes back from SVG in place:
+/// read into this engine for every origin, and drawn by resvg for those on
+/// whole pixels. Moving the box and its content one way and the pattern the
+/// other is no change at all, in the scene or in the SVG.
+#[test]
+fn a_tile_box_may_start_anywhere_in_svg() {
+    let steps = [(16.0, 12.0), (20.0, 15.0), (11.0, 12.0)];
+    let mut failed = Vec::new();
+    for (x, y) in [
+        (0.0, 0.0),
+        (5.0, 3.0),
+        (-7.0, -10.0),
+        (40.0, -300.0),
+        (0.0, 9.0),
+        (0.5, 0.25),
+        (-3.75, 6.125),
+        (-0.3, -1000.7),
+    ] {
+        for (x_step, y_step) in steps {
+            let tiling = boxed(x, y, x_step, y_step);
+            let at = |place: Affine| {
+                svg_round_trip::pixel_scene(|sb| {
+                    sb.set_blend_space(BlendSpace::Srgb).expect("space");
+                    let paint = pattern(sb, tiling, place, None, |sb| bricks_at(sb, x, y));
+                    fill(sb, &paint, &rect(4.0, 4.0, 92.0, 60.0));
+                })
+            };
+            let name = format!("({x}, {y}) every {x_step}×{y_step}");
+            let lent = svg_round_trip::Lent::default();
+            let scene = at(Affine::IDENTITY);
+            if let Err(error) = svg_round_trip::round_trip(&scene, WIDTH, HEIGHT, &lent) {
+                failed.push(format!("{name}: {error}"));
+            }
+            let mut drawn = vec![("in place", scene)];
+            if (x, y) != (0.0, 0.0) {
+                drawn.push(("moved back", at(Affine::translate(Vec2::new(-x, -y)))));
+            }
+            for (what, scene) in drawn {
+                let whole = x.fract() == 0.0 && y.fract() == 0.0;
+                if what == "in place" && !whole {
+                    continue;
+                }
+                let svg = svg_round_trip::write(&scene, WIDTH, HEIGHT, &lent).expect("written");
+                let theirs = svg_round_trip::viewer(&svg, WIDTH, HEIGHT).expect("resvg");
+                let ours = render(&scene);
+                let worst = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b)).max();
+                if worst > Some(1) {
+                    failed.push(format!("{name}, {what}: resvg differs by {worst:?}"));
+                }
             }
         }
     }
