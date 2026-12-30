@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Benchmarks of ten small labels with a text shadow and of a turned box shadow,
+  with recorded baselines, so `tsr bench` fails when either slows down.
+
 ### Changed
 
 - **Breaking:** x86-64 programs need x86-64-v3, which includes AVX2, as the

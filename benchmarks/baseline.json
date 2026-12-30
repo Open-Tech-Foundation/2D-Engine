@@ -157,9 +157,35 @@
         0.0
       ]
     },
+    "text/shadowed_labels_1200x630": {
+      "name": "text/shadowed_labels_1200x630",
+      "wall_nanos": 633408.9,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
     "shadow/cards_1080p": {
       "name": "shadow/cards_1080p",
       "wall_nanos": 50199628.1,
+      "stage_nanos": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "shadow/turned_1080p": {
+      "name": "shadow/turned_1080p",
+      "wall_nanos": 27877849.9,
       "stage_nanos": [
         0.0,
         0.0,
