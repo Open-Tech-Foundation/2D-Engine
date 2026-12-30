@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clippy passes with Rust 1.101, whose `unnecessary_lazy_evaluations` lint
   failed CI. Nothing draws differently.
+- The `-draw` fuzz test's generator fits a test thread's stack in a debug build.
+  It overflowed there, which failed CI since 0.8.0; the library did not.
 
 ## [0.9.0] - 2026-12-30
 

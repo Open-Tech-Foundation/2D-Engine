@@ -1396,8 +1396,20 @@ fn the_default_limits_are_doc_05s() {
 
 // ------------------------------------------------------------ hostile input
 
+/// `prop_oneof!`, boxed, with every branch boxed. Unboxed, a strategy and the values it
+/// makes hold those of every branch by value, nested as deep as a drawing is:
+/// more than a test thread's 2 MiB of stack in a debug build.
+macro_rules! boxed_oneof {
+    ($($weight:expr => $strategy:expr),+ $(,)?) => {
+        prop_oneof![$($weight => $strategy.boxed()),+].boxed()
+    };
+    ($($strategy:expr),+ $(,)?) => {
+        prop_oneof![$($strategy.boxed()),+].boxed()
+    };
+}
+
 fn any_f32() -> impl Strategy<Value = f32> {
-    prop_oneof![
+    boxed_oneof![
         8 => -200.0f32..200.0,
         1 => Just(f32::NAN),
         1 => Just(f32::INFINITY),
@@ -1414,11 +1426,11 @@ fn any_color() -> BoxedStrategy<Color> {
 }
 
 fn any_ink() -> BoxedStrategy<Ink> {
-    prop_oneof![
+    boxed_oneof![
         any_color().prop_map(Ink::Rgb),
         (any_f32(), any_f32(), any_f32(), any_f32())
             .prop_map(|(c, m, y, k)| Ink::Cmyk(Cmyk::new(c, m, y, k))),
-        (prop_oneof![Just(""), Just("Gold")], any_f32(), any_color()).prop_map(
+        (boxed_oneof![Just(""), Just("Gold")], any_f32(), any_color()).prop_map(
             |(name, tint, alternate)| Ink::Spot {
                 name: name.into(),
                 tint,
@@ -1426,14 +1438,13 @@ fn any_ink() -> BoxedStrategy<Ink> {
             }
         ),
     ]
-    .boxed()
 }
 
 /// A pattern of one or two rects (D-105), coloured or a stencil, mostly
 /// with the colour it needs.
 fn any_pattern(length: BoxedStrategy<f32>, ink: BoxedStrategy<Ink>) -> BoxedStrategy<Fill> {
     (
-        prop::array::uniform4(prop_oneof![4 => 1.0f32..40.0, 1 => length]),
+        prop::array::uniform4(boxed_oneof![4 => 1.0f32..40.0, 1 => length]),
         prop::bool::ANY,
         prop::bool::weighted(0.9),
         ink.clone(),
@@ -1470,7 +1481,7 @@ fn any_pattern(length: BoxedStrategy<f32>, ink: BoxedStrategy<Ink>) -> BoxedStra
 }
 
 fn any_fill() -> BoxedStrategy<Fill> {
-    prop_oneof![
+    boxed_oneof![
         any_ink().prop_map(Fill::Color),
         any_pattern(any_f32().boxed(), any_ink().boxed()),
         (
@@ -1506,7 +1517,6 @@ fn any_fill() -> BoxedStrategy<Fill> {
                 extend: Extend::Repeat,
             }),
     ]
-    .boxed()
 }
 
 /// Usually none: on most steps a shadow is an error.
@@ -1527,20 +1537,18 @@ fn any_shadows(length: BoxedStrategy<f32>, blur: BoxedStrategy<f32>) -> BoxedStr
             color,
             inset,
         });
-    prop_oneof![
+    boxed_oneof![
         3 => Just(Vec::new()),
         1 => prop::collection::vec(shadow, 1..3),
     ]
-    .boxed()
 }
 
 /// Source-over half the time, else any mode.
 fn any_blend() -> BoxedStrategy<BlendMode> {
-    prop_oneof![
+    boxed_oneof![
         Just(BlendMode::SrcOver),
         (0..BlendMode::ALL.len()).prop_map(|i| BlendMode::ALL[i]),
     ]
-    .boxed()
 }
 
 fn any_style() -> BoxedStrategy<Style> {
@@ -1594,7 +1602,7 @@ fn drop_shadows(list: Vec<(f32, f32, f32)>) -> Vec<DropShadow> {
 }
 
 fn any_step() -> BoxedStrategy<Step> {
-    let leaf = prop_oneof![
+    let leaf = boxed_oneof![
         (
             any_f32(),
             any_f32(),
@@ -1631,13 +1639,11 @@ fn any_step() -> BoxedStrategy<Step> {
                     .collect(),
                 style,
             }),
-    ]
-    .boxed();
-    let leaf = prop_oneof![
+    ];
+    let leaf = boxed_oneof![
         3 => leaf,
         1 => any_image(),
-    ]
-    .boxed();
+    ];
     leaf.prop_recursive(3, 24, 4, |inner| {
         (
             prop::collection::vec(inner, 0..4),
@@ -1683,7 +1689,7 @@ fn any_step() -> BoxedStrategy<Step> {
 // drawing-API question (see `hostile.rs` for the build-only extreme cases).
 
 fn any_sane_f32() -> impl Strategy<Value = f32> {
-    prop_oneof![
+    boxed_oneof![
         400 => -200.0f32..200.0,
         1 => Just(f32::NAN),
         1 => Just(f32::INFINITY),
@@ -1691,7 +1697,7 @@ fn any_sane_f32() -> impl Strategy<Value = f32> {
 }
 
 fn any_side() -> impl Strategy<Value = f32> {
-    prop_oneof![200 => 0.0f32..200.0, 10 => Just(0.0f32), 1 => Just(-1.0f32)]
+    boxed_oneof![200 => 0.0f32..200.0, 10 => Just(0.0f32), 1 => Just(-1.0f32)]
 }
 
 /// Mostly a colour that is one: channels in or a little out of gamut, and
@@ -1701,7 +1707,7 @@ fn any_renderable_ink() -> BoxedStrategy<Ink> {
     let color = (-0.2f32..1.2, part(), part(), part()).prop_map(|(r, g, b, a)| {
         Color::from_premul_f32(r * a, g * a, b * a, a, Color::BLACK.space)
     });
-    prop_oneof![
+    boxed_oneof![
         200 => color.clone().prop_map(Ink::Rgb),
         100 => (part(), part(), part(), part())
             .prop_map(|(c, m, y, k)| Ink::Cmyk(Cmyk::new(c, m, y, k))),
@@ -1712,17 +1718,15 @@ fn any_renderable_ink() -> BoxedStrategy<Ink> {
         }),
         2 => any_ink(),
     ]
-    .boxed()
 }
 
 fn any_renderable_radius() -> BoxedStrategy<Radius> {
-    prop_oneof![
+    boxed_oneof![
         Just(Radius::None),
         (0.0f32..40.0).prop_map(Radius::All),
         (0.0f32..30.0, 0.0f32..30.0, 0.0f32..30.0, 0.0f32..30.0)
             .prop_map(|(tl, tr, br, bl)| Radius::Each { tl, tr, br, bl }),
     ]
-    .boxed()
 }
 
 fn sorted_stops(stops: Vec<(f32, Ink)>) -> Vec<Stop> {
@@ -1744,15 +1748,14 @@ fn any_renderable_shadows() -> BoxedStrategy<Vec<Shadow>> {
             inset,
             ..Shadow::new(offset.0, offset.1, blur, color)
         });
-    prop_oneof![
+    boxed_oneof![
         3 => Just(Vec::new()),
         1 => prop::collection::vec(shadow, 1..3),
     ]
-    .boxed()
 }
 
 fn any_renderable_fill() -> BoxedStrategy<Fill> {
-    prop_oneof![
+    boxed_oneof![
         any_renderable_ink().prop_map(Fill::Color),
         any_pattern(any_side().boxed(), any_renderable_ink().boxed()),
         (
@@ -1792,7 +1795,6 @@ fn any_renderable_fill() -> BoxedStrategy<Fill> {
                 extend: Extend::Reflect,
             }),
     ]
-    .boxed()
 }
 
 fn any_renderable_dash() -> BoxedStrategy<Option<Dash>> {
@@ -1839,9 +1841,9 @@ fn any_renderable_tag() -> BoxedStrategy<Option<Tag>> {
         ..Tag::default()
     };
     let good = (
-        prop::option::of(prop_oneof![Just("Figure"), Just("H1"), Just("Artifact"),]),
+        prop::option::of(boxed_oneof![Just("Figure"), Just("H1"), Just("Artifact"),]),
         prop::option::of(Just("id-1")),
-        prop::option::of(prop_oneof![Just("Alt text"), Just("")]),
+        prop::option::of(boxed_oneof![Just("Alt text"), Just("")]),
         prop::option::of(Just("ta-IN")),
     )
         .prop_map(|(role, id, alt, lang)| Tag {
@@ -1850,11 +1852,11 @@ fn any_renderable_tag() -> BoxedStrategy<Option<Tag>> {
             alt: alt.map(String::from),
             lang: lang.map(String::from),
         });
-    prop::option::of(prop_oneof![60 => good, 1 => Just(bad)]).boxed()
+    prop::option::of(boxed_oneof![60 => good, 1 => Just(bad)]).boxed()
 }
 
 fn any_renderable_clip() -> BoxedStrategy<Option<ClipShape>> {
-    prop::option::of(prop_oneof![
+    prop::option::of(boxed_oneof![
         (
             any_sane_f32(),
             any_sane_f32(),
@@ -1885,7 +1887,7 @@ fn any_renderable_clip() -> BoxedStrategy<Option<ClipShape>> {
 }
 
 fn any_renderable_path() -> BoxedStrategy<PathData> {
-    prop_oneof![
+    boxed_oneof![
         prop::collection::vec((any_sane_f32(), any_sane_f32()), 2..6).prop_map(|points| {
             let mut builder = PathBuilder::new();
             for (index, (x, y)) in points.into_iter().enumerate() {
@@ -1906,11 +1908,10 @@ fn any_renderable_path() -> BoxedStrategy<PathData> {
         )
             .prop_map(|(x, y, x2, y2)| PathData::Svg(format!("M {x} {y} L {x2} {y2} Z"))),
     ]
-    .boxed()
 }
 
 fn any_renderable_step() -> BoxedStrategy<Step> {
-    let leaf = prop_oneof![
+    let leaf = boxed_oneof![
         (
             any_sane_f32(),
             any_sane_f32(),
@@ -1965,7 +1966,7 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
             any_side(),
             any_renderable_radius(),
             0.0f32..=1.0,
-            prop_oneof![
+            boxed_oneof![
                 Just(Fit::Fill),
                 Just(Fit::Contain),
                 Just(Fit::Cover),
@@ -1987,8 +1988,7 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
                     tag,
                 }
             ),
-    ]
-    .boxed();
+    ];
     leaf.prop_recursive(3, 24, 4, |inner| {
         (
             prop::collection::vec(inner, 0..4),
@@ -2026,7 +2026,7 @@ fn any_renderable_step() -> BoxedStrategy<Step> {
 #[test]
 fn any_drawing_builds_or_is_refused() {
     let valid = || prop::collection::vec(any_renderable_step(), 1..6);
-    let steps = prop_oneof![
+    let steps = boxed_oneof![
         1 => prop::collection::vec(any_step(), 0..6),
         2 => valid(),
         1 => (valid(), any_step(), any::<prop::sample::Index>()).prop_map(
