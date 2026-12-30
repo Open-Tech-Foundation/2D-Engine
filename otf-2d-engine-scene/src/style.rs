@@ -752,8 +752,9 @@ pub struct BoxShadow {
 
 impl BoxShadow {
     /// The smallest blur a renderer draws, as a standard deviation in device
-    /// pixels: about a box filter one pixel wide, which is what drawing an
-    /// unblurred shadow's edge antialiased amounts to.
+    /// pixels: about a box filter one pixel wide, so a blur too small to see
+    /// is as soft as an antialiased edge. A shadow with no blur at all is not
+    /// blurred ([`BoxShadow::is_sharp`]).
     pub const MIN_DEVICE_SIGMA: f64 = 0.29;
 
     /// An outer shadow of `rect` with `radii`, not moved, blurred or spread.
@@ -802,13 +803,27 @@ impl BoxShadow {
         self.blur * 0.5
     }
 
+    /// Whether the shadow is not blurred: it is then drawn as the path it is,
+    /// with the edges any path has, so one on whole pixels is hard (D-120).
+    #[inline]
+    pub fn is_sharp(&self) -> bool {
+        self.blur == 0.0
+    }
+
     /// The standard deviation a renderer blurs with under `transform`, in
-    /// local units: [`BoxShadow::sigma`], but never under
-    /// [`BoxShadow::MIN_DEVICE_SIGMA`] device pixels, measured at the
-    /// transform's mean scale. `None` when the transform has no inverse.
+    /// local units: zero for a shadow that [is not
+    /// blurred](BoxShadow::is_sharp), and otherwise [`BoxShadow::sigma`], but
+    /// never under [`BoxShadow::MIN_DEVICE_SIGMA`] device pixels, measured at
+    /// the transform's mean scale. `None` when the transform has no inverse.
     pub fn render_sigma(&self, transform: Affine) -> Option<f64> {
         let scale = transform.determinant().abs().sqrt();
-        (scale.is_finite() && scale > 0.0).then(|| self.sigma().max(Self::MIN_DEVICE_SIGMA / scale))
+        (scale.is_finite() && scale > 0.0).then(|| {
+            if self.is_sharp() {
+                0.0
+            } else {
+                self.sigma().max(Self::MIN_DEVICE_SIGMA / scale)
+            }
+        })
     }
 
     /// The box, with its radii clamped as CSS clamps overlapping corners.

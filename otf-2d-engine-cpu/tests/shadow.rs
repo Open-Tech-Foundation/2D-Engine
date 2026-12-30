@@ -18,7 +18,8 @@
 //!   rounded box: the engine with chords at the flattening tolerance, Chrome
 //!   with a clip whose edge along a large corner sits further out still. On
 //!   a 40-pixel corner under a dense shadow that is tens of codes; it is the
-//!   clip, not the shadow, so it is bounded separately.
+//!   clip, not the shadow, so it is bounded separately. A shadow with no
+//!   blur has such an edge of its own.
 
 mod support;
 mod svg_round_trip;
@@ -26,7 +27,7 @@ mod usvg_scene;
 
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
-use otf_2d_engine_geom::{Affine, CornerRadii, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{BoxShadow, EncodeError, Scene, SceneBuilder};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
@@ -201,6 +202,75 @@ fn cases() -> Vec<Case> {
             css(-6.0, 10.0, 9.0, 14.0, 0.8),
             (6, 56),
         ),
+        // No blur (D-120). Every pixel of a square one is Chrome's, with its
+        // edges on whole pixels or not. Along a curve the two antialias
+        // differently, each about 11 codes from the exact coverage on
+        // average, and everywhere else they are the same. The ellipses do not
+        // cross their box: resvg multiplies the two coverages there, which
+        // leaves a rim.
+        Case {
+            radii: 0.0.into(),
+            bounds: Bounds {
+                interior: 0,
+                edge: 0,
+            },
+            ..tailwind("sharp_offset", &[css(12.0, 9.0, 0.0, 0.0, 0.8)])
+        },
+        Case {
+            radii: 0.0.into(),
+            bounds: Bounds {
+                interior: 0,
+                edge: 0,
+            },
+            ..tailwind(
+                "sharp_spread",
+                &[
+                    Css {
+                        rgba: (200, 30, 40, 0.6),
+                        ..css(0.0, 0.0, 0.0, 7.0, 0.6)
+                    },
+                    css(-20.0, 14.0, 0.0, -5.0, 0.8),
+                ],
+            )
+        },
+        Case {
+            radii: 0.0.into(),
+            bounds: Bounds {
+                interior: 0,
+                edge: 0,
+            },
+            ..tailwind("sharp_inset", &[inset(css(6.0, -4.0, 0.0, 3.0, 0.8))])
+        },
+        Case {
+            radii: 0.0.into(),
+            bounds: Bounds {
+                interior: 0,
+                edge: 0,
+            },
+            ..tailwind("sharp_fraction", &[css(10.5, 6.25, 0.0, 0.0, 0.8)])
+        },
+        Case {
+            radii: 16.0.into(),
+            bounds: Bounds {
+                interior: 0,
+                edge: 60,
+            },
+            ..tailwind("sharp_round", &[css(10.0, 12.0, 0.0, 4.0, 0.8)])
+        },
+        ellipse(
+            "sharp_ellipse",
+            Rect::new(50.0, 60.0, 270.0, 120.0),
+            None,
+            css(4.0, 6.0, 0.0, 14.0, 0.8),
+            (0, 84),
+        ),
+        ellipse(
+            "sharp_ellipse_inset",
+            Rect::new(50.0, 60.0, 270.0, 120.0),
+            None,
+            inset(css(4.0, 3.0, 0.0, 8.0, 0.8)),
+            (0, 84),
+        ),
         Case {
             name: "zero_size",
             canvas: (256, 224),
@@ -237,11 +307,59 @@ fn ellipse(
     }
 }
 
+/// How far `(x, y)` is from the outline of a rounded rectangle: less than
+/// zero inside it. Exact for a circular corner, and near an elliptical one.
+fn outside(r: Rect, radii: CornerRadii, x: f64, y: f64) -> f64 {
+    let radii = radii.clamped_to(r);
+    let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+    let radius = match (x < cx, y < cy) {
+        (true, true) => radii.top_left,
+        (false, true) => radii.top_right,
+        (false, false) => radii.bottom_right,
+        (true, false) => radii.bottom_left,
+    };
+    let ex = (x - cx).abs() - r.width() / 2.0;
+    let ey = (y - cy).abs() - r.height() / 2.0;
+    let (qx, qy) = (ex + radius.x, ey + radius.y);
+    if radius.y > 0.0 && qx > 0.0 && qy > 0.0 {
+        let level = (qx / radius.x).hypot(qy / radius.y);
+        let slope = (qx / radius.x.powi(2)).hypot(qy / radius.y.powi(2));
+        return level * (level - 1.0) / slope;
+    }
+    ex.max(0.0).hypot(ey.max(0.0)) + ex.max(ey).min(0.0)
+}
+
 impl Case {
     /// Draws the box's shadows as CSS paints them: the first in the list
     /// on top, so last first.
     fn build(&self, sb: &mut SceneBuilder<'_>) -> Result<(), EncodeError> {
-        for shadow in self.shadows.iter().rev() {
+        for (item, color) in self.items() {
+            sb.box_shadow(&item, Affine::IDENTITY, color.into())?;
+        }
+        Ok(())
+    }
+
+    /// How far `(x, y)` is from the rounded box's outline: less than zero
+    /// inside it.
+    fn outside_box(&self, x: f64, y: f64) -> f64 {
+        outside(self.rect, self.radii, x, y)
+    }
+
+    /// Whether `(x, y)` is on an antialiased edge: the box's, or that of a
+    /// shadow with no blur, which has one of its own.
+    fn on_an_edge(&self, x: f64, y: f64) -> bool {
+        self.distance_to_box(x, y) <= 1.5
+            || self.items().any(|(shadow, _)| {
+                shadow.is_sharp()
+                    && shadow
+                        .shadow_shape()
+                        .is_some_and(|(rect, radii)| outside(rect, radii, x, y).abs() <= 1.5)
+            })
+    }
+
+    /// The shadows as the scene takes them, the last in CSS's list first.
+    fn items(&self) -> impl Iterator<Item = (BoxShadow, Color)> {
+        self.shadows.iter().rev().map(|shadow| {
             let (r, g, b, a) = shadow.rgba;
             let item = BoxShadow {
                 offset: Vec2::new(shadow.x, shadow.y),
@@ -250,32 +368,8 @@ impl Case {
                 inset: shadow.inset,
                 ..BoxShadow::new(self.rect, self.radii)
             };
-            let color = Color::from_srgb8(r, g, b, (a * 255.0).round() as u8);
-            sb.box_shadow(&item, Affine::IDENTITY, color.into())?;
-        }
-        Ok(())
-    }
-
-    /// How far `(x, y)` is from the rounded box's outline: less than zero
-    /// inside it. Exact for a circular corner, and near an elliptical one.
-    fn outside_box(&self, x: f64, y: f64) -> f64 {
-        let r = self.rect;
-        let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
-        let radius = match (x < cx, y < cy) {
-            (true, true) => self.radii.top_left,
-            (false, true) => self.radii.top_right,
-            (false, false) => self.radii.bottom_right,
-            (true, false) => self.radii.bottom_left,
-        };
-        let ex = (x - cx).abs() - r.width() / 2.0;
-        let ey = (y - cy).abs() - r.height() / 2.0;
-        let (qx, qy) = (ex + radius.x, ey + radius.y);
-        if radius.y > 0.0 && qx > 0.0 && qy > 0.0 {
-            let level = (qx / radius.x).hypot(qy / radius.y);
-            let slope = (qx / radius.x.powi(2)).hypot(qy / radius.y.powi(2));
-            return level * (level - 1.0) / slope;
-        }
-        ex.max(0.0).hypot(ey.max(0.0)) + ex.max(ey).min(0.0)
+            (item, Color::from_srgb8(r, g, b, (a * 255.0).round() as u8))
+        })
     }
 
     fn distance_to_box(&self, x: f64, y: f64) -> f64 {
@@ -333,7 +427,7 @@ fn shadows_match_chrome_in_alpha() {
                 let ours = pixmap.data()[((y * width + x) * 4 + 3) as usize];
                 let theirs = chrome.pixel(x, y)[3];
                 shown |= ours > 0;
-                let edge = case.distance_to_box(x as f64 + 0.5, y as f64 + 0.5) <= 1.5;
+                let edge = case.on_an_edge(x as f64 + 0.5, y as f64 + 0.5);
                 let bound = if edge {
                     case.bounds.edge
                 } else {
@@ -383,6 +477,93 @@ fn the_pipelines_agree_on_shadows() {
             .expect("render");
         support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
             .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+    }
+}
+
+/// A shadow with no blur on whole pixels: each pixel is the whole colour or
+/// none of it (D-120), in both pipelines, whichever way the transform faces.
+#[test]
+fn a_shadow_with_no_blur_has_a_hard_edge() {
+    let boxed = BoxShadow {
+        offset: Vec2::new(3.0, 2.0),
+        spread: 1.0,
+        ..BoxShadow::new(Rect::new(10.0, 8.0, 30.0, 20.0), 0.0)
+    };
+    // In local units: what an outer shadow covers, and an inset one.
+    let outer = |x: f64, y: f64| {
+        (12.0..34.0).contains(&x)
+            && (9.0..23.0).contains(&y)
+            && !((10.0..30.0).contains(&x) && (8.0..20.0).contains(&y))
+    };
+    let inner = |x: f64, y: f64| {
+        (10.0..30.0).contains(&x)
+            && (8.0..20.0).contains(&y)
+            && !((14.0..32.0).contains(&x) && (11.0..21.0).contains(&y))
+    };
+    let transforms = [
+        Affine::IDENTITY,
+        Affine::translate(Vec2::new(5.0, 7.0)),
+        Affine::scale(2.0),
+        // Mirrored, and turned a quarter.
+        Affine::new([-1.0, 0.0, 0.0, 1.0, 48.0, 0.0]),
+        Affine::new([0.0, 1.0, -1.0, 0.0, 48.0, 0.0]),
+    ];
+    for inset in [false, true] {
+        let shadow = BoxShadow { inset, ..boxed };
+        for transform in transforms {
+            let mut scene = Scene::new();
+            let mut sb = SceneBuilder::new(&mut scene);
+            let color = Color::from_srgb8(255, 0, 0, 255);
+            sb.box_shadow(&shadow, transform, color.into()).unwrap();
+            sb.finish().unwrap();
+            let mut pixmap = Pixmap::new(80, 60, PixelFormat::Rgba8Premul);
+            let mut params = RenderParams::new(80, 60);
+            params.base_color = Color::TRANSPARENT;
+            CpuRenderer::new()
+                .render(&scene, &mut pixmap.as_target(), &params)
+                .unwrap();
+            support::pipelines_agree(&scene, &params, PixelFormat::Rgba8Premul, pixmap.data())
+                .unwrap();
+            let back = transform.inverse().unwrap();
+            let mut covered = 0;
+            for (i, pixel) in pixmap.data().as_chunks::<4>().0.iter().enumerate() {
+                let at = Point::new((i % 80) as f64 + 0.5, (i / 80) as f64 + 0.5);
+                let p = back.transform_point(at);
+                let shown = if inset {
+                    inner(p.x, p.y)
+                } else {
+                    outer(p.x, p.y)
+                };
+                let want = if shown { [255, 0, 0, 255] } else { [0; 4] };
+                assert_eq!(*pixel, want, "{at:?}, inset {inset}, {transform:?}");
+                covered += usize::from(shown);
+            }
+            assert!(covered > 50);
+        }
+    }
+}
+
+/// Neither moved, spread nor blurred, a shadow is wholly behind its box, and
+/// an inset one wholly outside its hole: not even a rim shows.
+#[test]
+fn a_shadow_that_is_its_box_draws_nothing() {
+    for inset in [false, true] {
+        let shadow = BoxShadow {
+            inset,
+            ..BoxShadow::new(Rect::new(4.3, 5.7, 30.1, 21.9), 6.5)
+        };
+        let mut scene = Scene::new();
+        let mut sb = SceneBuilder::new(&mut scene);
+        sb.box_shadow(&shadow, Affine::rotate(0.1), Color::BLACK.into())
+            .unwrap();
+        sb.finish().unwrap();
+        let mut pixmap = Pixmap::new(40, 30, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(40, 30);
+        params.base_color = Color::TRANSPARENT;
+        CpuRenderer::new()
+            .render(&scene, &mut pixmap.as_target(), &params)
+            .unwrap();
+        assert!(pixmap.data().iter().all(|&byte| byte == 0), "inset {inset}");
     }
 }
 
@@ -560,6 +741,13 @@ fn shadow_goldens() {
         box_shadow_spread = "spread";
         box_shadow_large_blur = "large_blur";
         box_shadow_zero_size = "zero_size";
+        box_shadow_sharp_offset = "sharp_offset";
+        box_shadow_sharp_spread = "sharp_spread";
+        box_shadow_sharp_inset = "sharp_inset";
+        box_shadow_sharp_fraction = "sharp_fraction";
+        box_shadow_sharp_round = "sharp_round";
+        box_shadow_sharp_ellipse = "sharp_ellipse";
+        box_shadow_sharp_ellipse_inset = "sharp_ellipse_inset";
         box_shadow_ellipse_outer = "ellipse_outer";
         box_shadow_ellipse_spread = "ellipse_spread";
         box_shadow_ellipse_negative = "ellipse_negative";
@@ -617,7 +805,7 @@ fn the_shadow_mask_is_the_rendered_shadow() {
                     continue;
                 }
                 let (cx, cy) = (x as f64 + 0.5, y as f64 + 0.5);
-                if case.distance_to_box(cx, cy) <= 1.5 || case.inside_box(cx, cy) != css.inset {
+                if case.on_an_edge(cx, cy) || case.inside_box(cx, cy) != css.inset {
                     continue;
                 }
                 let density = f64::from(mask.alpha[(row * mask.width + column) as usize]);

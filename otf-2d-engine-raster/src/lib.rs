@@ -50,8 +50,8 @@ pub use mask::CoverageMask;
 pub use otf_fonts_core;
 pub use pixels::{PixelFormat, TargetError, TargetMut, encode_color, float_pixel};
 pub use segment::Segment;
-pub use shadow::{ShadowMask, ShadowShape, ShadowTables, shadow_mask};
-pub use strips::{Strip, StripKind, StripStats, Striper, Strips};
+pub use shadow::{ShadowMask, ShadowOutline, ShadowShape, ShadowTables, shadow_mask};
+pub use strips::{Strip, StripKind, StripStats, Striper, Strips, Winding};
 pub use stroke::{DashSpec, MAX_DASH_VERTICES, StrokeSpec};
 pub use threads::{ChunkTask, SerialPool, ThreadPool};
 

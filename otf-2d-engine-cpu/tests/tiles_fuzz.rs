@@ -230,7 +230,13 @@ fn shadow() -> BoxedStrategy<Op> {
             prop::array::uniform4(0.0..20.0f64),
             prop_oneof![Just(1.0), 0.0..3.0f64],
         ),
-        (-12.0..12.0f64, -12.0..12.0f64, 0.0..40.0f64, -10.0..10.0f64),
+        (
+            -12.0..12.0f64,
+            -12.0..12.0f64,
+            // No blur is drawn another way (D-120).
+            prop_oneof![1 => Just(0.0), 2 => 0.0..40.0f64],
+            -10.0..10.0f64,
+        ),
         any::<bool>(),
         transform(),
         any::<[u8; 4]>(),

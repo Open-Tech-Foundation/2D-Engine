@@ -14,10 +14,10 @@ use otf_2d_engine_raster::{
     Flattener, FloatSolid, GradientGeometry, GradientPaint, GradientStop, GroupComposite,
     ImageEdge, ImagePaint, ImageSource, MAX_LAYER_BYTES, MaskPixels, PatternCell, PatternPaint,
     Pipeline, PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
-    Segment, ShadowCast, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper, Strips, StrokeSpec,
-    SurfaceSize, TargetMut, cast_shadows, clip_layer, clip_segments, composite_group,
-    composite_layer, composite_layer_f32, decode_f32_in, decode_premul, encode_f32_in,
-    encode_f32_onto, mask_layer, render_gradient, render_gradient_f32, render_image,
+    Segment, ShadowCast, ShadowOutline, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper,
+    Strips, StrokeSpec, SurfaceSize, TargetMut, Winding, cast_shadows, clip_layer, clip_segments,
+    composite_group, composite_layer, composite_layer_f32, decode_f32_in, decode_premul,
+    encode_f32_in, encode_f32_onto, mask_layer, render_gradient, render_gradient_f32, render_image,
     render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
     render_solid_f32, render_solid_masked, render_solid_paint,
 };
@@ -732,7 +732,7 @@ impl CpuBackend {
                 resolved,
                 draw,
                 paint,
-                FillRule::NonZero,
+                Winding::NonZero,
                 clip,
                 target,
                 surface,
@@ -934,7 +934,7 @@ impl CpuBackend {
         }
 
         let geometry = match draw.kind {
-            ResolvedKind::Fill { rule, path } => Some((rule, Outline::Path(path), None)),
+            ResolvedKind::Fill { rule, path } => Some((rule.into(), Outline::Path(path), None)),
             // A stroke is a fill of its own outline, and the outline is
             // wound so that non-zero is the only rule that describes it:
             // the two sides of a bend overlap, and even-odd would punch
@@ -943,23 +943,19 @@ impl CpuBackend {
                 .scene()
                 .strokes()
                 .get(style.index() as usize)
-                .map(|desc| (FillRule::NonZero, Outline::Path(path), Some(desc))),
+                .map(|desc| (Winding::NonZero, Outline::Path(path), Some(desc))),
             // An image draw fills the image's own rectangle, so its edge
             // is antialiased by the same coverage as any other shape.
             ResolvedKind::Image { image, .. } => {
-                Some((FillRule::NonZero, Outline::Image(image), None))
+                Some((Winding::NonZero, Outline::Image(image), None))
             }
-            // An outer shadow fills its extent less its box: even-odd over
-            // the two, so the box's edge is antialiased like any other.
-            // An inset one fills its box.
-            ResolvedKind::Shadow { shadow } => resolved.scene().shadow(shadow).map(|shadow| {
-                let rule = if shadow.inset {
-                    FillRule::NonZero
-                } else {
-                    FillRule::EvenOdd
-                };
-                (rule, Outline::Shadow(shadow), None)
-            }),
+            // An outer shadow fills its extent less its box, so the box's
+            // edge is antialiased like any other, and an inset one fills its
+            // box. Without a blur, either fills the shadow itself (D-120).
+            ResolvedKind::Shadow { shadow } => resolved
+                .scene()
+                .shadow(shadow)
+                .map(|shadow| (ShadowOutline::rule(&shadow), Outline::Shadow(shadow), None)),
             _ => None,
         };
         let Some((rule, outline, stroke)) = geometry else {
@@ -1009,7 +1005,11 @@ impl CpuBackend {
         let paint = match (outline, paint) {
             (Outline::Shadow(shadow), DrawPaint::Solid(color)) => {
                 let color = if self.shape { Color::WHITE } else { color };
-                DrawPaint::Shadow { shadow, color }
+                if shadow.is_sharp() {
+                    DrawPaint::Solid(color)
+                } else {
+                    DrawPaint::Shadow { shadow, color }
+                }
             }
             (Outline::Shadow(_), _) => {
                 stats.draws_skipped += 1;
@@ -1064,7 +1064,7 @@ impl CpuBackend {
         resolved: &ResolvedScene<'_>,
         draw: &ResolvedDraw,
         paint: DrawPaint<'_>,
-        rule: FillRule,
+        rule: Winding,
         (cut, masked): (Rect, bool),
         target: &mut TargetMut<'_>,
         surface: SurfaceSize,
@@ -2080,102 +2080,6 @@ fn shadow_block(
         clamp((x1 + 1.0).ceil(), width),
         clamp((y1 + 1.0).ceil(), height),
     )
-}
-
-/// The circle's cubic handle length, as `PathBuilder::rounded_rect` draws a
-/// corner.
-const ARC_HANDLE: f64 = 0.552_284_749_830_793_4;
-
-/// A box shadow's outline in local space, on the stack: for an outer
-/// shadow its extent and its box (filled even-odd), for an inset one its
-/// box.
-struct ShadowOutline {
-    verbs: [u8; 16],
-    verb_len: usize,
-    points: [f64; 48],
-    point_len: usize,
-}
-
-impl ShadowOutline {
-    /// `None` when the transform has no inverse.
-    fn new(shadow: &BoxShadow, transform: Affine) -> Option<ShadowOutline> {
-        let sigma = shadow.render_sigma(transform)?;
-        let mut outline = ShadowOutline {
-            verbs: [0; 16],
-            verb_len: 0,
-            points: [0.0; 48],
-            point_len: 0,
-        };
-        if !shadow.inset {
-            let e = shadow.extent(sigma);
-            outline.verb(PathVerb::MoveTo, &[e.x0, e.y0]);
-            outline.verb(PathVerb::LineTo, &[e.x1, e.y0]);
-            outline.verb(PathVerb::LineTo, &[e.x1, e.y1]);
-            outline.verb(PathVerb::LineTo, &[e.x0, e.y1]);
-            outline.verb(PathVerb::ClosePath, &[]);
-        }
-        let (r, radii) = shadow.box_shape();
-        if r.width() > 0.0 && r.height() > 0.0 {
-            let k = ARC_HANDLE;
-            let (tl, tr, br, bl) = (
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            );
-            outline.verb(PathVerb::MoveTo, &[r.x0 + tl.x, r.y0]);
-            outline.verb(PathVerb::LineTo, &[r.x1 - tr.x, r.y0]);
-            if tr.y > 0.0 {
-                let (x, y) = (r.x1, r.y0);
-                outline.verb(
-                    PathVerb::CurveTo,
-                    &[x - tr.x + k * tr.x, y, x, y + tr.y - k * tr.y, x, y + tr.y],
-                );
-            }
-            outline.verb(PathVerb::LineTo, &[r.x1, r.y1 - br.y]);
-            if br.y > 0.0 {
-                let (x, y) = (r.x1, r.y1);
-                outline.verb(
-                    PathVerb::CurveTo,
-                    &[x, y - br.y + k * br.y, x - br.x + k * br.x, y, x - br.x, y],
-                );
-            }
-            outline.verb(PathVerb::LineTo, &[r.x0 + bl.x, r.y1]);
-            if bl.y > 0.0 {
-                let (x, y) = (r.x0, r.y1);
-                outline.verb(
-                    PathVerb::CurveTo,
-                    &[x + bl.x - k * bl.x, y, x, y - bl.y + k * bl.y, x, y - bl.y],
-                );
-            }
-            outline.verb(PathVerb::LineTo, &[r.x0, r.y0 + tl.y]);
-            if tl.y > 0.0 {
-                let (x, y) = (r.x0, r.y0);
-                outline.verb(
-                    PathVerb::CurveTo,
-                    &[x, y + tl.y - k * tl.y, x + tl.x - k * tl.x, y, x + tl.x, y],
-                );
-            }
-            outline.verb(PathVerb::ClosePath, &[]);
-        }
-        Some(outline)
-    }
-
-    fn verb(&mut self, verb: PathVerb, coordinates: &[f64]) {
-        self.verbs[self.verb_len] = verb as u8;
-        self.verb_len += 1;
-        self.points[self.point_len..self.point_len + coordinates.len()]
-            .copy_from_slice(coordinates);
-        self.point_len += coordinates.len();
-    }
-
-    fn verbs(&self) -> &[u8] {
-        &self.verbs[..self.verb_len]
-    }
-
-    fn points(&self) -> &[f64] {
-        &self.points[..self.point_len]
-    }
 }
 
 /// The verbs of a closed four-sided outline.

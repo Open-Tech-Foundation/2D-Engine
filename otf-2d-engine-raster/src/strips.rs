@@ -209,6 +209,30 @@ impl<'a> Strips<'a> {
     }
 }
 
+/// Which winding numbers are inside: the scene's two fill rules, and one the
+/// scene does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Winding {
+    /// Any but zero.
+    NonZero,
+    /// The odd ones.
+    EvenOdd,
+    /// Above zero: with one outline wound up and another down, what is in
+    /// the first and not in the second, exact in every pixel both edges
+    /// cross (D-120). Up is counter-clockwise on a surface whose y runs down.
+    Positive,
+}
+
+impl From<FillRule> for Winding {
+    #[inline]
+    fn from(rule: FillRule) -> Winding {
+        match rule {
+            FillRule::NonZero => Winding::NonZero,
+            FillRule::EvenOdd => Winding::EvenOdd,
+        }
+    }
+}
+
 /// Reusable stage 5 workspace.
 ///
 /// Held across frames so a steady-state pass allocates nothing (I-9).
@@ -411,7 +435,8 @@ impl Striper {
     }
 
     /// Generates strips for one draw's binned segments.
-    pub fn generate<'a>(&'a mut self, bins: &TileBins<'_>, rule: FillRule) -> Strips<'a> {
+    pub fn generate<'a>(&'a mut self, bins: &TileBins<'_>, rule: impl Into<Winding>) -> Strips<'a> {
+        let rule = rule.into();
         self.strips.clear();
         self.alphas.clear();
         self.stats = StripStats::default();
@@ -459,7 +484,7 @@ impl Striper {
         band_tiles: &[crate::binning::TileEntry],
         band: u32,
         rows: u16,
-        rule: FillRule,
+        rule: Winding,
         tile_width: u32,
         surface: SurfaceSize,
     ) {
@@ -508,7 +533,7 @@ impl Striper {
     /// accumulate — this is where a solid interior costs nothing. The sum is
     /// a whole winding number, which `rule` still decides: winding 2 is
     /// inside under non-zero and outside under even-odd.
-    fn gap(&mut self, band: u32, rows: u16, rule: FillRule, x0: u32, x1: u32) {
+    fn gap(&mut self, band: u32, rows: u16, rule: Winding, x0: u32, x1: u32) {
         if x1 <= x0 {
             return;
         }
@@ -516,14 +541,21 @@ impl Striper {
         // The rule is chosen once per span, not per row: this is the path
         // every solid interior takes.
         match rule {
-            FillRule::NonZero => {
+            Winding::NonZero => {
                 for row in 0..rows as usize {
                     let alpha = quantize(coverage_non_zero(self.running[row]));
                     self.column[row] = alpha;
                     any |= alpha != 0;
                 }
             }
-            FillRule::EvenOdd => {
+            Winding::Positive => {
+                for row in 0..rows as usize {
+                    let alpha = quantize(self.running[row]);
+                    self.column[row] = alpha;
+                    any |= alpha != 0;
+                }
+            }
+            Winding::EvenOdd => {
                 for row in 0..rows as usize {
                     let alpha = quantize(coverage_even_odd(self.running[row]));
                     self.column[row] = alpha;
@@ -554,7 +586,7 @@ impl Striper {
         run: &[crate::binning::TileEntry],
         band_top: f32,
         rows: u16,
-        rule: FillRule,
+        rule: Winding,
         x_lo: u32,
         x_hi: u32,
         band: u32,
@@ -723,10 +755,13 @@ fn coverage_even_odd(area: f32) -> f32 {
 }
 
 #[inline]
-fn to_alpha_with(area: f32, rule: FillRule) -> u8 {
+fn to_alpha_with(area: f32, rule: Winding) -> u8 {
     let coverage = match rule {
-        FillRule::NonZero => coverage_non_zero(area),
-        FillRule::EvenOdd => coverage_even_odd(area),
+        Winding::NonZero => coverage_non_zero(area),
+        Winding::EvenOdd => coverage_even_odd(area),
+        // `quantize` takes less than none for none, and more than all for
+        // all.
+        Winding::Positive => area,
     };
     quantize(coverage)
 }

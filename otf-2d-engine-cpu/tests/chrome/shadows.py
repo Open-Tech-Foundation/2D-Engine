@@ -41,6 +41,16 @@ CASES = {
     "ellipse_corners": (320, 200, 60, 50, 180, 90,
                         "90px 20px 60px 0 / 30px 50px 12px 40px",
                         "-6px 10px 9px 14px rgb(0 0 0 / 0.8)"),
+    # No blur (D-120): hard on whole pixels, antialiased elsewhere.
+    "sharp_offset": (256, 224, 80, 56, 96, 64, "0", "12px 9px 0 0 rgb(0 0 0 / 0.8)"),
+    "sharp_spread": (256, 224, 80, 56, 96, 64, "0",
+                     "0 0 0 7px rgb(200 30 40 / 0.6), -20px 14px 0 -5px rgb(0 0 0 / 0.8)"),
+    "sharp_inset": (256, 224, 80, 56, 96, 64, "0", "inset 6px -4px 0 3px rgb(0 0 0 / 0.8)"),
+    "sharp_fraction": (256, 224, 80, 56, 96, 64, "0", "10.5px 6.25px 0 0 rgb(0 0 0 / 0.8)"),
+    "sharp_round": (256, 224, 80, 56, 96, 64, "16px", "10px 12px 0 4px rgb(0 0 0 / 0.8)"),
+    "sharp_ellipse": (320, 200, 50, 60, 220, 60, "50%", "4px 6px 0 14px rgb(0 0 0 / 0.8)"),
+    "sharp_ellipse_inset": (320, 200, 50, 60, 220, 60, "50%",
+                            "inset 4px 3px 0 8px rgb(0 0 0 / 0.8)"),
     "zero_size": (256, 224, 128, 112, 0, 0, "0", "0 0 12px 10px rgb(0 0 0 / 0.8)"),
 }
 
