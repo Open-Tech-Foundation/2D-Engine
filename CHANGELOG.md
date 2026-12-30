@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Clippy passes with Rust 1.101, whose `unnecessary_lazy_evaluations` lint
+  failed CI. Nothing draws differently.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

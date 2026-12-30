@@ -1356,7 +1356,7 @@ pub fn clip_segment(segment: Segment, x0: f32, y0: f32, x1: f32, y1: f32, out: &
     let (left, right) = (x0 as f64, x1 as f64);
     let dx = end.0 - start.0;
     let crossing =
-        |side: f64| ((start.0 - side) * (end.0 - side) < 0.0).then(|| (side - start.0) / dx);
+        |side: f64| ((start.0 - side) * (end.0 - side) < 0.0).then_some((side - start.0) / dx);
     let mut cuts = [crossing(left), crossing(right)];
     if let [Some(a), Some(b)] = cuts
         && b < a
