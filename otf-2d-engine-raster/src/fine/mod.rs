@@ -120,6 +120,9 @@ pub struct ShadowPaint<'a> {
     inverse: otf_2d_engine_geom::Affine,
     /// The density's factors, tabulated, when the transform allows it.
     grid: Option<crate::shadow::ShadowGrid<'a>>,
+    /// Else, for the `u8` pipeline, the density at every few pixels.
+    lattice: Option<crate::shadow::ShadowLattice<'a>>,
+    float: bool,
     /// The colour as a solid paint's levels, for the `u8` pipeline.
     levels: [u32; 4],
     /// The colour premultiplied, extended sRGB, for the `f32` pipeline.
@@ -144,22 +147,37 @@ impl ShadowPaint<'static> {
             transform,
             inverse,
             grid: None,
+            lattice: None,
+            float: format.is_float(),
             levels: SolidPaint::new(color, format, tables).levels,
             color: tables.space().premul(color),
         })
     }
 
     /// The same paint with its density tabulated over pixels `x0..x1` ×
-    /// `y0..y1` into `scratch`, when the transform is axis-aligned: a pixel
-    /// then costs one multiply-add per slice of the shape. Every pixel the
-    /// draw covers must be in the block; one outside is evaluated directly.
+    /// `y0..y1` into `scratch`. When the transform is axis-aligned, a pixel
+    /// then costs one multiply-add per slice of the shape. Under any other, a
+    /// large enough blur is evaluated every few pixels, for an 8-bit target,
+    /// and interpolated where that surely gives the same level (D-126). Every
+    /// pixel the draw covers should be in the block; one outside is evaluated
+    /// directly.
     pub fn tabulated<'a>(
         self,
         block: (u32, u32, u32, u32),
         scratch: &'a mut crate::shadow::ShadowTables,
     ) -> ShadowPaint<'a> {
-        let grid = self.shape.grid(self.transform, block, scratch);
-        ShadowPaint { grid, ..self }
+        let [_, b, c, ..] = self.transform.as_coefficients();
+        let unturned = b == 0.0 && c == 0.0;
+        if unturned {
+            let grid = self.shape.grid(self.transform, block, scratch);
+            return ShadowPaint { grid, ..self };
+        }
+        let lattice = if self.float {
+            None
+        } else {
+            self.shape.lattice(self.inverse, block, scratch)
+        };
+        ShadowPaint { lattice, ..self }
     }
 }
 
@@ -182,15 +200,36 @@ impl ShadowPaint<'_> {
     }
 }
 
-impl PixelSource for ShadowPaint<'_> {
+impl ShadowPaint<'_> {
+    /// The density at pixel `(x, y)` as a level, given the lattice's.
     #[inline]
-    fn levels_at(&self, x: u32, y: u32, _: &FineTables) -> Option<[u32; 4]> {
-        let factor = quantize(self.density_at(x, y) as f32);
+    fn factor_near(&self, density: f64, error: f64, x: u32, y: u32) -> u32 {
+        // Rounding to a level keeps order, so when both ends of where the
+        // density can be give one level, it is the density's.
+        let level = |density: f64| quantize(density.clamp(0.0, 1.0) as f32);
+        let (low, high) = (level(density - error), level(density + error));
+        if low == high {
+            low
+        } else {
+            quantize(self.density_at(x, y) as f32)
+        }
+    }
+
+    /// The colour at density level `factor`.
+    #[inline]
+    fn levels_of(&self, factor: u32) -> Option<[u32; 4]> {
         if factor == 0 {
             return None;
         }
         let levels = self.levels.map(|level| scale(level, factor));
         (levels[3] != 0).then_some(levels)
+    }
+}
+
+impl PixelSource for ShadowPaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, _: &FineTables) -> Option<[u32; 4]> {
+        self.levels_of(quantize(self.density_at(x, y) as f32))
     }
 
     #[inline]
@@ -202,6 +241,18 @@ impl PixelSource for ShadowPaint<'_> {
         levels: &mut Levels,
         tables: &FineTables,
     ) -> Painted {
+        if let Some(lattice) = &self.lattice {
+            let mut densities = [0.0; run::RUN];
+            if let Some(densities) = densities.get_mut(..pixels.len())
+                && lattice.densities(x, y, densities)
+            {
+                for (at, &density) in densities.iter().enumerate() {
+                    let factor = self.factor_near(density, lattice.error(), x + at as u32, y);
+                    levels.set(at, self.levels_of(factor));
+                }
+                return Painted::Levels;
+            }
+        }
         let tabled = self.grid.and_then(|grid| {
             let inset = self.shape.is_inset();
             shadow_run(&grid, inset, self.levels, (x, y), pixels.len(), levels)

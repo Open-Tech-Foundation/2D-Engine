@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needs, not its clip's or the whole surface's (D-125). Ten small labels with a
   text shadow on a 1200 × 630 picture draw in 0.6 ms instead of about 50. No
   pixel changes.
+- Rotated and skewed box shadows with a blur of 18 device pixels or more draw
+  faster on 8-bit targets (D-126): at a blur of 60, twice as fast with square
+  corners and five times with rounded ones. No pixel changes.
 
 ### Removed
 

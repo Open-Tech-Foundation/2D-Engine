@@ -2227,7 +2227,16 @@ fn paint_strips(
             let paint = ShadowPaint::new(&shadow, transform, color, target.format(), tables);
             let surface = strips.surface();
             match paint.map(|paint| {
-                let block = shadow_block(&shadow, transform, surface.width, surface.height);
+                let (x0, y0, x1, y1) =
+                    shadow_block(&shadow, transform, surface.width, surface.height);
+                // Only what the target shows of it is drawn.
+                let (x, y) = target.origin().unwrap_or((0, 0));
+                let block = (
+                    x0.max(x.max(0) as u32),
+                    y0.max(y.max(0) as u32),
+                    x1.min(x.saturating_add_unsigned(target.width()).max(0) as u32),
+                    y1.min(y.saturating_add_unsigned(target.height()).max(0) as u32),
+                );
                 paint.tabulated(block, shadows)
             }) {
                 Some(paint) if float => {
