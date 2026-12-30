@@ -15,8 +15,8 @@
 </div>
 
 > Renders an `otf-2d-engine-scene` into an 8-bit or float pixmap with
-> analytic anti-aliasing, blending in linear light. Scalar and SIMD kernels
-> give bit-identical output, it never spawns a thread of its own, and after
+> analytic anti-aliasing, blending in linear light. The pixels are
+> the same on every processor, it never spawns a thread of its own, and after
 > the first frame it allocates nothing.
 
 ## Use it
@@ -66,6 +66,19 @@ assert_eq!(stats.draws_resolved, 2);
 - An `f32` pipeline for Display P3 and Rec.2020 colours, chosen per render
 - Optional threads from a pool the caller supplies, and a glyph cache within
   a byte budget (`CacheBudgets`)
+
+## Supported processors
+
+- **x86:** x86-64-v3, which includes AVX2: Intel Core from 2013 (Haswell) and
+  AMD from 2015 (Excavator, and every Ryzen).
+- **ARM:** any 64-bit ARM processor.
+
+Nothing checks for this when a program runs. On x86, build yours with
+`-C target-cpu=x86-64-v3` (in `RUSTFLAGS`, or `build.rustflags` in Cargo's
+configuration): the pixel loops are plain Rust that the compiler vectorizes for
+the processor you name, and without it gradients and soft shadows take about
+twice as long. The pixels are the same either way. In a virtual machine, use
+the host's processor type, since others can hide AVX2.
 
 ## Status
 

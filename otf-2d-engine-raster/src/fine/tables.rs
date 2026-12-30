@@ -5,10 +5,8 @@
 //! context, and checking in four thousand generated literals would put the
 //! definition somewhere no test can see it.
 //!
-//! Every entry is `u32` even where a `u8` would fit. That is deliberate: the
-//! SIMD kernel reads these tables with 32-bit gathers, and a second `u8` copy
-//! for the scalar path would be a second thing to keep in step — the two paths
-//! must read the *same* bytes for bit-identity to be structural.
+//! Every entry is `u32` even where a `u8` would fit: a level is worked with as
+//! a `u32`, and one table for every loop leaves nothing to keep in step.
 
 use alloc::boxed::Box;
 
@@ -39,8 +37,7 @@ pub struct FineTables {
     /// Packed rather than one `u32` per level because this is the table the
     /// inner loop hits hardest, and at one word per level it is 16 KiB — which
     /// it loses from L1 to the megabytes of destination pixels streaming past
-    /// it. Packed it is 4 KiB and stays resident, which on a Skylake-class
-    /// core is the difference between a gather costing five cycles and twenty.
+    /// it. Packed it is 4 KiB and stays resident.
     encode: Box<[u32; ENCODE_WORDS]>,
     /// Where these tables blend (D-100). In [`BlendSpace::Srgb`] a level is
     /// the encoded value itself: decode and encode scale, as alpha does.
@@ -125,14 +122,6 @@ impl FineTables {
     pub fn encode_alpha(&self, level: u32) -> u8 {
         let level = level.min(LINEAR_SCALE);
         (((level * 255) + (LINEAR_SCALE / 2)) >> LINEAR_SHIFT) as u8
-    }
-
-    /// The raw tables, for the SIMD kernel's gathers. Compiled only where
-    /// that kernel is.
-    #[cfg(target_arch = "x86_64")]
-    #[inline]
-    pub(crate) fn raw(&self) -> (&[u32; 256], &[u32; 256], &[u32; ENCODE_WORDS]) {
-        (&self.decode, &self.alpha, &self.encode)
     }
 }
 

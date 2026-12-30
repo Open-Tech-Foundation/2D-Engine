@@ -87,14 +87,24 @@ check T2.2 'no supersampling path; antialiasing is analytic' \
     '\b(supersampl|super_sampl|msaa|ssaa|SampleGrid)' \
     "${RASTER[@]}"
 
-# docs/00-rules.md I-5 / T2.4 — the scalar and SIMD paths must be bit-identical.
-# Fused multiply-add and reciprocal estimates are the two things that silently
-# make one path disagree with the other: FMA keeps an intermediate at higher
-# precision than the scalar mul-then-add, and rcp/rsqrt are approximations
-# whose results are not even specified exactly.
-check I-5 'no FMA or reciprocal estimates; they break scalar/SIMD bit-identity' \
-    '(_mm[0-9_]*_fm(add|sub)|_mm[0-9_]*_r(cp|sqrt)_(ps|ss)|\bmul_add\b|\bto_int_unchecked\b)' \
+# docs/00-rules.md I-5 — output does not depend on the processor a program is
+# built for. A fused multiply-add keeps an intermediate at higher precision
+# than a multiply and an add, so it would.
+check I-5 'no FMA; its result differs from a multiply and an add' \
+    '\bmul_add\b' \
     "${RASTER[@]}"
+
+# Code Policy §3-4 / D-124 — no intrinsics, no `#[target_feature]`, no
+# processor check, and no unsafe code in a shipped crate.
+check D-124 'no processor intrinsics or checks; write loops the compiler vectorizes' \
+    '(\b(core|std)::arch\b|target_feature|is_[a-z0-9_]+_feature_detected|\bcore::simd\b)' \
+    "${ALL_SRC[@]}"
+for src in "${ALL_SRC[@]}"; do
+    if ! grep -q '^#!\[forbid(unsafe_code)\]' "$src/lib.rs"; then
+        printf '%sD-124 violated%s — %s/lib.rs must forbid unsafe code\n' "$RED" "$OFF" "$src"
+        status=1
+    fi
+done
 
 # Doc 01 §4 / T3.2 — strokes are offset curves, never thick polylines.
 check T3.2 'strokes are expanded as offset curves, not polylines' \

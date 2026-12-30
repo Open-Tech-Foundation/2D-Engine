@@ -118,7 +118,7 @@ Analytic AA via signed-area accumulation. Alpha strips + solid runs.
 Reference implementation. Correctness over speed.
 
 ### T2.4 Stage 6 — fine raster, SIMD
-One target: NEON on aarch64, AVX2 or SSE4.2 on x86-64 (Q-02). Runtime dispatch.
+One target: NEON on aarch64, AVX2 or SSE4.2 on x86-64 (Q-02). Runtime dispatch. *(Superseded by D-124: one plain loop, vectorized by the compiler.)*
 
 **Done when (T2.3 + T2.4 jointly)**
 - SIMD output is **bit-identical** to scalar across the full golden corpus
@@ -619,6 +619,7 @@ Settled. Do not relitigate; if a task appears to require violating one, **stop a
 | D-121 | A glyph run records its letter spacing: `TextRun::letter_spacing`, an `Option<f32>` in the run's space, read back by `GlyphRunView::letter_spacing`. It is what the producer added after each cluster beyond advance and kerning, already in the positions, so no renderer reads it and pixels do not depend on it. `None` is "not said", apart from `Some(0.0)`, "none". The record grows from 64 to 72 bytes and the stored format is version 10; older bytes are refused with `UnsupportedVersion` and never migrated | A scene had where glyphs are and not why, so the PDF writer shaped every run again to tell spacing from kerning (its D66), and could not always. The two kinds of nothing are kept apart because a reader may skip that work only when told there is none, and producers fill the field in at their own pace. Stored bytes are a cache a producer can always make again. An old scene read as "not said" would be sound for this field, but not for D-119's radii in the same version, and one rule is simpler than two. `-draw` says zero: its text boxes have no letter spacing |
 | D-122 | Arithmetic in the loops of D-116 and D-117 that runs once per pixel wraps by name (`wrapping_mul`, `wrapping_add`, …), with debug assertions that it never does | Overflow checks are the consumer's setting, and Web-Browser builds with `overflow-checks = true`. A check on each pixel kept the loops from vectorizing: gradients took 25 to 28 ms there against 9 to 13 without checks, and opacity 43 against 12. The results are the same bytes |
 | D-123 | `otf-fonts-core`, `-shape` and `-layout` move to 0.12. The CPU text renderer tells a font by the address and length of its bytes (`std::ptr::eq`), where it compared `Arc`s | `Font::data` is a slice in 0.12, since a font may be compiled into the program. A face still keeps a clone of its font, so its bytes cannot be freed and their address used by another |
+| D-124 | The AVX2 kernels, the processor check and the `Simd` type are gone, as the organisation's Code Policy requires. Stage 6 has one implementation of each loop, in safe Rust the compiler vectorizes, and every published crate has `#![forbid(unsafe_code)]`. The supported processors are x86-64-v3 and 64-bit ARM, stated in each README and crate's documentation; whoever builds the program sets `-C target-cpu`, not the library. `RenderParams::simd`, `RenderStats::simd`, `Capabilities::simd`, `FineStats::simd` and the `simd` argument of `-raster`'s functions go with it. I-5 now says that output does not depend on the processor a program is built for, and CI runs the tests built for the baseline and for x86-64-v3. `tsr bench` builds for x86-64-v3. Supersedes Q-02, the dispatch in T2.4 and D-116's second compilation | The policy: correctness and safety before speed, modern systems only. No pixel changes. Built for x86-64-v3, the loops are as fast as the kernels were, and fills with solid colour and text up to a fifth faster, since the gathers they used are slower than single lookups (D-116). Built for the x86-64 baseline, as Cargo does by default, gradients and soft shadows take up to 2.4 times as long as 0.8.0 took on a processor with AVX2. The test-only `-testing` crate, which is not published, still implements `GlobalAlloc` to count allocations |
 
 ---
 
@@ -629,7 +630,7 @@ Human decisions. **Stop and ask** if a task requires one that is unresolved.
 | # | Question | Blocks |
 |---|---|---|
 | Q-01 | Tile strip height and wide-tile width | T2.1 — start 4/256, must remain parameters |
-| ~~Q-02~~ | ~~x86-64 SIMD baseline: SSE4.2 or AVX2~~ | **Closed:** AVX2, runtime-dispatched, with the T2.3 scalar path as the fallback. T2.4 asks for one target; I-5 makes every extra SIMD path an extra bit-identity obligation. SSE4.2 may be added in M8 |
+| ~~Q-02~~ | ~~x86-64 SIMD baseline: SSE4.2 or AVX2~~ | **Closed:** AVX2, runtime-dispatched, with the T2.3 scalar path as the fallback. T2.4 asks for one target; I-5 makes every extra SIMD path an extra bit-identity obligation. SSE4.2 may be added in M8. **Superseded** by the organisation's Code Policy (D-124): x86-64-v3 is required, and nothing is dispatched |
 | ~~Q-03~~ | ~~`skrifa` or own font parsing~~ | **Closed:** `skrifa`, through `otf-fonts-core` (D-59) |
 | Q-04 | Vertical subpixel glyph buckets | T4.3 — 4× cache cost, measure first |
 | ~~Q-05~~ | ~~Which consumer supplies scene traces~~ | **Closed:** `Web-App-Framework`. Confirm the recording harness lands during M4 |

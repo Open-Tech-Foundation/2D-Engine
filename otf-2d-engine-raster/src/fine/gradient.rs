@@ -29,14 +29,7 @@
 //! each, then the colour, where neighbours that fall between the same two
 //! stops share the search and the stops' difference, then the bytes. Every
 //! pixel still gets exactly the arithmetic [`GradientPaint::levels_at`] does,
-//! in the same order, so it holds the same byte. The loops are compiled for
-//! the baseline and for AVX2 from one source (see [`super::run`]), so I-5's
-//! bit-identity holds by construction.
-
-#![allow(
-    unsafe_code,
-    reason = "calls the AVX2 build of a loop after runtime detection"
-)]
+//! in the same order, so it holds the same byte. See [`super::run`].
 
 use alloc::vec::Vec;
 
@@ -46,7 +39,7 @@ use otf_2d_engine_scene::Extend;
 
 use super::run::{Levels, Painted, RUN, whole};
 use super::tables::byte_level;
-use super::{FineTables, LINEAR_SCALE, Simd, scale};
+use super::{FineTables, LINEAR_SCALE, scale};
 use crate::math::{floor, sqrt};
 use crate::pixels::{PixelFormat, quantize};
 
@@ -420,7 +413,6 @@ impl<'a> GradientPaint<'a> {
         full: bool,
         levels: &mut Levels,
         tables: &FineTables,
-        simd: Simd,
     ) -> Painted {
         // One colour along the row: the last stop's everywhere, or a gradient
         // that runs straight down.
@@ -436,37 +428,6 @@ impl<'a> GradientPaint<'a> {
             levels.fill(pixels.len(), color);
             return Painted::Levels;
         }
-        #[cfg(target_arch = "x86_64")]
-        if simd == Simd::Avx2 {
-            // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-            return unsafe { self.run_avx2(at, pixels, full, levels, tables) };
-        }
-        let _ = simd;
-        self.run_body(at, pixels, full, levels, tables)
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2")]
-    fn run_avx2(
-        &self,
-        at: (u32, u32),
-        pixels: &mut [[u8; 4]],
-        full: bool,
-        levels: &mut Levels,
-        tables: &FineTables,
-    ) -> Painted {
-        self.run_body(at, pixels, full, levels, tables)
-    }
-
-    #[inline(always)]
-    fn run_body(
-        &self,
-        at: (u32, u32),
-        pixels: &mut [[u8; 4]],
-        full: bool,
-        levels: &mut Levels,
-        tables: &FineTables,
-    ) -> Painted {
         // A whole run, which most are, gets loops of a length known when they
         // are compiled.
         debug_assert!(pixels.len() <= RUN);
@@ -913,35 +874,29 @@ mod tests {
         let mut painted = 0;
         for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
             let tables = FineTables::for_space(space);
-            for simd in [Simd::Scalar, Simd::Avx2] {
-                if !simd.is_available() {
-                    continue;
-                }
-                // Whole runs, short ones, and one that starts off a block.
-                for (y, len) in (0..9u32).zip([64, 64, 63, 1, 7, 8, 9, 33, 64]) {
-                    for full in [false, true] {
-                        for x in (y..160).step_by(len) {
-                            let mut pixels = vec![[9u8; 4]; len];
-                            let mut levels = Levels::new();
-                            let how =
-                                paint.run((x, y), &mut pixels, full, &mut levels, &tables, simd);
-                            assert!(full || how != Painted::Stored);
-                            for (i, pixel) in pixels.iter().enumerate() {
-                                let one = paint.levels_at(x + i as u32, y, &tables);
-                                painted += usize::from(one.is_some());
-                                let at = format!("{what} {space:?} {simd:?} ({x}, {y}) + {i}");
-                                match how {
-                                    Painted::Nothing => assert_eq!(one, None, "{at}"),
-                                    Painted::Levels => {
-                                        let run = levels.0.each_ref().map(|c| c[i]);
-                                        assert_eq!(run, one.unwrap_or([0; 4]), "{at}");
-                                    }
-                                    Painted::Stored => {
-                                        let [r, g, b, a] = one.expect("stored, so painted");
-                                        assert_eq!(a, LINEAR_SCALE, "{at}");
-                                        let rgb = [r, g, b].map(|v| tables.encode(v));
-                                        assert_eq!(*pixel, [rgb[0], rgb[1], rgb[2], 255], "{at}");
-                                    }
+            // Whole runs, short ones, and one that starts off a block.
+            for (y, len) in (0..9u32).zip([64, 64, 63, 1, 7, 8, 9, 33, 64]) {
+                for full in [false, true] {
+                    for x in (y..160).step_by(len) {
+                        let mut pixels = vec![[9u8; 4]; len];
+                        let mut levels = Levels::new();
+                        let how = paint.run((x, y), &mut pixels, full, &mut levels, &tables);
+                        assert!(full || how != Painted::Stored);
+                        for (i, pixel) in pixels.iter().enumerate() {
+                            let one = paint.levels_at(x + i as u32, y, &tables);
+                            painted += usize::from(one.is_some());
+                            let at = format!("{what} {space:?} ({x}, {y}) + {i}");
+                            match how {
+                                Painted::Nothing => assert_eq!(one, None, "{at}"),
+                                Painted::Levels => {
+                                    let run = levels.0.each_ref().map(|c| c[i]);
+                                    assert_eq!(run, one.unwrap_or([0; 4]), "{at}");
+                                }
+                                Painted::Stored => {
+                                    let [r, g, b, a] = one.expect("stored, so painted");
+                                    assert_eq!(a, LINEAR_SCALE, "{at}");
+                                    let rgb = [r, g, b].map(|v| tables.encode(v));
+                                    assert_eq!(*pixel, [rgb[0], rgb[1], rgb[2], 255], "{at}");
                                 }
                             }
                         }

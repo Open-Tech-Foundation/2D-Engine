@@ -25,6 +25,16 @@ jobs:
       - run: tsr test
       - run: tsr test:doc
 
+  test-v3:
+    name: test (x86-64-v3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr test:v3
+
   lint:
     name: fmt, clippy, invariants, readmes and publish order
     runs-on: ubuntu-latest

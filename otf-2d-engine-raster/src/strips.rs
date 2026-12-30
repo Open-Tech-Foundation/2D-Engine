@@ -288,8 +288,8 @@ impl Striper {
     /// Builds a single band containing one per-pixel span of the given
     /// coverage.
     ///
-    /// Stage 6 is the one place where a scalar and a SIMD kernel must agree
-    /// bit for bit, and proving that needs every combination of coverage and
+    /// Stage 6 blends runs of pixels at once and must agree bit for bit with
+    /// the blend of one, and proving that needs every combination of coverage and
     /// destination byte — not just the ones a picture happens to contain.
     /// This is how a test hands stage 6 a chosen coverage run.
     ///

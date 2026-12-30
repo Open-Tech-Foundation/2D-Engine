@@ -10,7 +10,7 @@ mod support;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, RenderStats};
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
-use otf_2d_engine_raster::{Simd, ThreadPool};
+use otf_2d_engine_raster::ThreadPool;
 use otf_2d_engine_scene::{ColorStop, Extend, FillRule, Paint, Scene, SceneBuilder, StrokeStyle};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -46,7 +46,6 @@ impl Render {
 
 fn render_with(
     threads: Option<&dyn ThreadPool>,
-    simd: Simd,
     build: impl FnOnce(&mut SceneBuilder<'_>),
 ) -> Render {
     let mut scene = Scene::new();
@@ -59,7 +58,6 @@ fn render_with(
     let mut params = RenderParams::new(SIZE, SIZE);
     params.base_color = Color::WHITE;
     params.threads = threads;
-    params.simd = simd;
     let stats = CpuRenderer::new()
         .render(&scene, &mut pixmap.as_target(), &params)
         .expect("render");
@@ -73,7 +71,7 @@ fn render_with(
 }
 
 fn render(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Render {
-    render_with(None, Simd::detect(), build)
+    render_with(None, build)
 }
 
 fn circle(cx: f64, cy: f64, r: f64) -> Path {
@@ -501,18 +499,16 @@ fn busy_scene(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn threads_and_simd_choices_do_not_change_a_masked_byte() {
-    let reference = render_with(None, Simd::Scalar, busy_scene);
+fn threads_do_not_change_a_masked_byte() {
+    let reference = render_with(None, busy_scene);
     assert_eq!(reference.stats.draws_masked, 2);
     for threads in [1usize, 2, 4, 8] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let image = render_with(Some(&pool), simd, busy_scene);
-            assert!(
-                image.data == reference.data,
-                "{threads} threads with {simd:?} differs from one thread scalar"
-            );
-        }
+        let image = render_with(Some(&pool), busy_scene);
+        assert!(
+            image.data == reference.data,
+            "{threads} threads differ from one"
+        );
     }
 }
 

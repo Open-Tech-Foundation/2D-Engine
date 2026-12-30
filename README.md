@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 🌗 **Correct blending** | Colours blend in linear light, premultiplied, then encode to sRGB: no dark fringes on antialiased edges or translucent overlaps. |
 | 🧩 **Embeddable** | The engine spawns no threads (the caller lends a pool), reads no files, and decodes no images. No required third-party crates (D-83). |
 | 🔁 **Steady-state frames allocate nothing** | Every stage keeps its workspace across frames; tests count allocations to hold it. |
-| 🦀 **Safe Rust** | `unsafe` is forbidden in every crate except the AVX2 kernel, whose output is tested bit-identical to the scalar one. |
+| 🦀 **Safe Rust** | `unsafe` is forbidden in every published crate. |
 
 ## Compared with other libraries
 
@@ -132,6 +132,19 @@ cargo add otf-2d-engine-scene otf-2d-engine-geom otf-2d-engine-color otf-2d-engi
 Add `otf-2d-engine-draw` to describe drawings as data instead. Requires
 Rust 1.98.1+.
 
+### Supported processors
+
+- **x86:** x86-64-v3, which includes AVX2: Intel Core from 2013 (Haswell) and
+  AMD from 2015 (Excavator, and every Ryzen).
+- **ARM:** any 64-bit ARM processor.
+
+Nothing checks for this when a program runs. On x86, build yours with
+`-C target-cpu=x86-64-v3` (in `RUSTFLAGS`, or `build.rustflags` in Cargo's
+configuration): the pixel loops are plain Rust that the compiler vectorizes for
+the processor you name, and without it gradients and soft shadows take about
+twice as long. The pixels are the same either way. In a virtual machine, use
+the host's processor type, since others can hide AVX2.
+
 
 ## What it draws
 
@@ -174,7 +187,7 @@ Rust 1.98.1+.
 | **Seven stages** | Encode → resolve → flatten → bin → strips → fine raster → compose; vector writers attach after resolve, raster backends continue. |
 | **Resolution-independent until stage 3** | Resolve keeps curves and applies no tolerance, so one resolved scene serves every output. |
 | **Sparse strips** | Coverage is computed only along edges; shape interiors are filled as spans. |
-| **SIMD with a scalar twin** | Runtime-dispatched AVX2, bit-identical to the scalar kernel at any thread count. |
+| **Vectorized by the compiler** | The pixel loops are plain safe Rust, written to vectorize; the bytes are the same for every processor and thread count. |
 | **Caller owns resources** | Threads, images, fonts, time and memory budgets come from the embedder. |
 
 ## Documentation

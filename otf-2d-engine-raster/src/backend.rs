@@ -15,8 +15,8 @@ use otf_2d_engine_scene::{
 };
 
 use crate::{
-    DEFAULT_TOLERANCE, FontRegistry, GlyphError, ImageError, ImageSource, PixelFormat, Simd,
-    ThreadPool, TileGeometry,
+    DEFAULT_TOLERANCE, FontRegistry, GlyphError, ImageError, ImageSource, PixelFormat, ThreadPool,
+    TileGeometry,
 };
 
 /// Which precision the fine stage works in.
@@ -80,8 +80,6 @@ pub struct RenderParams<'a> {
     pub bypass_caches: bool,
     /// Scene-to-device transform: DPI scaling, canvas placement.
     pub transform: Affine,
-    /// Which stage 6 kernel to use. `Simd::detect()` by default.
-    pub simd: Simd,
     /// Tile geometry (Q-01), a parameter rather than a constant.
     pub tile: TileGeometry,
     /// Flattening error in device pixels.
@@ -108,7 +106,6 @@ impl fmt::Debug for RenderParams<'_> {
             .field("backdrop", &self.backdrop)
             .field("pipeline", &self.pipeline)
             .field("threaded", &self.threads.is_some())
-            .field("simd", &self.simd)
             .field("tile", &self.tile)
             .field("images", &self.images.is_some())
             .field("fonts", &self.fonts.is_some())
@@ -129,7 +126,6 @@ impl RenderParams<'_> {
             pipeline: Pipeline::Auto,
             bypass_caches: false,
             transform: Affine::IDENTITY,
-            simd: Simd::detect(),
             tile: TileGeometry::DEFAULT,
             tolerance: DEFAULT_TOLERANCE,
             cmyk: None,
@@ -257,7 +253,6 @@ pub struct RenderStats {
     pub alpha_pixels: usize,
     pub solid_pixels: usize,
     pub peak_memory: usize,
-    pub simd: Simd,
     /// Clip masks rasterized. A rectangular clip is folded into the geometry
     /// and never builds one, so this counts only path clips — and each once,
     /// however many consecutive draws share it.
@@ -305,12 +300,10 @@ pub struct Capabilities {
     pub images: bool,
     /// Splits a frame across [`RenderParams::threads`].
     pub threads: bool,
-    /// The fastest stage 6 kernel this machine runs.
-    pub simd: Simd,
 }
 
 impl Capabilities {
-    /// Nothing supported, scalar: the starting point for a backend's own.
+    /// Nothing supported: the starting point for a backend's own.
     pub const NONE: Capabilities = Capabilities {
         u8_pipeline: false,
         f32_pipeline: false,
@@ -321,7 +314,6 @@ impl Capabilities {
         glyphs: false,
         images: false,
         threads: false,
-        simd: Simd::Scalar,
     };
 }
 

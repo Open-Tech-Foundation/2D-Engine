@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use otf_2d_engine_color::{BlendMode, Color, ColorSpace, linear_to_srgb, srgb_to_linear};
 use otf_2d_engine_cpu::{
-    Backdrop, CpuRenderer, ImageView, Pipeline, PixelFormat, Pixmap, RenderParams, Simd, TargetMut,
+    Backdrop, CpuRenderer, ImageView, Pipeline, PixelFormat, Pixmap, RenderParams, TargetMut,
 };
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{
@@ -525,27 +525,6 @@ fn a_pixel_not_drawn_on_keeps_its_bytes() {
             }
             assert!(out != under, "{name}: nothing was drawn");
         }
-    }
-}
-
-/// Every kernel reads any bytes, premultiplied or not, the same way (I-5).
-#[test]
-fn every_kernel_draws_the_same_onto_any_bytes() {
-    let under = arbitrary(PixelFormat::Rgba8Premul);
-    for space in SPACES {
-        let scene = scene(space, groups);
-        let render = |simd| {
-            let mut params = params(Backdrop::Target);
-            params.simd = simd;
-            let mut data = under.clone();
-            let mut target =
-                TargetMut::new(&mut data, WIDTH, HEIGHT, PixelFormat::Rgba8Premul).expect("target");
-            CpuRenderer::new()
-                .render(&scene, &mut target, &params)
-                .expect("render");
-            data
-        };
-        assert!(render(Simd::Scalar) == render(Simd::detect()), "{space:?}");
     }
 }
 

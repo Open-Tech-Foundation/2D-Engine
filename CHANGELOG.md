@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** x86-64 programs need x86-64-v3, which includes AVX2, as the
+  organisation's Code Policy sets out; any 64-bit ARM processor is supported
+  (D-124). Nothing checks for it. Build x86-64 programs with
+  `-C target-cpu=x86-64-v3`: the pixel loops are now plain Rust the compiler
+  vectorizes. Built so, everything draws as fast as in 0.8.0, and solid fills
+  and text up to a fifth faster. Without it, gradients and soft shadows take up
+  to 2.4 times as long. No pixel changes.
+
+### Removed
+
+- **Breaking:** the AVX2 kernels and the choice between them and the scalar
+  ones (D-124): `Simd`, `RenderParams::simd`, `RenderStats::simd`,
+  `Capabilities::simd`, `FineStats::simd`, and the `simd` argument of
+  `-raster`'s render and composite functions. Every published crate now forbids
+  unsafe code.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

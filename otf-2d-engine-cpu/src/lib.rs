@@ -2,6 +2,11 @@
 //!
 //! Assembles the stages in `otf-2d-engine-raster` behind the `RasterBackend`
 //! seam described in [Doc 01 §6](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/01-architecture.md).
+//!
+//! # Supported processors
+//!
+//! x86-64-v3 (with AVX2) and any 64-bit ARM. Nothing checks for it when a
+//! program runs; on x86, build with `-C target-cpu=x86-64-v3`.
 #![forbid(unsafe_code)]
 
 extern crate alloc;
@@ -17,7 +22,7 @@ pub use otf_2d_engine_raster::{
     Renderer,
 };
 pub use otf_2d_engine_raster::{
-    FineTables, FontRegistry, GlyphError, ImageError, ImageSource, ImageView, PixelFormat, Simd,
+    FineTables, FontRegistry, GlyphError, ImageError, ImageSource, ImageView, PixelFormat,
     TargetError, TargetMut, ThreadPool, otf_fonts_core,
 };
 pub use pixmap::Pixmap;

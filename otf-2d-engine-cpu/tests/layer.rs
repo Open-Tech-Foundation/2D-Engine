@@ -14,8 +14,7 @@ mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
-    CpuRenderer, ImageSource, ImageView, PixelFormat, Pixmap, RenderParams, RenderStats, Simd,
-    ThreadPool,
+    CpuRenderer, ImageSource, ImageView, PixelFormat, Pixmap, RenderParams, RenderStats, ThreadPool,
 };
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
@@ -90,7 +89,6 @@ fn render_with(
     height: u32,
     base: Color,
     threads: Option<&dyn ThreadPool>,
-    simd: Simd,
     scene: &Scene,
 ) -> Render {
     let bytes = picture();
@@ -99,7 +97,6 @@ fn render_with(
     let mut params = RenderParams::new(width, height);
     params.base_color = base;
     params.threads = threads;
-    params.simd = simd;
     params.images = Some(&views as &dyn ImageSource);
     let stats = CpuRenderer::new()
         .render(scene, &mut pixmap.as_target(), &params)
@@ -112,7 +109,7 @@ fn render_with(
 }
 
 fn render(scene: &Scene) -> Render {
-    render_with(SIZE, SIZE, Color::WHITE, None, Simd::detect(), scene)
+    render_with(SIZE, SIZE, Color::WHITE, None, scene)
 }
 
 // ------------------------------------------------------------ group opacity
@@ -152,7 +149,6 @@ fn nested_opacities_multiply() {
         SIZE,
         Color::BLACK,
         None,
-        Simd::detect(),
         &scene(|sb| {
             layer(sb, 0.5, None);
             layer(sb, 0.5, None);
@@ -453,18 +449,16 @@ fn busy_scene(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn threads_and_simd_choices_do_not_change_a_byte() {
+fn threads_do_not_change_a_byte() {
     let busy = scene(busy_scene);
-    let reference = render_with(220, 128, Color::WHITE, None, Simd::Scalar, &busy);
+    let reference = render_with(220, 128, Color::WHITE, None, &busy);
     for threads in [1usize, 2, 4, 8] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let image = render_with(220, 128, Color::WHITE, Some(&pool), simd, &busy);
-            assert!(
-                image.data == reference.data,
-                "{threads} threads with {simd:?} differs from one thread scalar"
-            );
-        }
+        let image = render_with(220, 128, Color::WHITE, Some(&pool), &busy);
+        assert!(
+            image.data == reference.data,
+            "{threads} threads differ from one"
+        );
     }
     assert_eq!(reference.stats.layers_composited, 6);
 }

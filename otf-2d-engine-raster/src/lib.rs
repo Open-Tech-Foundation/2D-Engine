@@ -3,10 +3,12 @@
 //! See [Doc 01 §4](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/01-architecture.md). This crate never depends on
 //! `otf-2d-engine-cache`: caching wraps rasterization, it is not woven through
 //! it ([Doc 02 §1](https://github.com/Open-Tech-Foundation/2D-Engine/blob/main/docs/02-scene-ir-and-api.md)).
-// `deny` rather than `forbid`: the AVX2 kernel in `fine::avx2` cannot be
-// written without intrinsics, and `forbid` cannot be lifted per module. Every
-// other module in this crate is still held to it.
-#![deny(unsafe_code)]
+//!
+//! # Supported processors
+//!
+//! x86-64-v3 (with AVX2) and any 64-bit ARM. Nothing checks for it when a
+//! program runs; on x86, build with `-C target-cpu=x86-64-v3`.
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
@@ -35,7 +37,7 @@ pub use fine::{
     EffectWork, FineStats, FineTables, FloatSolid, GradientGeometry, GradientPaint, GradientStop,
     GroupComposite, ImageEdge, ImagePaint, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT,
     MAX_LAYER_BYTES, MAX_PATTERN_CELL_BYTES, MaskPixels, PatternCell, PatternPaint, ShadowCast,
-    ShadowPaint, Simd, SolidPaint, cast_shadows, clip_layer, composite_group, composite_layer,
+    ShadowPaint, SolidPaint, cast_shadows, clip_layer, composite_group, composite_layer,
     composite_layer_f32, decode_f32_in, decode_premul, encode_f32, encode_f32_in, encode_f32_onto,
     float_pixel_at, mask_layer, render_gradient, render_gradient_f32, render_image,
     render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,

@@ -4,6 +4,11 @@
 //! premultiplied `f32`, and `u8` sRGB is a fast path at the edges — never the
 //! model. Colour space is data carried on each colour, so there is no global
 //! colour context to get out of sync.
+//!
+//! # Supported processors
+//!
+//! x86-64-v3 (with AVX2) and any 64-bit ARM. Nothing checks for it when a
+//! program runs; on x86, build with `-C target-cpu=x86-64-v3`.
 #![forbid(unsafe_code)]
 
 extern crate alloc;

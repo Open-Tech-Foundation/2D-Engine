@@ -9,8 +9,6 @@
 //! pixels, every pixel reads one of the cell's unchanged. Otherwise the four
 //! around it are mixed, with the weights images use: as stored, premultiplied
 //! in the target's own encoding.
-//!
-//! One scalar implementation serves every [`super::Simd`] choice (I-5).
 
 use otf_2d_engine_color::{BlendSpace, Color};
 use otf_2d_engine_geom::{Affine, Point, Vec2};

@@ -1,8 +1,7 @@
 //! What is done to a finished layer's own pixels before it is composited:
 //! its soft mask (D-109) and its drop shadows (D-110).
 //!
-//! One scalar implementation for every kernel choice, so I-5 holds by
-//! construction. A masked pixel is a function of the same pixel alone. A
+//! A masked pixel is a function of the same pixel alone. A
 //! shadow's is a function of the pixels within its blur's reach, in exact
 //! integer arithmetic: the same whichever part of the layer is at hand, so
 //! tiles equal the whole render (D-98).

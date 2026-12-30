@@ -892,7 +892,7 @@ pub trait RasterBackend {
     ) -> Result<RenderStats, Self::Error>;
 
     /// What this build draws: pipelines, path clips, strokes, gradients,
-    /// layers, glyphs, images, threads, SIMD. `#[non_exhaustive]`.
+    /// layers, glyphs, images, threads. `#[non_exhaustive]`.
     fn capabilities(&self) -> Capabilities;
 
     /// Bytes held across frames; `Renderer` adds stage 2's.

@@ -25,6 +25,14 @@ run = "cargo clippy --workspace --all-targets"
 [tasks.test]
 run = "cargo test --workspace --lib --bins --tests --examples"
 
+# The same for the crates that draw, built for the processor programs are
+# built for (Code Policy, D-124): the compiler vectorizes the pixel loops
+# differently, and the bytes must not differ (I-5). x86-64 only, so not part of
+# `ci`; it runs as its own CI job.
+[tasks."test:v3"]
+run = "cargo test -p otf-2d-engine-raster -p otf-2d-engine-cache -p otf-2d-engine-cpu -p otf-2d-engine-draw --lib --bins --tests --examples"
+env = { RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
+
 # `--all-targets` skips doctests, and the README and crate examples are part of
 # the documented contract.
 [tasks."test:doc"]
@@ -70,13 +78,15 @@ run = "cargo publish --dry-run --allow-dirty -p otf-2d-engine-geom -p otf-2d-eng
 # The benchmarks: a local task, never run in CI, where shared runners make the
 # numbers noise. Compares against benchmarks/baseline.json and fails a
 # benchmark more than 5% slower. Run on a quiet machine; see docs/00-rules.md.
+# Built as an x86-64 program must be (Code Policy, D-124).
 [tasks.bench]
 run = "cargo bench -p otf-2d-engine-bench"
+env = { RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
 
 # Re-records benchmarks/baseline.json. Say why in the commit.
 [tasks."bench:bless"]
 run = "cargo bench -p otf-2d-engine-bench"
-env = { OTF_BLESS_BENCH = "1" }
+env = { OTF_BLESS_BENCH = "1", RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
 
 # Every published crate ships a README with no relative links, so no
 # crates.io page is blank or broken.
@@ -90,7 +100,8 @@ run = "./scripts/check-package-readmes.sh"
 run = "./scripts/check-publish-order.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
-# `msrv` installs a toolchain, `deny` needs a tool, and each runs as its own CI job. `cross`, `package`,
+# `msrv` installs a toolchain, `deny` needs a tool, `test:v3` an x86-64
+# processor, and each runs as its own CI job. `cross`, `package`,
 # `test:exhaustive` and `bench` are local.
 [tasks.ci]
 deps = ["fmt", "clippy", "invariants", "readmes", "publish-order", "test", "test:doc", "doc"]

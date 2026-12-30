@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use otf_2d_engine_color::Color;
 use otf_2d_engine_raster::{
-    Binner, ChunkTask, FineTables, PixelFormat, Segment, SerialPool, Simd, SurfaceSize, TargetMut,
+    Binner, ChunkTask, FineTables, PixelFormat, Segment, SerialPool, SurfaceSize, TargetMut,
     ThreadPool, TileGeometry, render_solid,
 };
 use otf_2d_engine_scene::FillRule;
@@ -46,7 +46,6 @@ fn render_with(
     segments: &[Segment],
     surface: SurfaceSize,
     pool: Option<&dyn ThreadPool>,
-    simd: Simd,
     tables: &FineTables,
 ) -> Vec<u8> {
     let mut binner = Binner::new();
@@ -68,7 +67,6 @@ fn render_with(
         &strips,
         Color::from_srgb8(20, 40, 200, 200),
         tables,
-        simd,
         pool,
     );
     data
@@ -82,16 +80,14 @@ fn output_is_identical_at_one_two_four_and_eight_threads() {
     let surface = SurfaceSize::new(321, 197);
     let segments = scene(321.0, 197.0);
 
-    for simd in [Simd::Scalar, Simd::Avx2] {
-        let single = render_with(&segments, surface, None, simd, &tables);
-        for threads in [1usize, 2, 4, 8] {
-            let pool = ScopedPool::new(threads);
-            let many = render_with(&segments, surface, Some(&pool), simd, &tables);
-            assert_eq!(
-                many, single,
-                "{simd:?} at {threads} threads differed from the single-threaded render"
-            );
-        }
+    let single = render_with(&segments, surface, None, &tables);
+    for threads in [1usize, 2, 4, 8] {
+        let pool = ScopedPool::new(threads);
+        let many = render_with(&segments, surface, Some(&pool), &tables);
+        assert_eq!(
+            many, single,
+            "{threads} threads differed from the single-threaded render"
+        );
     }
 }
 
@@ -102,9 +98,9 @@ fn a_surface_whose_height_is_not_a_whole_number_of_bands_still_agrees() {
     let segments = scene(64.0, 64.0);
     for height in [1u32, 2, 3, 5, 7, 13, 62, 63, 64, 65] {
         let surface = SurfaceSize::new(64, height);
-        let single = render_with(&segments, surface, None, Simd::Scalar, &tables);
+        let single = render_with(&segments, surface, None, &tables);
         let pool = ScopedPool::new(4);
-        let many = render_with(&segments, surface, Some(&pool), Simd::Scalar, &tables);
+        let many = render_with(&segments, surface, Some(&pool), &tables);
         assert_eq!(many, single, "height {height}");
     }
 }
@@ -134,7 +130,7 @@ fn none_means_single_threaded_and_never_consults_a_pool() {
         calls: AtomicUsize::new(0),
         chunks: AtomicUsize::new(0),
     };
-    let pooled = render_with(&segments, surface, Some(&counting), Simd::Scalar, &tables);
+    let pooled = render_with(&segments, surface, Some(&counting), &tables);
     assert_eq!(
         counting.calls.load(Ordering::Relaxed),
         1,
@@ -151,7 +147,7 @@ fn none_means_single_threaded_and_never_consults_a_pool() {
         calls: AtomicUsize::new(0),
         chunks: AtomicUsize::new(0),
     };
-    let alone = render_with(&segments, surface, None, Simd::Scalar, &tables);
+    let alone = render_with(&segments, surface, None, &tables);
     assert_eq!(
         counting_again.calls.load(Ordering::Relaxed),
         0,
@@ -183,8 +179,8 @@ fn a_pool_that_reorders_chunks_produces_the_same_pixels() {
     let tables = FineTables::new();
     let surface = SurfaceSize::new(200, 100);
     let segments = scene(200.0, 100.0);
-    let forwards = render_with(&segments, surface, None, Simd::Scalar, &tables);
-    let backwards = render_with(&segments, surface, Some(&Reversing), Simd::Scalar, &tables);
+    let forwards = render_with(&segments, surface, None, &tables);
+    let backwards = render_with(&segments, surface, Some(&Reversing), &tables);
     assert_eq!(forwards, backwards, "output depended on chunk order");
 }
 
@@ -208,7 +204,7 @@ fn each_band_is_written_by_exactly_one_worker() {
     let tables = FineTables::new();
     let surface = SurfaceSize::new(133, 71);
     let segments = scene(133.0, 71.0);
-    let _ = render_with(&segments, surface, Some(&Checking), Simd::Scalar, &tables);
+    let _ = render_with(&segments, surface, Some(&Checking), &tables);
 }
 
 // ------------------------------------------------------------ scaling
@@ -225,9 +221,8 @@ fn each_band_is_written_by_exactly_one_worker() {
 fn throughput_scales_from_one_to_four_threads() {
     let tables = FineTables::new();
     let surface = SurfaceSize::new(3840, 2160);
-    let simd = Simd::detect();
     println!(
-        "cores: {}, simd: {simd:?}",
+        "cores: {}",
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(0)
@@ -259,7 +254,7 @@ fn throughput_scales_from_one_to_four_threads() {
         let mut measure = |threads: usize| -> std::time::Duration {
             let pool = ScopedPool::new(threads);
             let run = |target: &mut TargetMut<'_>| {
-                render_solid(target, &strips, color, &tables, simd, Some(&pool));
+                render_solid(target, &strips, color, &tables, Some(&pool));
             };
             run(&mut target);
             (0..7)

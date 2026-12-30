@@ -10,7 +10,7 @@
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
     Capabilities, CpuBackend, CpuRenderer, PixelFormat, Pixmap, RasterBackend, RenderError,
-    RenderParams, RenderStats, Renderer, Simd,
+    RenderParams, RenderStats, Renderer,
 };
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect};
 use otf_2d_engine_scene::{
@@ -315,7 +315,6 @@ fn the_cpu_backend_says_what_it_draws() {
     assert!(capabilities.path_clips && capabilities.strokes && capabilities.gradients);
     assert!(capabilities.threads && capabilities.images && capabilities.layers);
     assert!(capabilities.glyphs);
-    assert_eq!(capabilities.simd, Simd::detect());
     assert_eq!(Capabilities::NONE, Capabilities::default());
 }
 
