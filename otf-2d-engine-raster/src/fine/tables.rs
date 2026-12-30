@@ -142,6 +142,14 @@ impl Default for FineTables {
     }
 }
 
+/// An alpha or coverage byte as a level, by arithmetic: the same value as
+/// [`FineTables::decode_alpha`] for every byte, for loops a table lookup
+/// would keep from vectorizing.
+#[inline(always)]
+pub(crate) const fn byte_level(byte: u32) -> u32 {
+    (byte * 257 + 8) >> 4
+}
+
 /// A unit-interval linear value as a fixed-point level, rounded to nearest.
 fn round_to_level(value: f32) -> u32 {
     if value.is_nan() || value <= 0.0 {
@@ -171,6 +179,14 @@ mod tests {
         // 60% white over black: Chrome's 153.
         let level = (LINEAR_SCALE as f32 * 0.6).round() as u32;
         assert_eq!(tables.encode(level), 153);
+    }
+
+    #[test]
+    fn a_bytes_level_by_arithmetic_is_the_tables() {
+        let tables = FineTables::new();
+        for byte in 0..=255u8 {
+            assert_eq!(byte_level(byte.into()), tables.decode_alpha(byte));
+        }
     }
 
     #[test]

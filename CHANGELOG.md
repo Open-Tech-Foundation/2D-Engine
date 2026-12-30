@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Gradients draw several times faster in the 8-bit pipeline, with every pixel
+  unchanged (D-116). They are worked out and blended in runs of pixels, with
+  AVX2 where the CPU has it. Images, patterns and masked fills blend the same
+  way.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
