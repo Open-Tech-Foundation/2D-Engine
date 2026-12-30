@@ -546,7 +546,7 @@ fn a_font_collection_is_a_registry_by_face() {
         );
     }
     let face = collection.font(FaceId(1)).expect("face");
-    assert!(std::sync::Arc::ptr_eq(face.data(), fonts[1].data()));
+    assert!(std::ptr::eq(face.data(), fonts[1].data()));
 
     let missing = scene(|sb| {
         sb.add_font(FontRef::new(2), identity(&fonts[0])).unwrap();
@@ -570,6 +570,37 @@ fn a_font_collection_is_a_registry_by_face() {
         render_with(&mut renderer, &missing, 32, 32, Some(&collection), false),
         Err(RenderError::MissingFont(FontRef::new(2)))
     );
+}
+
+/// A font compiled into the program is used where it is, with no copy of its
+/// own to be told by: it draws what the same file on the heap does, and its
+/// glyphs are kept from frame to frame, and for its clones.
+#[test]
+fn a_static_font_draws_and_caches_as_one_on_the_heap() {
+    let heap = registry();
+    let fixed: &'static [u8] = fonts::bytes(fonts::TRUETYPE_VARIABLE).to_vec().leak();
+    let fixed = vec![Font::from_static(fixed, 0).expect("test font")];
+    let run = glyphs(&heap, SANS, "g", 4.25, 30.0, 28.0);
+    let text = scene(|sb| {
+        sb.draw_glyphs(
+            SANS,
+            28.0,
+            Affine::IDENTITY,
+            &solid(0, 0, 0),
+            &run,
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    });
+    let expected = render(&text, 40, 40, &heap).pixels;
+    let mut renderer = CpuRenderer::new();
+    // Again from a clone, then the same file at another address.
+    for (lent, misses) in [(&fixed, 1), (&fixed.clone(), 1), (&heap, 2)] {
+        let pixels = render_with(&mut renderer, &text, 40, 40, Some(lent), false).unwrap();
+        assert_eq!(pixels, expected);
+        assert_eq!(renderer.backend().cache_stats().glyph_misses, misses);
+    }
 }
 
 /// Each font lent is checked against the face the scene recorded for its

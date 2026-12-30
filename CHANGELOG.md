@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.12 (D-123).
+  Their types are in this API, so the callers move with it. A font compiled
+  into the program can be lent as it is, with `Font::from_static`.
 - A box shadow with no blur has hard edges on whole pixels, as Chrome draws
   it, and antialiased ones elsewhere (D-120). It used to be blurred by a third
   of a pixel. `BoxShadow::render_sigma` is zero for it, and `is_sharp` tells.
