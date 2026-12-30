@@ -10,7 +10,8 @@
 //! The payload is raw record bytes in host layout and host byte order. That is
 //! the point: it makes `to_bytes`/`from_bytes` cheap enough to sit in front of
 //! a disk cache. It also means the bytes are only valid for the machine and
-//! the build that produced them, so the header carries three guards — an
+//! the build that produced them, and that an older version's are never
+//! migrated: whoever kept them encodes the scene again. So the header carries three guards — an
 //! endianness sentinel, a record-layout fingerprint, and a format version —
 //! and [`Scene::from_bytes`] refuses anything that does not match.
 //!
@@ -41,7 +42,7 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 8;
+const VERSION: u32 = 10;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.
@@ -777,6 +778,14 @@ impl Scene {
                 )
             {
                 return dangling("glyph_runs", i);
+            }
+            // A letter spacing exactly when it is known (D-121).
+            let spacing = run.letter_spacing;
+            match run.letter_spacing_known {
+                0 if spacing == 0.0 => {}
+                1 if spacing.is_finite() => {}
+                0 | 1 => return invalid("glyph_runs", i),
+                _ => return unknown("glyph_runs", i),
             }
             // A mode, and a stroke exactly when it strokes (D-106).
             let Some(mode) = crate::style::TextRenderMode::from_u32(run.mode) else {

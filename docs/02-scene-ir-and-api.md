@@ -91,7 +91,7 @@ pub struct Scene {
     /// Content tags: role, ID, alt and lang as runs of `text` (§5, D-65).
     /// Opened and closed by `BeginTag`/`EndTag` entries in `tags` (D-80).
     content_tags: Vec<ContentTagDesc>,
-    /// Box shadows: box, corner radii, offset, blur, spread, inset (D-99).
+    /// Box shadows: box, corner radii (across and down, D-119), offset, blur, spread, inset (D-99).
     shadows:    Vec<ShadowDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,
@@ -243,6 +243,10 @@ pub enum Paint {
     LinearGradient { start: Point, end: Point, stops: StopsRef, extend: Extend },
     RadialGradient { center: Point, radius: f32, focal: Option<Point>,
                      stops: StopsRef, extend: Extend },
+    /// CSS's conic-gradient (D-118): radians clockwise from straight up, and
+    /// where offsets 0 and 1 lie in turns from there.
+    ConicGradient { center: Point, start_angle: f64, turns: (f64, f64),
+                    stops: StopsRef, extend: Extend },
     Image { image: ImageRef, sampling: Sampling, transform: TransformRef },
     /// Repeats a pattern this scene defines (D-105). `color` for an
     /// uncoloured one.
@@ -256,7 +260,7 @@ pub enum Sampling { Nearest, Bilinear }
 
 Gradient stops carry a `PaintColor` too, so a gradient between two CMYK colours reaches a PDF writer as one. `Paint::Solid` takes a `PaintColor`; `From<Color>` keeps the RGB case a one-word change.
 
-Deferred to P5: conic/sweep gradients, mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
+Deferred to P5: mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
 
 ### Tiling patterns (D-105)
 
@@ -753,6 +757,15 @@ pub struct SourceText<'t> {
 ```
 
 This does not loosen §6's boundary. The engine never shapes, measures or reads the text; it stores it and hands it back through the vector interface. A run with and without source text rasterizes byte-identically.
+
+### Letter spacing
+
+A run also records the letter spacing in its positions (D-121): `TextRun::letter_spacing`, read back with `GlyphRunView::letter_spacing`.
+
+- It is what was added after each cluster beyond its advance and kerning, in the run's space, as CSS `letter-spacing`. Less than zero tightens.
+- The positions already hold it. It moves nothing, and a run rasterizes the same whatever it says.
+- `Some(0.0)` says there is none. `None`, the default, says the producer did not tell, and a reader that needs to know has to work it out.
+- Space added by justification or word spacing is not letter spacing, and is not in it.
 
 ### Why this boundary
 

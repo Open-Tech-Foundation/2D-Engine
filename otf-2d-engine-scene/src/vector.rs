@@ -356,11 +356,19 @@ impl<'a> GlyphRunView<'a> {
     pub fn text(&self) -> Option<SourceText<'a>> {
         self.scene.run_text(&self.desc)
     }
+
+    /// The letter spacing [`GlyphRunView::glyphs`]' positions already hold
+    /// (D-121), in run-local space: added after each cluster beyond its
+    /// advance and kerning. `Some(0.0)` when the producer says there is none,
+    /// `None` when it does not say.
+    pub fn letter_spacing(&self) -> Option<f32> {
+        (self.desc.letter_spacing_known != 0).then_some(self.desc.letter_spacing)
+    }
 }
 
 impl PartialEq for GlyphRunView<'_> {
     /// Equal when they draw the same glyphs the same way and carry the same
-    /// text, whichever scene they come from.
+    /// text and letter spacing, whichever scene they come from.
     fn eq(&self, other: &Self) -> bool {
         self.desc.font == other.desc.font
             && self.desc.size == other.desc.size
@@ -371,6 +379,7 @@ impl PartialEq for GlyphRunView<'_> {
             && self.glyphs == other.glyphs
             && self.variations() == other.variations()
             && self.text() == other.text()
+            && self.letter_spacing() == other.letter_spacing()
     }
 }
 

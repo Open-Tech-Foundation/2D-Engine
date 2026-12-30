@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
+### Added
+
+- Conic gradients, as CSS's `conic-gradient` and `repeating-conic-gradient`
+  (D-118): `Paint::ConicGradient` in `-scene`, `Fill::Conic` in `-draw`, drawn
+  by both CPU pipelines. The SVG writer refuses them with
+  `Unsupported::ConicGradient`, since SVG has none.
+- Box shadows with elliptical corners (D-119), so `border-radius: 50%` on a
+  wide box casts an elliptical shadow: outer, inset, blurred and spread, in
+  the renderer, the SVG writer and `shadow_mask`. `CornerRadii` in `-geom` is
+  a width and a height for each corner.
+- A glyph run records its letter spacing (D-121), so a vector writer can tell
+  it from kerning without shaping the text again: `TextRun::letter_spacing`,
+  read with `GlyphRunView::letter_spacing`. `None` means the producer did not
+  say. Glyph positions already hold it, and nothing draws differently.
+
+### Changed
+
+- **Breaking:** `otf-fonts-core`, `-shape` and `-layout` are 0.12 (D-123).
+  Their types are in this API, so the callers move with it. A font compiled
+  into the program can be lent as it is, with `Font::from_static`.
+- A box shadow with no blur has hard edges on whole pixels, as Chrome draws
+  it, and antialiased ones elsewhere (D-120). It used to be blurred by a third
+  of a pixel. `BoxShadow::render_sigma` is zero for it, and `is_sharp` tells.
+  Blurred shadows are unchanged.
+- **Breaking:** `BoxShadow::radii` is a `CornerRadii`, and `box_shape` and
+  `shadow_shape` return one (D-119). `BoxShadow::new` still takes a
+  `RectRadii`, or a number, but is no longer `const`. A shadow with circular
+  corners draws as before.
+- **Breaking:** the stored scene format is version 10, since a box shadow's
+  record holds eight radii (D-119) and a glyph run's its letter spacing
+  (D-121). `Scene::from_bytes` refuses older bytes with `UnsupportedVersion`;
+  encode the scene again.
+- **Breaking:** `TextRun` and `GlyphRunDesc` have fields for letter spacing. A
+  `TextRun` made with `..TextRun::new(…)` needs no change.
+- **Breaking:** `Paint`, `PaintKind` and `Fill` have a conic variant, so a
+  `match` on one of them needs another arm.
+- Gradients draw several times faster in the 8-bit pipeline, with every pixel
+  unchanged (D-116). They are worked out and blended in runs of pixels, with
+  AVX2 where the CPU has it. Images, patterns and masked fills blend the same
+  way.
+- Inset and outer box shadows, layers with opacity and fills under a rounded
+  clip draw several times faster in the 8-bit pipeline, with every pixel
+  unchanged (D-117).
+- Both are as fast in a program built with `overflow-checks = true` (D-122).
+- **Breaking:** `-raster`: `composite_layer` takes the `Simd` to use.
+
+### Fixed
+
+- `Cargo.lock` takes the `otf-fonts` crates from crates.io, with checksums. It
+  was committed with them linked to a local checkout, so `--locked` failed.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

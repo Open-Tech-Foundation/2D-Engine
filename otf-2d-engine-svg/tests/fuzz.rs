@@ -13,7 +13,9 @@
 //! and links only to its own IDs and to `data:` images.
 
 use otf_2d_engine_color::{BlendMode, Color};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2};
+use otf_2d_engine_geom::{
+    Affine, CornerRadii, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2,
+};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DropShadow, Extend, FillRule, FontIdentity,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene,
@@ -99,6 +101,8 @@ enum Op {
     /// out of range.
     Shadow {
         values: [f64; 12],
+        /// How many times its width each corner is tall (D-119).
+        down: f64,
         inset: bool,
         transform: [f64; 6],
         alpha: u8,
@@ -134,6 +138,8 @@ enum PaintSpec {
         stops: Vec<(f32, [u8; 4])>,
         extend: u8,
     },
+    /// SVG has none: always refused (D-118).
+    Conic((f64, f64), f64),
 }
 
 fn number() -> impl Strategy<Value = f64> {
@@ -201,6 +207,7 @@ fn pattern() -> BoxedStrategy<PaintSpec> {
 fn paint() -> BoxedStrategy<PaintSpec> {
     prop_oneof![
         1 => pattern(),
+        1 => ((number(), number()), number()).prop_map(|(c, a)| PaintSpec::Conic(c, a)),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
         1 => ((number(), number()), (number(), number()), stops(), 0u8..3)
             .prop_map(|(a, b, stops, extend)| PaintSpec::Linear { a, b, stops, extend }),
@@ -223,12 +230,14 @@ fn text() -> impl Strategy<Value = Option<String>> {
 fn shadow() -> BoxedStrategy<Op> {
     (
         prop::collection::vec(prop_oneof![12 => -40.0f64..240.0, 1 => any::<f64>()], 12),
+        prop_oneof![Just(1.0), 0.0..3.0f64],
         any::<bool>(),
         transform(),
         any::<u8>(),
     )
-        .prop_map(|(values, inset, transform, alpha)| Op::Shadow {
+        .prop_map(|(values, down, inset, transform, alpha)| Op::Shadow {
             values: values.try_into().expect("twelve"),
+            down,
             inset,
             transform,
             alpha,
@@ -402,6 +411,13 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
             focal: focal.map(|f| Point::new(f.0, f.1)),
             stops: intern(stops)?,
             extend: extend(*e),
+        },
+        PaintSpec::Conic(c, start_angle) => Paint::ConicGradient {
+            center: Point::new(c.0, c.1),
+            start_angle: *start_angle,
+            turns: (0.0, 1.0),
+            stops: intern(&[(0.0, [9, 8, 7, 255]), (1.0, [90, 80, 70, 255])])?,
+            extend: Extend::Pad,
         },
     })
 }
@@ -598,6 +614,7 @@ fn scene(ops: &[Op]) -> Scene {
                 }
                 Op::Shadow {
                     values,
+                    down,
                     inset,
                     transform,
                     alpha,
@@ -611,7 +628,13 @@ fn scene(ops: &[Op]) -> Scene {
                         inset: *inset,
                         ..BoxShadow::new(
                             Rect::new(x0, y0, x0 + w, y0 + h),
-                            RectRadii::new(tl / 4.0, tr / 4.0, br / 4.0, bl / 4.0),
+                            CornerRadii::from(RectRadii::new(
+                                tl / 4.0,
+                                tr / 4.0,
+                                br / 4.0,
+                                bl / 4.0,
+                            ))
+                            .map(|r| Vec2::new(r.x, r.y * down)),
                         )
                     };
                     let color = Color::from_srgb8(0, 0, 0, *alpha);

@@ -167,6 +167,8 @@ pub enum PaintKind {
     Image = 3,
     /// A tiling pattern (D-105).
     Pattern = 4,
+    /// A conic gradient (D-118).
+    ConicGradient = 5,
 }
 
 impl PaintKind {
@@ -183,6 +185,7 @@ impl PaintKind {
             2 => Some(PaintKind::RadialGradient),
             3 => Some(PaintKind::Image),
             4 => Some(PaintKind::Pattern),
+            5 => Some(PaintKind::ConicGradient),
             _ => None,
         }
     }
@@ -208,6 +211,7 @@ pub struct PaintDesc {
     pub color: [f32; 4],
     /// Linear: `[start.x, start.y, end.x, end.y, _, _]`.
     /// Radial: `[center.x, center.y, radius, focal.x, focal.y, _]`.
+    /// Conic: `[center.x, center.y, start_angle, turns.0, turns.1, _]`.
     pub geometry: [f64; 6],
     /// Offset into `stops`, for gradients.
     pub stops_offset: u32,
@@ -316,7 +320,7 @@ pub const JOIN_MITER: u32 = 0;
 pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
-/// One glyph run. 64 bytes.
+/// One glyph run. 72 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRunDesc {
@@ -349,6 +353,12 @@ pub struct GlyphRunDesc {
     pub stroke: u32,
     /// `PaintRef` the stroke is painted with, else `NO_REF`.
     pub stroke_paint: u32,
+    /// The letter spacing already in the glyphs' positions (D-121), in the
+    /// run's units. Never read by the raster path.
+    pub letter_spacing: f32,
+    /// `1` when the producer gave the letter spacing; `0` when it did not,
+    /// and `letter_spacing` is then zero.
+    pub letter_spacing_known: u32,
 }
 
 /// One glyph run a text clip is made of (D-106). 8 bytes.
@@ -375,14 +385,14 @@ pub struct FontDesc {
     pub fingerprint: u64,
 }
 
-/// One box shadow (D-99), as [`crate::BoxShadow`] holds it. 104 bytes.
+/// One box shadow (D-99), as [`crate::BoxShadow`] holds it. 136 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct ShadowDesc {
     /// The box, `[x0, y0, x1, y1]`.
     pub rect: [f64; 4],
-    /// Corner radii, clockwise from top left.
-    pub radii: [f64; 4],
+    /// Corner radii, clockwise from top left, each across then down.
+    pub radii: [f64; 8],
     /// `[dx, dy]`.
     pub offset: [f64; 2],
     pub blur: f64,
@@ -533,14 +543,14 @@ mod tests {
         assert_eq!(size_of::<PrintColorDesc>(), 36);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
-        assert_eq!(size_of::<GlyphRunDesc>(), 64);
+        assert_eq!(size_of::<GlyphRunDesc>(), 72);
         assert_eq!(size_of::<ClipRunDesc>(), 8);
         assert_eq!(size_of::<GlyphRec>(), 12);
         assert_eq!(size_of::<LayerDesc>(), 44);
         assert_eq!(size_of::<DropShadowDesc>(), 32);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
-        assert_eq!(size_of::<ShadowDesc>(), 104);
+        assert_eq!(size_of::<ShadowDesc>(), 136);
         assert_eq!(size_of::<PatternDesc>(), 64);
     }
 
@@ -585,9 +595,10 @@ mod tests {
             PaintKind::RadialGradient,
             PaintKind::Image,
             PaintKind::Pattern,
+            PaintKind::ConicGradient,
         ] {
             assert_eq!(PaintKind::from_u32(kind.to_u32()), Some(kind));
         }
-        assert_eq!(PaintKind::from_u32(5), None);
+        assert_eq!(PaintKind::from_u32(6), None);
     }
 }

@@ -23,11 +23,20 @@
 //! (D-31): the interpolation space is a property of the paint, the blend is
 //! the pipeline's.
 //!
-//! # Scalar only
+//! # A run at a time (D-116)
 //!
-//! There is one implementation, and both the scalar and the AVX2 dispatch run
-//! it, so I-5's bit-identity holds by construction. A SIMD gradient kernel is
-//! an optimisation for later, measured against this one.
+//! The pixels of a row are worked out up to [`RUN`] at a time: the `t` of
+//! each, then the colour, where neighbours that fall between the same two
+//! stops share the search and the stops' difference, then the bytes. Every
+//! pixel still gets exactly the arithmetic [`GradientPaint::levels_at`] does,
+//! in the same order, so it holds the same byte. The loops are compiled for
+//! the baseline and for AVX2 from one source (see [`super::run`]), so I-5's
+//! bit-identity holds by construction.
+
+#![allow(
+    unsafe_code,
+    reason = "calls the AVX2 build of a loop after runtime detection"
+)]
 
 use alloc::vec::Vec;
 
@@ -35,7 +44,9 @@ use otf_2d_engine_color::{BlendSpace, Color, ColorSpace, linear_to_srgb, srgb_to
 use otf_2d_engine_geom::{Affine, Point};
 use otf_2d_engine_scene::Extend;
 
-use super::{FineTables, scale};
+use super::run::{Levels, Painted, RUN, whole};
+use super::tables::byte_level;
+use super::{FineTables, LINEAR_SCALE, Simd, scale};
 use crate::math::{floor, sqrt};
 use crate::pixels::{PixelFormat, quantize};
 
@@ -117,6 +128,14 @@ pub enum GradientGeometry {
         radius: f64,
         focal: Point,
     },
+    /// `t` follows the angle about `center`, once round clockwise (y down)
+    /// from `start_angle` radians past straight up: 0 at `turns.0` of a turn
+    /// from there and 1 at `turns.1` (D-118).
+    Conic {
+        center: Point,
+        start_angle: f64,
+        turns: (f64, f64),
+    },
 }
 
 /// How `t` is read from a pixel, prepared for one draw.
@@ -135,6 +154,16 @@ enum Shape {
         /// circle, which is the case where every point has a `t`.
         a: f64,
     },
+    /// The device point is carried back through `inverse`, and `t` is
+    /// `(turn − from)·per` for its [`turn`] past `start`.
+    Conic {
+        inverse: Affine,
+        center: Point,
+        /// In turns, within `[0, 1]`.
+        start: f64,
+        from: f64,
+        per: f64,
+    },
     /// The geometry has no extent — a linear gradient whose ends coincide, a
     /// radial one with no radius. SVG paints the last stop's colour across the
     /// whole shape, and so does this.
@@ -151,6 +180,8 @@ pub struct GradientPaint<'a> {
     order: [usize; 3],
     /// Where the `f32` pipeline blends (D-100).
     space: BlendSpace,
+    /// Every stop is opaque, so every pixel painted is.
+    opaque: bool,
 }
 
 impl<'a> GradientPaint<'a> {
@@ -213,6 +244,37 @@ impl<'a> GradientPaint<'a> {
                     }
                 }
             }
+            GradientGeometry::Conic {
+                center,
+                start_angle,
+                turns: (from, to),
+            } => {
+                let start = start_angle / core::f64::consts::TAU;
+                let start = start - floor(start);
+                let per = 1.0 / (to - from);
+                if per.is_finite() {
+                    Shape::Conic {
+                        inverse,
+                        center,
+                        start,
+                        from,
+                        per,
+                    }
+                } else if extend == Extend::Pad {
+                    // All the stops at one angle: the first colour before
+                    // it, the last from it on. As near a step as `t` goes,
+                    // begun early enough that the angle itself is past it.
+                    Shape::Conic {
+                        inverse,
+                        center,
+                        start,
+                        from: from - 1e-9,
+                        per: 1e300,
+                    }
+                } else {
+                    Shape::Last
+                }
+            }
         };
         Some(GradientPaint {
             shape,
@@ -220,6 +282,7 @@ impl<'a> GradientPaint<'a> {
             stops,
             order: format.channel_order(),
             space: BlendSpace::LinearLight,
+            opaque: stops.iter().all(|stop| stop.color[3] == 1.0),
         })
     }
 
@@ -240,6 +303,16 @@ impl<'a> GradientPaint<'a> {
             } => {
                 let p = inverse * Point::new(px, py);
                 conical_t(p.x - focal.x, p.y - focal.y, axis, a)
+            }
+            Shape::Conic {
+                inverse,
+                center,
+                start,
+                from,
+                per,
+            } => {
+                let p = inverse * Point::new(px, py);
+                Some((turn(p.x - center.x, p.y - center.y, start) - from) * per)
             }
         }
     }
@@ -335,6 +408,314 @@ impl<'a> GradientPaint<'a> {
         levels[3] = alpha;
         Some(levels)
     }
+
+    /// The paint over a run of pixels from `(x, y)`, for the `u8` pipeline:
+    /// [`GradientPaint::levels_at`] for each of them. Where the whole run is
+    /// `full`y covered and opaque, the bytes go straight into `pixels`.
+    #[inline]
+    pub(super) fn run(
+        &self,
+        at: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+        simd: Simd,
+    ) -> Painted {
+        // One colour along the row: the last stop's everywhere, or a gradient
+        // that runs straight down.
+        if matches!(self.shape, Shape::Last | Shape::Linear { tx: 0.0, .. }) {
+            let Some(color) = self.levels_at(at.0, at.1, tables) else {
+                return Painted::Nothing;
+            };
+            if full && color[3] == LINEAR_SCALE {
+                let [c0, c1, c2, _] = color.map(|level| tables.encode(level));
+                pixels.fill([c0, c1, c2, 255]);
+                return Painted::Stored;
+            }
+            levels.fill(pixels.len(), color);
+            return Painted::Levels;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if simd == Simd::Avx2 {
+            // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
+            return unsafe { self.run_avx2(at, pixels, full, levels, tables) };
+        }
+        let _ = simd;
+        self.run_body(at, pixels, full, levels, tables)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn run_avx2(
+        &self,
+        at: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+    ) -> Painted {
+        self.run_body(at, pixels, full, levels, tables)
+    }
+
+    #[inline(always)]
+    fn run_body(
+        &self,
+        at: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+    ) -> Painted {
+        // A whole run, which most are, gets loops of a length known when they
+        // are compiled.
+        debug_assert!(pixels.len() <= RUN);
+        match pixels.first_chunk_mut::<RUN>() {
+            Some(pixels) => self.run_of(at, pixels, full, levels, tables),
+            None => self.run_of(at, pixels, full, levels, tables),
+        }
+    }
+
+    #[inline(always)]
+    fn run_of(
+        &self,
+        (x, y): (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+    ) -> Painted {
+        let len = pixels.len();
+        let mut ts = [0.0f64; RUN];
+        let ts = &mut ts[..len];
+        self.parameters(x, y, ts);
+        let painted = ts
+            .iter()
+            .fold(0usize, |sum, t| sum.wrapping_add(usize::from(!t.is_nan())));
+        if painted == 0 {
+            return Painted::Nothing;
+        }
+        // With alpha one everywhere, nothing asks for it.
+        let opaque = self.opaque && painted == len;
+        let mut colors = [[0.0f32; RUN]; 4];
+        self.colors(ts, if opaque { 3 } else { 4 }, &mut colors);
+        let [r, g, b, a] = &colors;
+        let (r, g, b, a) = (&r[..len], &g[..len], &b[..len], &a[..len]);
+        let byte = |v: f32| whole(v.clamp(0.0, 1.0) * 255.0 + 0.5);
+
+        let [red, green, blue] = self.order;
+        if opaque {
+            // Nothing is divided by alpha, and a byte is its own round trip
+            // through the levels.
+            if full {
+                let shift = self.order.map(|slot| slot as u32 * 8);
+                for (i, pixel) in pixels[..len].iter_mut().enumerate() {
+                    let color = byte(r[i]).wrapping_shl(shift[0])
+                        | byte(g[i]).wrapping_shl(shift[1])
+                        | byte(b[i]).wrapping_shl(shift[2])
+                        | 0xff00_0000;
+                    *pixel = color.to_le_bytes();
+                }
+                return Painted::Stored;
+            }
+            for (slot, channel) in [(red, r), (green, g), (blue, b)] {
+                for (level, &v) in levels.0[slot][..len].iter_mut().zip(channel) {
+                    *level = byte(v);
+                }
+                decode(&mut levels.0[slot][..len], tables);
+            }
+            levels.0[3][..len].fill(LINEAR_SCALE);
+            return Painted::Levels;
+        }
+
+        let mut alpha = [0u32; RUN];
+        let alpha = &mut alpha[..len];
+        for (level, &a) in alpha.iter_mut().zip(a) {
+            // `quantize`, for an alpha between 0 and 1.
+            *level = whole(a * LINEAR_SCALE as f32 + 0.5);
+        }
+        for (slot, channel) in [(red, r), (green, g), (blue, b)] {
+            let out = &mut levels.0[slot][..len];
+            for i in 0..len {
+                // Divide alpha back out, as `levels_at` does. Where it is
+                // zero this is NaN or worse, and scaled to nothing below.
+                out[i] = byte(channel[i] / a[i]);
+            }
+            decode(out, tables);
+            for (level, &alpha) in out.iter_mut().zip(&*alpha) {
+                *level = scale(*level, alpha);
+            }
+        }
+        levels.0[3][..len].copy_from_slice(alpha);
+        Painted::Levels
+    }
+
+    /// The gradient parameter at each pixel of a run, after the extend mode:
+    /// in `[0, 1]`, or NaN where the gradient does not paint.
+    #[inline(always)]
+    fn parameters(&self, x: u32, y: u32, ts: &mut [f64]) {
+        let py = y as f64 + 0.5;
+        // Pixel `i`'s centre: whole numbers this small add exactly.
+        let left = f64::from(x);
+        let centre = |i: usize| left + f64::from(i as i32) + 0.5;
+        match self.shape {
+            Shape::Last => ts.fill(1.0),
+            Shape::Linear { tx, ty, t0 } => {
+                let down = ty * py;
+                for (i, t) in ts.iter_mut().enumerate() {
+                    let px = centre(i);
+                    *t = tx * px + down + t0;
+                }
+            }
+            // The focal point is on the circle, or outside it: which of the
+            // two circles through a point is the one is settled per pixel.
+            Shape::Radial { a, .. } if a >= 0.0 => {
+                for (i, t) in ts.iter_mut().enumerate() {
+                    *t = self.t_at(x + i as u32, y).unwrap_or(f64::NAN);
+                }
+            }
+            Shape::Radial {
+                inverse,
+                focal,
+                axis,
+                a,
+            } => {
+                // `conical_t` where it has exactly one answer: the point is
+                // on one circle with a radius, and it is this root's.
+                let [ia, ib, ic, id, ie, iff] = inverse.as_coefficients();
+                let (across, down) = (ic * py, id * py);
+                for (i, t) in ts.iter_mut().enumerate() {
+                    let px = centre(i);
+                    let dx = ia * px + across + ie - focal.x;
+                    let dy = ib * px + down + iff - focal.y;
+                    let b = dx * axis.0 + dy * axis.1;
+                    let c = dx * dx + dy * dy;
+                    *t = (b - sqrt(b * b - a * c)) / a;
+                }
+                // Rounding at the focal point itself, or a point too far to
+                // square: decided as a single pixel is.
+                if !ts.iter().fold(true, |all, &t| all & (t >= 0.0)) {
+                    for (i, t) in ts.iter_mut().enumerate() {
+                        *t = self.t_at(x + i as u32, y).unwrap_or(f64::NAN);
+                    }
+                }
+            }
+            Shape::Conic {
+                inverse,
+                center,
+                start,
+                from,
+                per,
+            } => {
+                let [ia, ib, ic, id, ie, iff] = inverse.as_coefficients();
+                let (across, down) = (ic * py, id * py);
+                for (i, t) in ts.iter_mut().enumerate() {
+                    let px = centre(i);
+                    let dx = ia * px + across + ie - center.x;
+                    let dy = ib * px + down + iff - center.y;
+                    *t = (turn(dx, dy, start) - from) * per;
+                }
+            }
+        }
+        // `extend`, without its early return: infinity becomes NaN, which the
+        // other two make of it by themselves.
+        match self.extend {
+            Extend::Pad => ts.iter_mut().for_each(|t| {
+                *t = if t.abs() < f64::INFINITY {
+                    t.clamp(0.0, 1.0)
+                } else {
+                    f64::NAN
+                };
+            }),
+            Extend::Repeat => ts.iter_mut().for_each(|t| *t -= floor(*t)),
+            Extend::Reflect => ts.iter_mut().for_each(|t| {
+                let m = *t - 2.0 * floor(0.5 * *t);
+                *t = if m > 1.0 { 2.0 - m } else { m };
+            }),
+        }
+    }
+
+    /// The first `channels` of [`GradientPaint::color_at`] for each of `ts`,
+    /// which are extended; NaN is left transparent.
+    #[inline(always)]
+    fn colors(&self, ts: &[f64], channels: usize, colors: &mut [[f32; RUN]; 4]) {
+        let stops = self.stops;
+        let (first, last) = (stops[0], stops[stops.len() - 1]);
+        let mut start = 0;
+        while let Some(&t) = ts.get(start) {
+            let rest = &ts[start..];
+            // Pixels next to each other nearly always lie between the same
+            // two stops, so the search is per stretch of them.
+            let len = if t.is_nan() {
+                stretch(rest, |t| t.is_nan())
+            } else if t <= first.offset {
+                let len = stretch(rest, |t| t <= first.offset);
+                flat(colors, start, len, first.color);
+                len
+            } else if t >= last.offset {
+                let len = stretch(rest, |t| (t >= last.offset) & (t > first.offset));
+                flat(colors, start, len, last.color);
+                len
+            } else {
+                // The first stop past `t`, which is strictly between the
+                // first and the last.
+                let next = stops.partition_point(|stop| stop.offset <= t);
+                let (from, to) = (stops[next - 1], stops[next]);
+                let len = stretch(rest, |t| {
+                    (t > first.offset) & (t >= from.offset) & (t < to.offset)
+                });
+                // Never zero: a hard stop is stepped over by the search.
+                let span = to.offset - from.offset;
+                let mut factors = [0.0f32; RUN];
+                let factors = &mut factors[..len];
+                for (f, &t) in factors.iter_mut().zip(rest) {
+                    *f = ((t - from.offset) / span) as f32;
+                }
+                for (channel, out) in colors.iter_mut().enumerate().take(channels) {
+                    let base = from.color[channel];
+                    let delta = to.color[channel] - base;
+                    for (v, &f) in out[start..start + len].iter_mut().zip(&*factors) {
+                        *v = base + delta * f;
+                    }
+                }
+                len
+            };
+            start += len;
+        }
+    }
+}
+
+/// How many of `ts` from the first on `holds`; the first one does.
+#[inline(always)]
+fn stretch(ts: &[f64], holds: impl Fn(f64) -> bool) -> usize {
+    let mut len = 0;
+    for block in ts.chunks(8) {
+        if block.iter().fold(true, |all, &t| all & holds(t)) {
+            len += block.len();
+        } else {
+            len += block.iter().take_while(|&&t| holds(t)).count();
+            break;
+        }
+    }
+    // One at least, so a caller always moves on.
+    len.max(1)
+}
+
+/// Gives `len` pixels from `start` one colour.
+#[inline(always)]
+fn flat(colors: &mut [[f32; RUN]; 4], start: usize, len: usize, color: [f32; 4]) {
+    for (out, v) in colors.iter_mut().zip(color) {
+        out[start..start + len].fill(v);
+    }
+}
+
+/// Bytes to levels.
+#[inline(always)]
+fn decode(bytes: &mut [u32], tables: &FineTables) {
+    match tables.space() {
+        BlendSpace::Srgb => bytes.iter_mut().for_each(|v| *v = byte_level(*v)),
+        BlendSpace::LinearLight => bytes.iter_mut().for_each(|v| *v = tables.decode(*v as u8)),
+    }
 }
 
 /// Applies an extend mode, mapping any `t` into `[0, 1]`.
@@ -351,6 +732,50 @@ fn extend(t: f64, mode: Extend) -> Option<f64> {
             if m > 1.0 { 2.0 - m } else { m }
         }
     })
+}
+
+/// `atan(m) / (m·2π)` for `m` in `[0, 1]`, in powers of `m²`: fitted at
+/// Chebyshev nodes, off by at most 5·10⁻¹⁰ of a turn, and by nothing at
+/// `m = 1`, so a diagonal is an eighth of a turn exactly.
+const TURN: [f64; 10] = [
+    0.15915494287999252,
+    -0.05305155691317066,
+    0.031827925333218536,
+    -0.022695520481788984,
+    0.01739936189629841,
+    -0.013289000025022741,
+    0.009086085030558381,
+    -0.004830649317659669,
+    0.001669161222846537,
+    -0.0002707496252723183,
+];
+
+/// How far the direction `(dx, dy)` lies clockwise (y down) past `start`,
+/// which is measured from straight up; both in turns, the result in `[0, 1]`.
+/// The centre itself counts as straight up. NaN where the direction cannot be
+/// told.
+///
+/// Plain arithmetic and no branches, so a run of these compiles to vectors
+/// and gives what one alone does.
+#[inline(always)]
+fn turn(dx: f64, dy: f64, start: f64) -> f64 {
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let steep = ax > ay;
+    let (low, high) = if steep { (ay, ax) } else { (ax, ay) };
+    // At the centre, 0 over 1.
+    let m = low / if high == 0.0 { 1.0 } else { high };
+    let square = m * m;
+    let [head @ .., last] = &TURN;
+    let mut sum = *last;
+    for &c in head.iter().rev() {
+        sum = sum * square + c;
+    }
+    let eighth = sum * m;
+    let quarter = if steep { 0.25 - eighth } else { eighth };
+    let half = if dy > 0.0 { 0.5 - quarter } else { quarter };
+    let whole = if dx < 0.0 { 1.0 - half } else { half };
+    let past = whole - start;
+    past - floor(past)
 }
 
 /// `t` for the point `p − focal` on a two-point conical gradient from the
@@ -396,6 +821,7 @@ fn conical_t(px: f64, py: f64, axis: (f64, f64), a: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec};
 
     #[test]
     fn extend_modes_fold_t_into_the_unit_interval() {
@@ -452,6 +878,211 @@ mod tests {
         let a = 100.0 - 4.0;
         assert_eq!(conical_t(0.0, 5.0, axis, a), None);
         assert!(conical_t(10.0, 0.0, axis, a).is_some());
+    }
+
+    #[test]
+    fn a_turn_is_the_angle_from_straight_up_clockwise() {
+        let exact = [
+            ((0.0, -3.0), 0.0),
+            ((2.0, -2.0), 0.125),
+            ((5.0, 0.0), 0.25),
+            ((7.0, 7.0), 0.375),
+            ((0.0, 1.0), 0.5),
+            ((-4.0, 4.0), 0.625),
+            ((-1.0, 0.0), 0.75),
+            ((-9.0, -9.0), 0.875),
+            ((0.0, 0.0), 0.0),
+        ];
+        for ((dx, dy), expected) in exact {
+            assert_eq!(turn(dx, dy, 0.0), expected, "({dx}, {dy})");
+        }
+        for i in 0..100_000 {
+            let angle = core::f64::consts::TAU * f64::from(i) / 100_000.0;
+            let found = turn(3.0 * angle.sin(), -3.0 * angle.cos(), 0.0);
+            let apart = (found - f64::from(i) / 100_000.0).abs();
+            assert!(apart < 5e-10 || apart > 1.0 - 5e-10, "{i}: {found}");
+        }
+        assert!(turn(f64::INFINITY, f64::INFINITY, 0.0).is_nan());
+        assert!(turn(f64::NAN, 1.0, 0.0).is_nan());
+    }
+
+    /// Checks every run of every row of a `160 × 9` surface against
+    /// [`GradientPaint::levels_at`], pixel by pixel, and returns how many
+    /// pixels were painted.
+    fn check_runs(paint: &GradientPaint<'_>, what: &str) -> usize {
+        let mut painted = 0;
+        for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
+            let tables = FineTables::for_space(space);
+            for simd in [Simd::Scalar, Simd::Avx2] {
+                if !simd.is_available() {
+                    continue;
+                }
+                // Whole runs, short ones, and one that starts off a block.
+                for (y, len) in (0..9u32).zip([64, 64, 63, 1, 7, 8, 9, 33, 64]) {
+                    for full in [false, true] {
+                        for x in (y..160).step_by(len) {
+                            let mut pixels = vec![[9u8; 4]; len];
+                            let mut levels = Levels::new();
+                            let how =
+                                paint.run((x, y), &mut pixels, full, &mut levels, &tables, simd);
+                            assert!(full || how != Painted::Stored);
+                            for (i, pixel) in pixels.iter().enumerate() {
+                                let one = paint.levels_at(x + i as u32, y, &tables);
+                                painted += usize::from(one.is_some());
+                                let at = format!("{what} {space:?} {simd:?} ({x}, {y}) + {i}");
+                                match how {
+                                    Painted::Nothing => assert_eq!(one, None, "{at}"),
+                                    Painted::Levels => {
+                                        let run = levels.0.each_ref().map(|c| c[i]);
+                                        assert_eq!(run, one.unwrap_or([0; 4]), "{at}");
+                                    }
+                                    Painted::Stored => {
+                                        let [r, g, b, a] = one.expect("stored, so painted");
+                                        assert_eq!(a, LINEAR_SCALE, "{at}");
+                                        let rgb = [r, g, b].map(|v| tables.encode(v));
+                                        assert_eq!(*pixel, [rgb[0], rgb[1], rgb[2], 255], "{at}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        painted
+    }
+
+    #[test]
+    fn a_run_holds_what_each_of_its_pixels_does() {
+        let stop = |offset: f32, r, g, b, a| (offset, Color::from_srgb8(r, g, b, a));
+        let opaque = [stop(0.0, 255, 0, 0, 255), stop(1.0, 0, 0, 255, 255)];
+        // Hard stops at both ends and inside, and a stop faded to nothing.
+        let hard = [
+            stop(0.0, 9, 8, 7, 255),
+            stop(0.0, 200, 10, 90, 128),
+            stop(0.4, 0, 0, 0, 0),
+            stop(0.4, 0, 255, 0, 255),
+            stop(1.0, 30, 60, 90, 1),
+            stop(1.0, 255, 255, 255, 255),
+        ];
+        // More stops than a run has pixels.
+        let dense: Vec<_> = (0..200u32)
+            .map(|i| {
+                stop(
+                    i as f32 / 199.0,
+                    i as u8,
+                    (i * 7) as u8,
+                    (i * 31) as u8,
+                    255,
+                )
+            })
+            .collect();
+        // Ends inside `0..1`, so both flat parts show.
+        let inner = [stop(0.3, 1, 2, 3, 200), stop(0.6, 250, 240, 230, 255)];
+        let p = Point::new;
+        let radial = |center, radius, focal| GradientGeometry::Radial {
+            center,
+            radius,
+            focal,
+        };
+        // Its centre is a pixel's, which has no direction.
+        let conic = |start_angle, turns| GradientGeometry::Conic {
+            center: p(80.5, 4.5),
+            start_angle,
+            turns,
+        };
+        let geometries = [
+            (
+                "across",
+                GradientGeometry::Linear {
+                    start: p(0.0, 0.0),
+                    end: p(160.0, 0.0),
+                },
+            ),
+            (
+                "down",
+                GradientGeometry::Linear {
+                    start: p(0.0, 0.0),
+                    end: p(0.0, 9.0),
+                },
+            ),
+            (
+                "aslant",
+                GradientGeometry::Linear {
+                    start: p(130.0, 8.0),
+                    end: p(20.0, 1.0),
+                },
+            ),
+            (
+                "no length",
+                GradientGeometry::Linear {
+                    start: p(3.0, 3.0),
+                    end: p(3.0, 3.0),
+                },
+            ),
+            ("centred", radial(p(80.5, 4.5), 40.0, p(80.5, 4.5))),
+            ("focal inside", radial(p(80.0, 4.0), 50.0, p(60.0, 2.0))),
+            (
+                "focal on the circle",
+                radial(p(80.0, 4.0), 50.0, p(30.0, 4.0)),
+            ),
+            ("focal outside", radial(p(100.0, 4.0), 20.0, p(60.5, 4.5))),
+            ("no radius", radial(p(80.0, 4.0), 0.0, p(80.0, 4.0))),
+            ("swept", conic(0.0, (0.0, 1.0))),
+            ("swept from an angle", conic(-7.5, (0.1, 0.35))),
+            ("swept backwards", conic(2.0, (0.8, -0.3))),
+            ("swept nowhere", conic(1.0, (0.4, 0.4))),
+        ];
+        let mut prepared = Vec::new();
+        for stops in [&opaque[..], &hard, &dense, &inner, &opaque[..1]] {
+            GradientStop::prepare_into(stops.iter().copied(), &mut prepared);
+            for (name, geometry) in geometries {
+                for extend in [Extend::Pad, Extend::Repeat, Extend::Reflect] {
+                    for transform in [Affine::IDENTITY, Affine::rotate(0.3)] {
+                        let paint = GradientPaint::new(
+                            geometry,
+                            extend,
+                            transform,
+                            &prepared,
+                            PixelFormat::Rgba8Premul,
+                        )
+                        .expect("a paint");
+                        let what = format!("{name}, {} stops, {extend:?}", stops.len());
+                        assert!(check_runs(&paint, &what) > 0, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gradient_too_far_to_measure_paints_nothing_in_a_run_either() {
+        let mut stops = Vec::new();
+        let colors = [(0.0, Color::BLACK), (1.0, Color::WHITE)];
+        GradientStop::prepare_into(colors.into_iter(), &mut stops);
+        for geometry in [
+            GradientGeometry::Linear {
+                start: Point::new(1e308, 0.0),
+                end: Point::new(1e308, 1e-3),
+            },
+            GradientGeometry::Radial {
+                center: Point::new(1e200, 0.0),
+                radius: 1.0,
+                focal: Point::new(1e200, 0.0),
+            },
+            GradientGeometry::Conic {
+                center: Point::new(f64::INFINITY, f64::INFINITY),
+                start_angle: 0.0,
+                turns: (0.0, 1.0),
+            },
+        ] {
+            for extend in [Extend::Pad, Extend::Repeat, Extend::Reflect] {
+                let format = PixelFormat::Rgba8Premul;
+                let paint =
+                    GradientPaint::new(geometry, extend, Affine::IDENTITY, &stops, format).unwrap();
+                check_runs(&paint, "too far");
+            }
+        }
     }
 
     #[test]

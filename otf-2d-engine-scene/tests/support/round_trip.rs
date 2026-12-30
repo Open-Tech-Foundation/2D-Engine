@@ -106,6 +106,7 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 transform,
                 options: glyph_options,
                 text: run.text(),
+                letter_spacing: run.letter_spacing(),
                 draw: options(overprint),
                 mode: run.mode(),
                 stroke: stroke.as_ref().map(|(style, paint)| (style, paint)),
@@ -225,6 +226,19 @@ fn repaint(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, paint: Paint
             center,
             radius,
             focal,
+            stops: restops(sb, stops),
+            extend,
+        },
+        Paint::ConicGradient {
+            center,
+            start_angle,
+            turns,
+            stops,
+            extend,
+        } => Paint::ConicGradient {
+            center,
+            start_angle,
+            turns,
             stops: restops(sb, stops),
             extend,
         },
@@ -438,6 +452,16 @@ fn paint_text(resolved: &ResolvedScene<'_>, paint: Paint) -> String {
             extend,
         } => format!(
             "radial({center:?},{radius},{focal:?},{extend:?},[{}])",
+            stops(s)
+        ),
+        Paint::ConicGradient {
+            center,
+            start_angle,
+            turns,
+            stops: s,
+            extend,
+        } => format!(
+            "conic({center:?},{start_angle},{turns:?},{extend:?},[{}])",
             stops(s)
         ),
         // By what the transform is, not which handle names it.

@@ -12,7 +12,7 @@
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, DropShadow,
     EncodeError, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join,
@@ -73,6 +73,8 @@ enum Op {
         /// Source text and cluster offsets, often deliberately wrong: offsets
         /// past the end, inside a multi-byte character, the wrong count.
         text: Option<(String, Vec<u32>)>,
+        /// Sometimes not finite.
+        letter_spacing: Option<f32>,
         /// A text render mode (D-106), and a stroke that may not go with it.
         mode: u32,
         stroke: Option<(StrokeSpec, PaintSpec)>,
@@ -99,7 +101,8 @@ enum Op {
     /// any of them invalid.
     Shadow {
         rect: [f64; 4],
-        radii: [f64; 4],
+        /// Across each corner, and how many times that down (D-119).
+        radii: ([f64; 4], f64),
         offset: [f64; 2],
         blur: f64,
         spread: f64,
@@ -302,6 +305,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             glyphs,
             variations,
             text,
+            letter_spacing,
             mode,
             stroke: outline,
         } => {
@@ -319,6 +323,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
                 text: text
                     .as_ref()
                     .map(|(text, clusters)| SourceText::with_clusters(text, clusters)),
+                letter_spacing: *letter_spacing,
                 mode,
                 stroke: outline.as_ref().map(|(style, paint)| (style, paint)),
                 ..TextRun::new(FontRef::new(0), *size, &Paint::hex(0xffffffff), &glyphs)
@@ -370,13 +375,15 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             color,
         } => {
             let [x0, y0, x1, y1] = *rect;
-            let [tl, tr, br, bl] = *radii;
+            let ([tl, tr, br, bl], down) = *radii;
+            let radii = CornerRadii::from(RectRadii::new(tl, tr, br, bl))
+                .map(|r| Vec2::new(r.x, r.y * down));
             let shadow = BoxShadow {
                 offset: Vec2::new(offset[0], offset[1]),
                 blur: *blur,
                 spread: *spread,
                 inset: *inset,
-                ..BoxShadow::new(Rect::new(x0, y0, x1, y1), RectRadii::new(tl, tr, br, bl))
+                ..BoxShadow::new(Rect::new(x0, y0, x1, y1), radii)
             };
             let [r, g, b, a] = *color;
             let result = sb.box_shadow(
@@ -384,13 +391,16 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
                 Affine::new(*transform),
                 Color::from_srgb8(r, g, b, a).into(),
             );
-            // Refused exactly when the shadow, or its transform, is invalid.
+            // Refused exactly when the shadow, or its transform, is invalid,
+            // or when the layer already has its mask, which comes last.
             let transform_ok = transform.iter().all(|v| v.is_finite());
-            assert_eq!(
-                result.is_ok(),
-                shadow.is_valid() && transform_ok,
-                "{shadow:?}"
-            );
+            if result != Err(EncodeError::AfterMask) {
+                assert_eq!(
+                    result.is_ok(),
+                    shadow.is_valid() && transform_ok,
+                    "{shadow:?}"
+                );
+            }
             result
         }
         Op::PushTag(fields) => {
@@ -539,15 +549,21 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 "[a-zதமிழ்हिंदीعربي]{0,8}",
                 prop::collection::vec(0u32..24, 0..6)
             )),
+            prop_oneof![
+                Just(None),
+                (-4.0f32..4.0).prop_map(Some),
+                arb_f32().prop_map(Some)
+            ],
             0u32..8,
             prop::option::of((arb_stroke(), arb_paint()))
         )
             .prop_map(
-                |(size, glyphs, variations, text, mode, stroke)| Op::Glyphs {
+                |(size, glyphs, variations, text, letter_spacing, mode, stroke)| Op::Glyphs {
                     size,
                     glyphs,
                     variations,
                     text,
+                    letter_spacing,
                     mode,
                     stroke
                 }
@@ -558,6 +574,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
             glyphs: vec![(1, 0.0, 0.0)],
             variations: 0,
             text: None,
+            letter_spacing: Some(width),
             mode,
             stroke: TextRenderMode::from_u32(mode)
                 .is_some_and(TextRenderMode::strokes)
@@ -597,7 +614,10 @@ fn arb_op() -> impl Strategy<Value = Op> {
         (
             (
                 prop::array::uniform4(arb_f64()),
-                prop::array::uniform4(arb_f64())
+                (
+                    prop::array::uniform4(arb_f64()),
+                    prop_oneof![3 => Just(1.0), 1 => arb_f64()]
+                )
             ),
             (prop::array::uniform2(arb_f64()), arb_f64(), arb_f64()),
             (any::<bool>(), arb_affine(), any::<[u8; 4]>()),

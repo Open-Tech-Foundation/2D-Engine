@@ -21,7 +21,7 @@
 
 use alloc::vec::Vec;
 
-use crate::strips::{StripKind, Strips};
+use crate::strips::Strips;
 
 /// One byte of clip coverage per pixel, over a rectangle of the target.
 #[derive(Debug, Default, Clone)]
@@ -30,6 +30,9 @@ pub struct CoverageMask {
     y: u32,
     width: u32,
     height: u32,
+    /// Something narrows the mask, and `data` says how; until then every
+    /// pixel of the rectangle is open.
+    narrowed: bool,
     data: Vec<u8>,
     /// One path's coverage, before it is multiplied in.
     scratch: Vec<u8>,
@@ -48,9 +51,7 @@ impl CoverageMask {
         self.y = y;
         self.width = width;
         self.height = height;
-        let len = width as usize * height as usize;
-        self.data.clear();
-        self.data.resize(len, 255);
+        self.narrowed = false;
     }
 
     /// Narrows the mask to what `strips` cover: the clip path they were
@@ -59,44 +60,22 @@ impl CoverageMask {
     /// Coverage outside the mask's rectangle is ignored, and pixels inside it
     /// that the strips do not reach are closed.
     pub fn intersect(&mut self, strips: &Strips<'_>) {
-        let len = self.data.len();
-        self.scratch.clear();
-        self.scratch.resize(len, 0);
-        let band_height = strips.geometry().height as u32;
-        let (x0, y0) = (self.x, self.y);
-        let (x1, y1) = (x0 + self.width, y0 + self.height);
-        let width = self.width as usize;
-
-        for strip in strips.strips() {
-            let alphas = strips.strip_alphas(strip);
-            let first = strip.x.max(x0);
-            let last = (strip.x + strip.width).min(x1);
-            if first >= last {
-                continue;
-            }
-            for row in 0..strip.rows as u32 {
-                let y = strip.band * band_height + row;
-                if y < y0 || y >= y1 {
-                    continue;
-                }
-                let line = (y - y0) as usize * width;
-                for x in first..last {
-                    let alpha = match strip.kind {
-                        StripKind::Uniform { .. } => alphas.get(row as usize),
-                        StripKind::Alpha { .. } => {
-                            alphas.get(row as usize * strip.width as usize + (x - strip.x) as usize)
-                        }
-                    };
-                    if let Some(&alpha) = alpha {
-                        self.scratch[line + (x - x0) as usize] = alpha;
-                    }
-                }
+        let len = self.width as usize * self.height as usize;
+        // The first path is the mask; any other is multiplied in.
+        let path = if self.narrowed {
+            &mut self.scratch
+        } else {
+            &mut self.data
+        };
+        path.clear();
+        path.resize(len, 0);
+        strips.write_coverage(self.x, self.y, self.width, self.height, path);
+        if self.narrowed {
+            for (open, &path) in self.data.iter_mut().zip(&self.scratch) {
+                *open = mul_coverage(*open, path);
             }
         }
-
-        for (open, &path) in self.data.iter_mut().zip(&self.scratch) {
-            *open = mul_coverage(*open, path);
-        }
+        self.narrowed = true;
     }
 
     /// The coverage at pixel `(x, y)`; closed outside the mask's rectangle.
@@ -109,7 +88,37 @@ impl CoverageMask {
         if dx >= self.width || dy >= self.height {
             return 0;
         }
+        if !self.narrowed {
+            return 255;
+        }
         self.data[dy as usize * self.width as usize + dx as usize]
+    }
+
+    /// Multiplies this mask's coverage of the pixels from `(x, y)` rightwards
+    /// into `coverage`: [`CoverageMask::at`] for each.
+    #[inline]
+    pub(crate) fn apply(&self, x: u32, y: u32, coverage: &mut [u8]) {
+        let end = x as usize + coverage.len();
+        // The part of the pixels the mask's rectangle holds.
+        let (left, right) = (self.x as usize, self.x as usize + self.width as usize);
+        let first = (x as usize).max(left);
+        let last = end.min(right);
+        if y < self.y || y - self.y >= self.height || first >= last {
+            coverage.fill(0);
+            return;
+        }
+        let start = first - x as usize;
+        let inside = start + last - first;
+        coverage[..start].fill(0);
+        coverage[inside..].fill(0);
+        if !self.narrowed {
+            return;
+        }
+        let line = (y - self.y) as usize * self.width as usize;
+        let open = &self.data[line + first - left..line + last - left];
+        for (coverage, &open) in coverage[start..inside].iter_mut().zip(open) {
+            *coverage = mul_coverage(*coverage, open);
+        }
     }
 
     /// The rectangle covered, as `(x, y, width, height)` in pixels.
@@ -158,5 +167,33 @@ mod tests {
         assert_eq!(mask.at(14, 20), 0);
         assert_eq!(mask.at(10, 23), 0);
         assert_eq!(mask.at(10, 19), 0);
+    }
+
+    #[test]
+    fn a_row_of_the_mask_is_its_pixels_one_by_one() {
+        let mut mask = CoverageMask::new();
+        mask.reset(10, 20, 7, 3);
+        let narrowed: Vec<u8> = (0..21).map(|i| i * 12).collect();
+        for data in [Vec::new(), narrowed] {
+            mask.narrowed = !data.is_empty();
+            mask.data = data;
+            check_rows(&mask);
+        }
+    }
+
+    fn check_rows(mask: &CoverageMask) {
+        for y in 18..25 {
+            for x in 0..20 {
+                for len in 0..20usize {
+                    let before: Vec<u8> = (0..len).map(|i| 255 - (i * 9) as u8).collect();
+                    let mut row = before.clone();
+                    mask.apply(x, y, &mut row);
+                    for (i, (&got, &was)) in row.iter().zip(&before).enumerate() {
+                        let expected = mul_coverage(was, mask.at(x + i as u32, y));
+                        assert_eq!(got, expected, "({x}, {y}) + {i} of {len}");
+                    }
+                }
+            }
+        }
     }
 }

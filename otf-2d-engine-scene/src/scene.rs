@@ -406,10 +406,9 @@ impl Scene {
     pub fn shadow(&self, handle: ShadowRef) -> Option<BoxShadow> {
         let desc = self.shadows.get(handle.get()?)?;
         let [x0, y0, x1, y1] = desc.rect;
-        let [tl, tr, br, bl] = desc.radii;
         Some(BoxShadow {
             rect: otf_2d_engine_geom::Rect::new(x0, y0, x1, y1),
-            radii: otf_2d_engine_geom::RectRadii::new(tl, tr, br, bl),
+            radii: otf_2d_engine_geom::CornerRadii::from_array(desc.radii),
             offset: otf_2d_engine_geom::Vec2::new(desc.offset[0], desc.offset[1]),
             blur: desc.blur,
             spread: desc.spread,
@@ -608,6 +607,13 @@ impl Scene {
                 center: Point::new(g0, g1),
                 radius: g2,
                 focal: (desc.flags & PAINT_FLAG_HAS_FOCAL != 0).then(|| Point::new(g3, g4)),
+                stops: stops(),
+                extend,
+            },
+            PaintKind::ConicGradient => Paint::ConicGradient {
+                center: Point::new(g0, g1),
+                start_angle: g2,
+                turns: (g3, g4),
                 stops: stops(),
                 extend,
             },
@@ -1136,6 +1142,26 @@ impl Scene {
                     reserved: 0,
                 }
             }
+            Paint::ConicGradient {
+                center,
+                start_angle,
+                turns,
+                stops,
+                extend,
+            } => PaintDesc {
+                kind: PaintKind::ConicGradient.to_u32(),
+                mode: extend as u32,
+                color_space: color_space_to_u32(ColorSpace::Srgb),
+                flags: 0,
+                color: [0.0; 4],
+                geometry: [center.x, center.y, start_angle, turns.0, turns.1, 0.0],
+                stops_offset: run(self, stops).offset,
+                stops_len: run(self, stops).len,
+                image: NO_REF,
+                transform: NO_REF,
+                print_color: NO_REF,
+                reserved: 0,
+            },
             Paint::Image {
                 image,
                 sampling,
@@ -1271,8 +1297,18 @@ impl Scene {
             mode: TextRenderMode::Fill as u32,
             stroke: NO_REF,
             stroke_paint: NO_REF,
+            letter_spacing: 0.0,
+            letter_spacing_known: 0,
         });
         GlyphRunRef::new((self.glyph_runs.len() - 1) as u32)
+    }
+
+    /// Records the letter spacing in `run`'s positions (D-121).
+    pub(crate) fn set_run_letter_spacing(&mut self, run: GlyphRunRef, spacing: Option<f32>) {
+        if let Some(desc) = self.glyph_runs.get_mut(run.index() as usize) {
+            desc.letter_spacing = spacing.unwrap_or(0.0);
+            desc.letter_spacing_known = u32::from(spacing.is_some());
+        }
     }
 
     /// Sets what `run` does with its glyphs (D-106), and the stroke of a mode
@@ -1383,15 +1419,9 @@ impl Scene {
     /// colour (D-99).
     pub fn encode_shadow(&mut self, shadow: &BoxShadow, transform: TransformRef, paint: PaintRef) {
         let r = shadow.rect;
-        let radii = shadow.radii;
         self.shadows.push(ShadowDesc {
             rect: [r.x0, r.y0, r.x1, r.y1],
-            radii: [
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            ],
+            radii: shadow.radii.to_array(),
             offset: [shadow.offset.x, shadow.offset.y],
             blur: shadow.blur,
             spread: shadow.spread,

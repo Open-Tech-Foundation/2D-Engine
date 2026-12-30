@@ -637,6 +637,7 @@ impl<'a> SceneBuilder<'a> {
             glyphs,
             options,
             text,
+            letter_spacing: None,
             draw: *draw,
             mode: TextRenderMode::Fill,
             stroke: None,
@@ -648,7 +649,8 @@ impl<'a> SceneBuilder<'a> {
     /// not.
     ///
     /// [`EncodeError::InvalidTextStroke`] unless a stroke is given exactly
-    /// when the mode strokes.
+    /// when the mode strokes, and [`EncodeError::InvalidGlyphRun`] for a
+    /// letter spacing that is not finite.
     pub fn draw_text_run(&mut self, run: &TextRun<'_>) -> Result<(), EncodeError> {
         let TextRun {
             font,
@@ -658,6 +660,7 @@ impl<'a> SceneBuilder<'a> {
             glyphs,
             options,
             text,
+            letter_spacing,
             draw,
             mode,
             stroke,
@@ -669,6 +672,9 @@ impl<'a> SceneBuilder<'a> {
         check_transform(transform)?;
         self.check_paint(paint)?;
         check_glyph_run(size, glyphs, &options)?;
+        if letter_spacing.is_some_and(|spacing| !spacing.is_finite()) {
+            return Err(EncodeError::InvalidGlyphRun);
+        }
         if mode.strokes() != stroke.is_some() {
             return Err(EncodeError::InvalidTextStroke);
         }
@@ -692,6 +698,7 @@ impl<'a> SceneBuilder<'a> {
         let run = self
             .scene
             .encode_glyph_run(font, size, glyphs, &options, text);
+        self.scene.set_run_letter_spacing(run, letter_spacing);
         self.scene.set_run_mode(run, mode, stroke);
         self.scene.encode_glyphs(run, transform, paint);
         self.scene.mark_overprint(draw.overprint);
@@ -1160,6 +1167,14 @@ impl<'a> SceneBuilder<'a> {
                 focal,
                 ..
             } => center.is_finite() && radius.is_finite() && focal.is_none_or(|f| f.is_finite()),
+            Paint::ConicGradient {
+                center,
+                start_angle,
+                turns,
+                ..
+            } => [center.x, center.y, start_angle, turns.0, turns.1]
+                .iter()
+                .all(|v| v.is_finite()),
             Paint::Image { .. } => true,
             Paint::Pattern { pattern, color, .. } => return self.check_pattern(pattern, color),
         };

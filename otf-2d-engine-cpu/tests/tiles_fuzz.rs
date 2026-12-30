@@ -19,7 +19,7 @@ mod support;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{Backdrop, CpuRenderer, ImageView, Pipeline, PixelFormat, RenderParams};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_raster::TileGeometry;
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, Cap, ColorStop, Dash, DropShadow, Extend, FillRule, FontIdentity,
@@ -93,7 +93,8 @@ enum Op {
     /// A box shadow (D-99): box, radii, offset, blur and spread.
     Shadow {
         rect: (f64, f64, f64, f64),
-        radii: [f64; 4],
+        /// Across each corner, and how many times that down (D-119).
+        radii: ([f64; 4], f64),
         shape: (f64, f64, f64, f64),
         inset: bool,
         transform: [f64; 6],
@@ -119,6 +120,8 @@ enum PaintSpec {
     Solid([u8; 4]),
     Linear((f64, f64), (f64, f64), [u8; 4], u8),
     Radial((f64, f64), f64, [u8; 4], u8),
+    /// Centre, start angle, where the stops lie in turns.
+    Conic((f64, f64), f64, (f64, f64), [u8; 4], u8),
 }
 
 /// Coordinates mostly on the surface, at any fraction of a pixel, and now
@@ -176,6 +179,8 @@ fn paint() -> impl Strategy<Value = PaintSpec> {
             .prop_map(|(a, b, c, e)| PaintSpec::Linear(a, b, c, e)),
         1 => (point(), 1.0..60.0f64, any::<[u8; 4]>(), 0u8..3)
             .prop_map(|(c, r, k, e)| PaintSpec::Radial(c, r, k, e)),
+        1 => (point(), -9.0..9.0f64, (-1.5..1.5f64, -1.5..1.5f64), any::<[u8; 4]>(), 0u8..3)
+            .prop_map(|(c, a, t, k, e)| PaintSpec::Conic(c, a, t, k, e)),
     ]
 }
 
@@ -221,8 +226,17 @@ fn op() -> impl Strategy<Value = Op> {
 fn shadow() -> BoxedStrategy<Op> {
     (
         (coordinate(), coordinate(), 0.0..48.0f64, 0.0..48.0f64),
-        prop::array::uniform4(0.0..20.0f64),
-        (-12.0..12.0f64, -12.0..12.0f64, 0.0..40.0f64, -10.0..10.0f64),
+        (
+            prop::array::uniform4(0.0..20.0f64),
+            prop_oneof![Just(1.0), 0.0..3.0f64],
+        ),
+        (
+            -12.0..12.0f64,
+            -12.0..12.0f64,
+            // No blur is drawn another way (D-120).
+            prop_oneof![1 => Just(0.0), 2 => 0.0..40.0f64],
+            -10.0..10.0f64,
+        ),
         any::<bool>(),
         transform(),
         any::<[u8; 4]>(),
@@ -349,6 +363,13 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
             stops: stops(c)?,
             extend: extend(e),
         },
+        PaintSpec::Conic(center, start_angle, turns, c, e) => Paint::ConicGradient {
+            center: Point::new(center.0, center.1),
+            start_angle,
+            turns,
+            stops: stops(c)?,
+            extend: extend(e),
+        },
     })
 }
 
@@ -452,7 +473,7 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                 }
                 Op::Shadow {
                     rect: (x, y, w, h),
-                    radii: [tl, tr, br, bl],
+                    radii: ([tl, tr, br, bl], down),
                     shape: (dx, dy, blur, spread),
                     inset,
                     transform,
@@ -465,7 +486,8 @@ fn scene(ops: &[Op], space: BlendSpace) -> Scene {
                         inset: *inset,
                         ..BoxShadow::new(
                             Rect::new(*x, *y, x + w, y + h),
-                            RectRadii::new(*tl, *tr, *br, *bl),
+                            CornerRadii::from(RectRadii::new(*tl, *tr, *br, *bl))
+                                .map(|r| Vec2::new(r.x, r.y * down)),
                         )
                     };
                     let _ = sb.box_shadow(&shadow, Affine::new(*transform), rgba(*color).into());

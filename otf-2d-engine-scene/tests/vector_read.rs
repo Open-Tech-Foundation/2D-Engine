@@ -737,7 +737,7 @@ fn random_paint(sb: &mut SceneBuilder<'_>, which: u8, t: f32) -> Paint {
                 alternate: ProcessColor::Cmyk(Cmyk::new(0.0, 0.1, 0.8, t)),
             })
         }
-        3 | 4 => {
+        3 | 4 | 7 => {
             let stops = sb
                 .intern_stops(&[
                     ColorStop::new(0.0, Color::from_rgba_f32(0.9, 0.1, t, 0.7)),
@@ -750,6 +750,14 @@ fn random_paint(sb: &mut SceneBuilder<'_>, which: u8, t: f32) -> Paint {
                     end: Point::new(10.0, 10.0 * t as f64),
                     stops,
                     extend: Extend::Repeat,
+                }
+            } else if which == 7 {
+                Paint::ConicGradient {
+                    center: Point::new(5.0, 5.0),
+                    start_angle: t as f64,
+                    turns: (0.1, 0.9),
+                    stops,
+                    extend: Extend::Reflect,
                 }
             } else {
                 Paint::RadialGradient {
@@ -850,7 +858,7 @@ fn build_random(ops: &[Op]) -> Scene {
                     .unwrap();
                     let mode = TextRenderMode::from_u32(mode).unwrap();
                     let style = StrokeStyle::new(t).with_dash(Dash::new(&[2.0, 1.0], t));
-                    let ink = random_paint(&mut sb, mode as u8 % 7, t);
+                    let ink = random_paint(&mut sb, mode as u8 % 8, t);
                     sb.draw_text_run(&TextRun {
                         transform: Affine::rotate(t as f64),
                         text: source,

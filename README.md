@@ -139,7 +139,7 @@ Rust 1.98.1+.
 | --- | --- |
 | Fills (non-zero, even-odd), lines, quadratic and cubic Béziers | ✅ |
 | Strokes: joins, caps, miter limits, dashes | ✅ |
-| Linear and radial gradients, pad/repeat/reflect | ✅ |
+| Linear, radial and conic gradients, pad/repeat/reflect | ✅ |
 | Rectangular and arbitrary path clips, nested | ✅ |
 | CMYK and spot colours | ✅ |
 | Images, nearest and bilinear, from caller-decoded pixels | ✅ |
@@ -150,7 +150,7 @@ Rust 1.98.1+.
 | f32 pipeline for wide gamut and heavy compositing | ✅ |
 | Text: glyph runs from `otf-fonts`, glyph cache | ✅ T4.1–T4.6: outlines, A8 glyph cache with budget, `COLR` v0/v1 colour glyphs in an RGBA atlas, synthetic bold and slant, 54 text goldens |
 | Tile cache and incremental redraw | Planned (M5) |
-| Blend modes, blur, conic gradients | Planned (M6) |
+| Blend modes, blur | Planned (M6) |
 | GPU backend | Planned (v2) |
 
 ## Crates

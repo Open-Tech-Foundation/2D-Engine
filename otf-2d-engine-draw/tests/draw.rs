@@ -342,6 +342,43 @@ fn a_drawing_renders_as_the_same_scene_built_by_hand() {
 }
 
 #[test]
+fn a_conic_fill_is_the_scenes_conic_gradient() {
+    for (turns, extend) in [((0.0, 1.0), Extend::Pad), ((-0.125, 0.25), Extend::Repeat)] {
+        let ours = drawing(vec![rect(
+            10.0,
+            10.0,
+            60.0,
+            40.0,
+            Style::fill(Fill::Conic {
+                center: Point::new(30.0, 28.0),
+                start_angle: 0.5,
+                turns,
+                stops: vec![Stop::new(0.0, ink()), Stop::new(1.0, accent())],
+                extend,
+            }),
+        )]);
+        let hand = by_hand(|sb| {
+            let stops = sb
+                .intern_stops(&[ColorStop::new(0.0, ink()), ColorStop::new(1.0, accent())])
+                .unwrap();
+            let conic = Paint::ConicGradient {
+                center: Point::new(30.0, 28.0),
+                start_angle: 0.5,
+                turns: (f64::from(turns.0), f64::from(turns.1)),
+                stops,
+                extend,
+            };
+            let path = PathBuilder::new()
+                .rect(Rect::new(10.0, 10.0, 70.0, 50.0))
+                .build();
+            sb.fill(FillRule::NonZero, Affine::IDENTITY, &conic, &path)
+                .unwrap();
+        });
+        assert!(render(&built(&ours)) == render(&hand), "{extend:?}");
+    }
+}
+
+#[test]
 fn group_transforms_compose_from_the_inside_out() {
     let inner = Affine::rotate_about(0.5, Point::new(20.0, 20.0));
     let outer = Affine::scale(1.5).then(Affine::translate(Vec2::new(10.0, 4.0)));
@@ -975,6 +1012,57 @@ fn every_bad_field_is_an_error_that_names_it() {
                 0.0,
                 1.0,
                 1.0,
+                Style::fill(Fill::Conic {
+                    center: Point::new(0.0, 0.0),
+                    start_angle: f32::NAN,
+                    turns: (0.0, 1.0),
+                    stops: vec![Stop::new(0.0, ink())],
+                    extend: Extend::Pad,
+                }),
+            )]),
+            "steps[0].style.fill.start_angle",
+            Problem::NotFinite,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                Style::fill(Fill::Conic {
+                    center: Point::new(0.0, 0.0),
+                    start_angle: 0.0,
+                    turns: (0.0, f32::INFINITY),
+                    stops: vec![Stop::new(0.0, ink())],
+                    extend: Extend::Pad,
+                }),
+            )]),
+            "steps[0].style.fill.turns",
+            Problem::NotFinite,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                Style::fill(Fill::Conic {
+                    center: Point::new(0.0, 0.0),
+                    start_angle: 0.0,
+                    turns: (0.0, 1.0),
+                    stops: Vec::new(),
+                    extend: Extend::Pad,
+                }),
+            )]),
+            "steps[0].style.fill.stops",
+            Problem::NoStops,
+        ),
+        (
+            drawing(vec![rect(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
                 Style::fill(Fill::Radial {
                     center: Point::new(0.0, 0.0),
                     radius: 4.0,
@@ -1406,6 +1494,17 @@ fn any_fill() -> BoxedStrategy<Fill> {
                 stops: stops.into_iter().map(|(o, c)| Stop::new(o, c)).collect(),
                 extend: Extend::Pad,
             }),
+        (
+            (any_f32(), any_f32(), any_f32()),
+            prop::collection::vec((any_f32(), any_ink()), 0..4)
+        )
+            .prop_map(|((start_angle, first, last), stops)| Fill::Conic {
+                center: Point::new(40.0, 40.0),
+                start_angle,
+                turns: (first, last),
+                stops: stops.into_iter().map(|(o, c)| Stop::new(o, c)).collect(),
+                extend: Extend::Repeat,
+            }),
     ]
     .boxed()
 }
@@ -1678,6 +1777,19 @@ fn any_renderable_fill() -> BoxedStrategy<Fill> {
                 radius,
                 stops: sorted_stops(stops),
                 extend: Extend::Pad,
+            }),
+        (
+            (any_sane_f32(), any_sane_f32()),
+            -9.0f32..9.0,
+            (-2.0f32..2.0, -2.0f32..2.0),
+            prop::collection::vec((0.0f32..=1.0, any_renderable_ink()), 1..4)
+        )
+            .prop_map(|((x, y), start_angle, turns, stops)| Fill::Conic {
+                center: Point::new(x as f64, y as f64),
+                start_angle,
+                turns,
+                stops: sorted_stops(stops),
+                extend: Extend::Reflect,
             }),
     ]
     .boxed()

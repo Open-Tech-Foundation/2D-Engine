@@ -22,19 +22,29 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii};
-use otf_2d_engine_scene::BoxShadow;
+use otf_2d_engine_geom::{Affine, CornerRadii, PathVerb, Point, Rect, Vec2};
+use otf_2d_engine_scene::{BoxShadow, FillRule};
+
+use crate::binning::{Binner, SurfaceSize, TileGeometry};
+use crate::fine::RUN;
+use crate::flatten::{DEFAULT_TOLERANCE, Flattener, clip_segments};
+use crate::strips::{Striper, Winding};
 
 /// How far a slice's weight reaches either side of the point, in standard
 /// deviations. Beyond six the Gaussian's mass is below 10⁻⁹.
 const REACH: f64 = 6.0;
 
-/// Most slices one corner is cut into.
+/// Most slices a circular corner is cut into.
 const CORNER_SLICES: usize = 32;
+
+/// Most slices an elliptical corner is cut into (D-119). `border-radius: 50%`
+/// makes corners as long as the box, where 32 steps would show under a small
+/// blur.
+const ELLIPSE_SLICES: usize = 256;
 
 /// Most slice boundaries: the box's top and bottom, the four corner
 /// bands' inner edges, and each corner's cuts.
-const MAX_BOUNDARIES: usize = 6 + 4 * (CORNER_SLICES - 1);
+const MAX_BOUNDARIES: usize = 6 + 4 * (ELLIPSE_SLICES - 1);
 
 /// A box shadow prepared for evaluation in its own local space.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +84,7 @@ impl ShadowShape {
     }
 
     /// Cuts `rect`, `radii` (already clamped) into slices.
-    fn slice(&mut self, rect: Rect, radii: RectRadii) {
+    fn slice(&mut self, rect: Rect, radii: CornerRadii) {
         if !(rect.height() > 0.0 && rect.width() > 0.0) {
             return;
         }
@@ -95,23 +105,32 @@ impl ShadowShape {
             (radii.bottom_left, false),
         ];
         for (r, top) in corners {
-            if r <= 0.0 {
+            if r.y <= 0.0 {
                 continue;
             }
             // Equal steps of angle: no step moves the run, or the row, by
-            // more than r·π/(2n), which this keeps near σ/4.
-            let cuts =
-                ((core::f64::consts::TAU * r / self.sigma).ceil() as usize).clamp(1, CORNER_SLICES);
+            // more than r·π/(2n), which this keeps near σ/4. What a step
+            // gets wrong is the corner it cuts off, across times down, so
+            // for an ellipse r is the two radii's geometric mean; half as
+            // many steps are within a tenth of a code there, but never so few
+            // that the corner's area is off.
+            let (steps, least, most) = if r.x == r.y {
+                (core::f64::consts::TAU * r.x, 1, CORNER_SLICES)
+            } else {
+                let mean = (r.x * r.y).sqrt();
+                (core::f64::consts::PI * mean, 8, ELLIPSE_SLICES)
+            };
+            let cuts = ((steps / self.sigma).ceil() as usize).clamp(least, most);
             for i in 0..cuts {
                 let theta = i as f64 * core::f64::consts::FRAC_PI_2 / cuts as f64;
-                let depth = r - r * theta.cos();
+                let depth = r.y - r.y * theta.cos();
                 push(if top {
                     rect.y0 + depth
                 } else {
                     rect.y1 - depth
                 });
             }
-            push(if top { rect.y0 + r } else { rect.y1 - r });
+            push(if top { rect.y0 + r.y } else { rect.y1 - r.y });
         }
         let ys = &mut ys[..n];
         ys.sort_unstable_by(f64::total_cmp);
@@ -176,9 +195,22 @@ impl ShadowShape {
 
     #[inline]
     fn finish(&self, inside: f64) -> f64 {
-        let density = if self.inset { 1.0 - inside } else { inside };
-        density.clamp(0.0, 1.0)
+        density_from(inside, self.inset)
     }
+
+    /// Whether the shadow falls inside its box.
+    #[inline]
+    pub(crate) fn is_inset(&self) -> bool {
+        self.inset
+    }
+}
+
+/// The density where `inside` of the blurred shape is: that much for an outer
+/// shadow, and for an inset one, whose shape is a hole, the rest.
+#[inline(always)]
+pub(crate) fn density_from(inside: f64, inset: bool) -> f64 {
+    let density = if inset { 1.0 - inside } else { inside };
+    density.clamp(0.0, 1.0)
 }
 
 /// A shadow's two factors tabulated over a block of pixels, for a draw
@@ -189,6 +221,7 @@ impl ShadowShape {
 /// shadow needs a larger table than any before it (I-9).
 #[derive(Debug, Default)]
 pub struct ShadowTables {
+    /// Slice by slice, each slice's blur at every column.
     columns: Vec<f32>,
     rows: Vec<f32>,
     /// Per row, the slices whose weight there is not zero.
@@ -219,33 +252,62 @@ pub(crate) struct ShadowGrid<'a> {
 }
 
 impl ShadowGrid<'_> {
+    /// The slice-weighted sums at the pixels from `(x, y)` rightwards, one
+    /// for each of `sums`, or false when one of them is outside the block.
+    #[inline(always)]
+    pub(crate) fn inside(&self, x: u32, y: u32, sums: &mut [f32]) -> bool {
+        let (Some(column), Some(row)) = (x.checked_sub(self.x0), y.checked_sub(self.y0)) else {
+            return false;
+        };
+        let (column, row) = (column as usize, row as usize);
+        if column + sums.len() > self.width as usize || row >= self.height as usize {
+            return false;
+        }
+        let (start, end) = self.spans[row];
+        let (start, end) = (start as usize, end as usize);
+        let weights = &self.rows[row * self.slices..][start..end];
+        // The blur of the `at`th of the row's slices at each of the pixels.
+        let blurs = |at: usize| {
+            let line = (start + at) * self.width as usize + column;
+            &self.columns[line..line + sums.len()]
+        };
+        // Eight sums, then the slices left over, in this order whatever the
+        // run: every render of a pixel adds the same terms the same way.
+        let (wide, rest) = weights.as_chunks::<8>();
+        let mut at = 0;
+        let mut total = [0.0f32; RUN];
+        let total = &mut total[..sums.len()];
+        if !wide.is_empty() {
+            for lane in 0..8 {
+                let mut partial = [0.0f32; RUN];
+                let partial = &mut partial[..total.len()];
+                for (block, weights) in wide.iter().enumerate() {
+                    let weight = weights[lane];
+                    for (sum, blur) in partial.iter_mut().zip(blurs(block * 8 + lane)) {
+                        *sum += weight * blur;
+                    }
+                }
+                for (sum, partial) in total.iter_mut().zip(&*partial) {
+                    *sum += partial;
+                }
+            }
+            at = wide.len() * 8;
+        }
+        for (i, weight) in rest.iter().enumerate() {
+            for (sum, blur) in total.iter_mut().zip(blurs(at + i)) {
+                *sum += weight * blur;
+            }
+        }
+        sums.copy_from_slice(total);
+        true
+    }
+
     /// The slice-weighted sum at pixel `(x, y)`, or `None` outside the
     /// block.
     #[inline]
     pub(crate) fn inside_at(&self, x: u32, y: u32) -> Option<f64> {
-        let (column, row) = (x.checked_sub(self.x0)?, y.checked_sub(self.y0)?);
-        if column >= self.width || row >= self.height {
-            return None;
-        }
-        let (start, end) = self.spans[row as usize];
-        let (start, end) = (start as usize, end as usize);
-        let weights = &self.rows[row as usize * self.slices..][start..end];
-        let blurs = &self.columns[column as usize * self.slices..][start..end];
-        // Eight sums, in a fixed order, so the loop vectorizes and every
-        // render of this pixel adds the same terms the same way.
-        let mut lanes = [0.0f32; 8];
-        let (wide, rest) = weights.as_chunks::<8>();
-        for (w, b) in wide.iter().zip(blurs.as_chunks::<8>().0) {
-            for lane in 0..8 {
-                lanes[lane] += w[lane] * b[lane];
-            }
-        }
-        let tail = &blurs[wide.len() * 8..];
-        let mut sum = lanes.iter().sum::<f32>();
-        for (w, b) in rest.iter().zip(tail) {
-            sum += w * b;
-        }
-        Some(f64::from(sum))
+        let mut sum = [0.0f32];
+        self.inside(x, y, &mut sum).then(|| f64::from(sum[0]))
     }
 }
 
@@ -275,10 +337,9 @@ impl ShadowShape {
         tables.spans.clear();
         tables.spans.resize(height as usize, (0, 0));
 
-        for column in 0..width {
-            let x = ((x0 + column) as f64 + 0.5 - e) / a;
-            let out = &mut tables.columns[column as usize * slices..][..slices];
-            for (s, cell) in out.iter_mut().enumerate() {
+        for (s, line) in tables.columns.chunks_exact_mut(width as usize).enumerate() {
+            for (column, cell) in line.iter_mut().enumerate() {
+                let x = ((x0 + column as u32) as f64 + 0.5 - e) / a;
                 *cell = self.row(s, x) as f32;
             }
         }
@@ -327,27 +388,28 @@ impl ShadowShape {
 }
 
 /// The run of the rounded rectangle at row `y`: its left and right edges.
-fn run(rect: Rect, radii: RectRadii, y: f64) -> (f64, f64) {
-    // How far a corner of radius `r` whose centre is `dy` rows away pulls
+fn run(rect: Rect, radii: CornerRadii, y: f64) -> (f64, f64) {
+    // How far a corner of radii `r` whose centre is `dy` rows away pulls
     // the edge in.
-    let inset = |r: f64, dy: f64| {
-        if r <= 0.0 || dy <= 0.0 {
+    let inset = |r: Vec2, dy: f64| {
+        if r.y <= 0.0 || dy <= 0.0 {
             0.0
         } else {
-            r - (r * r - dy * dy).max(0.0).sqrt()
+            // Stretched from the circle of radius `r.y`: by one for a circle.
+            r.x - (r.x / r.y) * (r.y * r.y - dy * dy).max(0.0).sqrt()
         }
     };
-    let left = if y < rect.y0 + radii.top_left {
-        inset(radii.top_left, rect.y0 + radii.top_left - y)
-    } else if y > rect.y1 - radii.bottom_left {
-        inset(radii.bottom_left, y - (rect.y1 - radii.bottom_left))
+    let left = if y < rect.y0 + radii.top_left.y {
+        inset(radii.top_left, rect.y0 + radii.top_left.y - y)
+    } else if y > rect.y1 - radii.bottom_left.y {
+        inset(radii.bottom_left, y - (rect.y1 - radii.bottom_left.y))
     } else {
         0.0
     };
-    let right = if y < rect.y0 + radii.top_right {
-        inset(radii.top_right, rect.y0 + radii.top_right - y)
-    } else if y > rect.y1 - radii.bottom_right {
-        inset(radii.bottom_right, y - (rect.y1 - radii.bottom_right))
+    let right = if y < rect.y0 + radii.top_right.y {
+        inset(radii.top_right, rect.y0 + radii.top_right.y - y)
+    } else if y > rect.y1 - radii.bottom_right.y {
+        inset(radii.bottom_right, y - (rect.y1 - radii.bottom_right.y))
     } else {
         0.0
     };
@@ -381,6 +443,145 @@ pub(crate) fn erf(x: f64) -> f64 {
     if x >= 0.0 { 1.0 - tail } else { tail - 1.0 }
 }
 
+/// The circle's cubic handle length, as `PathBuilder::rounded_rect` draws a
+/// corner.
+const ARC_HANDLE: f64 = 0.552_284_749_830_793_4;
+
+/// What a renderer fills to draw a box shadow, in the shadow's local space:
+/// path verbs and points, on the stack.
+///
+/// For a blurred shadow it is where the shadow shows, painted with a
+/// [`ShadowPaint`](crate::ShadowPaint): its extent less its box, or for an
+/// inset one its box. For one without a blur it is the shadow itself, painted
+/// in its colour alone (D-120): the box moved and spread, less the box; or
+/// for an inset one the box, less the hole.
+#[derive(Debug, Clone)]
+pub struct ShadowOutline {
+    verbs: [u8; 20],
+    verb_len: usize,
+    points: [f64; 68],
+    point_len: usize,
+}
+
+impl ShadowOutline {
+    const fn empty() -> ShadowOutline {
+        ShadowOutline {
+            verbs: [0; 20],
+            verb_len: 0,
+            points: [0.0; 68],
+            point_len: 0,
+        }
+    }
+
+    /// `None` when the transform has no inverse.
+    pub fn new(shadow: &BoxShadow, transform: Affine) -> Option<ShadowOutline> {
+        let sigma = shadow.render_sigma(transform)?;
+        let mut outline = ShadowOutline::empty();
+        let boxed = shadow.box_shape();
+        if shadow.is_sharp() {
+            // The one to keep winds up on the surface and the one to cut
+            // winds down, so a mirroring transform turns both round.
+            let down = transform.determinant() < 0.0;
+            let shape = shadow.shadow_shape();
+            let (keep, cut) = if shadow.inset {
+                (Some(boxed), shape)
+            } else {
+                (shape, Some(boxed))
+            };
+            // Neither moved nor spread, there is nothing beside the box.
+            if keep != cut {
+                if let Some((rect, radii)) = keep {
+                    outline.rounded(rect, radii, down);
+                }
+                if let Some((rect, radii)) = cut {
+                    outline.rounded(rect, radii, !down);
+                }
+            }
+            return Some(outline);
+        }
+        if !shadow.inset {
+            let e = shadow.extent(sigma);
+            outline.rounded(e, CornerRadii::ZERO, true);
+        }
+        outline.rounded(boxed.0, boxed.1, true);
+        Some(outline)
+    }
+
+    /// The rule the outline is filled by.
+    pub fn rule(shadow: &BoxShadow) -> Winding {
+        if shadow.is_sharp() {
+            Winding::Positive
+        } else if shadow.inset {
+            Winding::NonZero
+        } else {
+            Winding::EvenOdd
+        }
+    }
+
+    /// A rounded rectangle from its top left, clockwise or the other way.
+    /// Nothing for an empty one.
+    fn rounded(&mut self, r: Rect, radii: CornerRadii, clockwise: bool) {
+        if !(r.width() > 0.0 && r.height() > 0.0) {
+            return;
+        }
+        // Each corner: the corner itself, and its curve's start and end going
+        // clockwise.
+        let (tl, tr, br, bl) = (
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        );
+        let mut corners = [
+            ([r.x1, r.y0], [r.x1 - tr.x, r.y0], [r.x1, r.y0 + tr.y], tr),
+            ([r.x1, r.y1], [r.x1, r.y1 - br.y], [r.x1 - br.x, r.y1], br),
+            ([r.x0, r.y1], [r.x0 + bl.x, r.y1], [r.x0, r.y1 - bl.y], bl),
+            ([r.x0, r.y0], [r.x0, r.y0 + tl.y], [r.x0 + tl.x, r.y0], tl),
+        ];
+        let mut first = [r.x0 + tl.x, r.y0];
+        if !clockwise {
+            corners.reverse();
+            for (_, start, end, _) in &mut corners {
+                core::mem::swap(start, end);
+            }
+            first = corners[3].2;
+        }
+        self.verb(PathVerb::MoveTo, &first);
+        for ([x, y], start, end, radii) in corners {
+            self.verb(PathVerb::LineTo, &start);
+            if radii.y > 0.0 {
+                let toward = |p: [f64; 2]| {
+                    [
+                        p[0] + ARC_HANDLE * (x - p[0]),
+                        p[1] + ARC_HANDLE * (y - p[1]),
+                    ]
+                };
+                let (a, b) = (toward(start), toward(end));
+                self.verb(PathVerb::CurveTo, &[a[0], a[1], b[0], b[1], end[0], end[1]]);
+            }
+        }
+        self.verb(PathVerb::ClosePath, &[]);
+    }
+
+    fn verb(&mut self, verb: PathVerb, coordinates: &[f64]) {
+        self.verbs[self.verb_len] = verb as u8;
+        self.verb_len += 1;
+        self.points[self.point_len..self.point_len + coordinates.len()]
+            .copy_from_slice(coordinates);
+        self.point_len += coordinates.len();
+    }
+
+    /// [`PathVerb`]s, as bytes.
+    pub fn verbs(&self) -> &[u8] {
+        &self.verbs[..self.verb_len]
+    }
+
+    /// The verbs' coordinates.
+    pub fn points(&self) -> &[f64] {
+        &self.points[..self.point_len]
+    }
+}
+
 /// One shadow's density as an 8-bit mask, for a vector writer to embed as
 /// an image's soft mask (D-99): what Chrome does when it prints a shadow.
 ///
@@ -403,7 +604,7 @@ pub struct ShadowMask {
 /// The mask covers everywhere the shadow can be seen, its corners on whole
 /// mask pixels from the extent's top-left. Each pixel holds the density at
 /// its centre, blurred at no less than [`BoxShadow::MIN_DEVICE_SIGMA`] mask
-/// pixels. `None` for a scale that is not finite and positive, or a mask
+/// pixels; of a shadow with no blur, how much of the pixel it covers (D-120). `None` for a scale that is not finite and positive, or a mask
 /// of more than `max_pixels`.
 pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<ShadowMask> {
     if !(scale.is_finite() && scale > 0.0) || !shadow.is_valid() {
@@ -425,6 +626,15 @@ pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<
         extent.x0 + width as f64 / scale,
         extent.y0 + height as f64 / scale,
     );
+    if shadow.is_sharp() {
+        let alpha = sharp_mask(shadow, extent, scale, (width, height))?;
+        return Some(ShadowMask {
+            rect,
+            width,
+            height,
+            alpha,
+        });
+    }
     let shape = ShadowShape::new(shadow, sigma);
     // Local space to mask pixels: axis-aligned, so tabulated.
     let to_mask = Affine::new([
@@ -439,15 +649,20 @@ pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<
     let grid = shape.grid(to_mask, (0, 0, width, height), &mut tables);
     let inverse = to_mask.inverse()?;
     let mut alpha = Vec::with_capacity(width as usize * height as usize);
+    let mut sums = [0.0f32; RUN];
     for row in 0..height {
-        for column in 0..width {
-            let density = match grid.and_then(|grid| grid.inside_at(column, row)) {
-                Some(inside) => shape.density_from(inside),
-                None => shape.density(
-                    inverse.transform_point(Point::new(column as f64 + 0.5, row as f64 + 0.5)),
-                ),
-            };
-            alpha.push((density * 255.0 + 0.5) as u8);
+        for column in (0..width).step_by(RUN) {
+            let sums = &mut sums[..RUN.min((width - column) as usize)];
+            let tabled = grid.is_some_and(|grid| grid.inside(column, row, sums));
+            alpha.extend(sums.iter().zip(column..).map(|(&sum, column)| {
+                let density = if tabled {
+                    shape.density_from(f64::from(sum))
+                } else {
+                    let centre = Point::new(column as f64 + 0.5, row as f64 + 0.5);
+                    shape.density(inverse.transform_point(centre))
+                };
+                (density * 255.0 + 0.5) as u8
+            }));
         }
     }
     Some(ShadowMask {
@@ -458,10 +673,49 @@ pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<
     })
 }
 
+/// [`shadow_mask`]'s pixels for a shadow with no blur: its shape's coverage,
+/// or for an inset one what its hole leaves.
+fn sharp_mask(
+    shadow: &BoxShadow,
+    extent: Rect,
+    scale: f64,
+    (width, height): (u32, u32),
+) -> Option<Vec<u8>> {
+    let size = width as usize * height as usize;
+    let mut alpha = alloc::vec![0u8; size];
+    if let Some((shape, radii)) = shadow.shadow_shape() {
+        let mut outline = ShadowOutline::empty();
+        outline.rounded(shape, radii, true);
+        let to_mask =
+            Affine::translate(Vec2::new(-extent.x0, -extent.y0)).then(Affine::scale(scale));
+        let mut flattener = Flattener::new();
+        flattener.add_path(
+            outline.verbs(),
+            outline.points(),
+            to_mask,
+            DEFAULT_TOLERANCE,
+        );
+        let (right, bottom) = (width as f32, height as f32);
+        let mut segments = Vec::new();
+        clip_segments(flattener.segments(), 0.0, 0.0, right, bottom, &mut segments);
+        let mut binner = Binner::new();
+        let surface = SurfaceSize::new(width, height);
+        let bins = binner.bin(&segments, TileGeometry::default(), surface);
+        let mut striper = Striper::new();
+        striper
+            .generate(&bins, FillRule::NonZero)
+            .write_coverage(0, 0, width, height, &mut alpha);
+    }
+    if shadow.inset {
+        alpha.iter_mut().for_each(|v| *v = 255 - *v);
+    }
+    Some(alpha)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otf_2d_engine_geom::Vec2;
+    use otf_2d_engine_geom::RectRadii;
 
     fn shadow(blur: f64) -> BoxShadow {
         BoxShadow {
@@ -481,6 +735,64 @@ mod tests {
             (4.0, 0.999_999_984_6),
         ] {
             assert!((erf(x) - want).abs() < 2e-7, "erf({x}) = {}", erf(x));
+        }
+    }
+
+    /// What the slices add up to, worked out the long way: the runs of
+    /// thousands of thin rows, each blurred exactly.
+    fn summed(shadow: &BoxShadow, p: Point) -> f64 {
+        const ROWS: usize = 6000;
+        let sigma = shadow.sigma();
+        let k = 1.0 / (sigma * core::f64::consts::SQRT_2);
+        let (rect, radii) = shadow.shadow_shape().unwrap();
+        let step = rect.height() / ROWS as f64;
+        (0..ROWS)
+            .map(|i| {
+                let top = rect.y0 + i as f64 * step;
+                let (l, r) = run(rect, radii, top + 0.5 * step);
+                let across = 0.5 * (erf((p.x - l) * k) - erf((p.x - r) * k));
+                let down = 0.5 * (erf((top + step - p.y) * k) - erf((top - p.y) * k));
+                across * down
+            })
+            .sum()
+    }
+
+    #[test]
+    fn elliptical_corners_blur_as_their_rows_summed() {
+        let boxes = [
+            // `border-radius: 50%` of a wide, a tall and a small box.
+            (Rect::new(0.0, 0.0, 260.0, 110.0), [130.0, 55.0]),
+            (Rect::new(0.0, 0.0, 800.0, 100.0), [400.0, 50.0]),
+            (Rect::new(0.0, 0.0, 120.0, 600.0), [60.0, 300.0]),
+            (Rect::new(0.0, 0.0, 18.0, 6.0), [9.0, 3.0]),
+        ];
+        for (rect, [rx, ry]) in boxes {
+            for blur in [3.0, 8.0, 40.0] {
+                for spread in [0.0, 5.0, -2.0] {
+                    let shadow = BoxShadow {
+                        blur,
+                        spread,
+                        ..BoxShadow::new(rect, CornerRadii::uniform(Vec2::new(rx, ry)))
+                    };
+                    let shape = ShadowShape::new(&shadow, shadow.sigma());
+                    // Along the corner, and to each side of it.
+                    for i in 0..=12 {
+                        let theta = f64::from(i) * core::f64::consts::FRAC_PI_2 / 12.0;
+                        for off in [-1.0, 0.0, 1.0] {
+                            let out = off * shadow.sigma() + spread;
+                            let p = Point::new(
+                                rx - (rx + out) * theta.cos(),
+                                ry - (ry + out) * theta.sin(),
+                            );
+                            let (found, want) = (shape.density(p), summed(&shadow, p));
+                            assert!(
+                                (found - want).abs() < 1.0 / 255.0,
+                                "{rx}x{ry}, blur {blur}, spread {spread}: {found} for {want} at {p:?}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -621,7 +933,7 @@ mod tests {
                 offset: Vec2::new(3.0, -2.0),
                 spread: 2.0,
                 ..BoxShadow {
-                    radii: RectRadii::new(4.0, 20.0, 0.0, 9.0),
+                    radii: RectRadii::new(4.0, 20.0, 0.0, 9.0).into(),
                     ..shadow(7.0)
                 }
             };
@@ -649,6 +961,19 @@ mod tests {
                     }
                 }
                 assert!(grid.inside_at(160, 0).is_none());
+                // A run of pixels sums exactly what each of them does, and
+                // one that leaves the block sums nothing.
+                let mut run = [0.0; RUN];
+                for len in 1..=RUN {
+                    let (x, y) = (len as u32, len as u32 % 110);
+                    assert!(grid.inside(x, y, &mut run[..len]));
+                    for (i, &sum) in run[..len].iter().enumerate() {
+                        let one = grid.inside_at(x + i as u32, y);
+                        assert_eq!(Some(f64::from(sum)), one, "({x}, {y}) + {i}");
+                    }
+                }
+                assert!(!grid.inside(100, 0, &mut run));
+                assert!(!grid.inside(0, 110, &mut run[..1]));
             }
             let rotated = Affine::rotate(0.3);
             let shape = ShadowShape::new(&shadow, 3.5);

@@ -118,6 +118,8 @@ pub enum Fill {
     Color(Ink),
     Linear { from: Point, to: Point, stops: Vec<Stop>, extend: Extend },
     Radial { center: Point, radius: f32, stops: Vec<Stop>, extend: Extend },
+    Conic { center: Point, start_angle: f32, turns: (f32, f32),  // D-118
+            stops: Vec<Stop>, extend: Extend },
     /// A tile of steps, repeated (D-105); `color` for an uncoloured one.
     Pattern { pattern: Arc<Pattern>, transform: Affine, color: Option<Ink> },
 }

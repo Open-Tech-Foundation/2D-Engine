@@ -77,8 +77,8 @@ writer such as `otf-pdf` unchanged.
   `text-shadow`; isolated and knockout groups
 - Box shadows on rects and text boxes, outer and inset, as CSS
   `box-shadow` lists them
-- Fills: colours, CMYK and spot inks, linear and radial gradients, and
-  repeating patterns
+- Fills: colours, CMYK and spot inks, linear, radial and conic gradients,
+  and repeating patterns
 - Compositing as Canvas 2D and CSS do it, in gamma-encoded sRGB
 - `parse_color`: hex, `rgb()`, `hsl()`, `oklab()`, `oklch()`, named colours
   and `device-cmyk()`, as CSS and Canvas 2D write them

@@ -30,6 +30,7 @@ mod gradient;
 mod group;
 mod image;
 mod pattern;
+mod run;
 mod tables;
 
 #[cfg(target_arch = "x86_64")]
@@ -52,10 +53,12 @@ pub use image::{ImageEdge, ImagePaint};
 pub use pattern::{MAX_PATTERN_CELL_BYTES, PatternCell, PatternPaint};
 pub use tables::{FineTables, LINEAR_LEVELS, LINEAR_SCALE, LINEAR_SHIFT};
 
-use crate::mask::{CoverageMask, mul_coverage};
+use crate::mask::CoverageMask;
 use crate::pixels::{PixelFormat, TargetMut, quantize};
 use crate::strips::{StripKind, Strips};
 use crate::threads::{SerialPool, ThreadPool};
+pub(crate) use run::RUN;
+use run::{Levels, Painted, blend_run, layer_run, shadow_run};
 
 /// Rounding constant for the fixed-point shift.
 pub(crate) const LINEAR_HALF: u32 = LINEAR_SCALE / 2;
@@ -193,6 +196,40 @@ impl PixelSource for ShadowPaint<'_> {
         let levels = self.levels.map(|level| scale(level, factor));
         (levels[3] != 0).then_some(levels)
     }
+
+    #[inline]
+    fn run(
+        &self,
+        (x, y): (u32, u32),
+        pixels: &mut [[u8; 4]],
+        _full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+        simd: Simd,
+    ) -> Painted {
+        let tabled = self.grid.and_then(|grid| {
+            let inset = self.shape.is_inset();
+            shadow_run(
+                &grid,
+                inset,
+                self.levels,
+                (x, y),
+                pixels.len(),
+                levels,
+                simd,
+            )
+        });
+        match tabled {
+            Some(true) => Painted::Levels,
+            Some(false) => Painted::Nothing,
+            None => {
+                for at in 0..pixels.len() {
+                    levels.set(at, self.levels_at(x + at as u32, y, tables));
+                }
+                Painted::Levels
+            }
+        }
+    }
 }
 
 /// Composites a box shadow through `strips` into `target`, under `mask`
@@ -325,8 +362,7 @@ pub fn render_pattern(
 /// shows (its own pixels, unless it has an origin); whatever falls outside
 /// `target` is dropped. Each pixel is decoded to premultiplied linear
 /// levels, scaled by `alpha` and blended source-over — the same blend every
-/// draw ends in. One implementation for every kernel choice, so I-5 holds by
-/// construction. Returns the pixels blended.
+/// draw ends in, in the same runs (D-116). Returns the pixels blended.
 #[allow(clippy::too_many_arguments)]
 pub fn composite_layer(
     target: &mut TargetMut<'_>,
@@ -337,7 +373,10 @@ pub fn composite_layer(
     height: u32,
     alpha: f32,
     tables: &FineTables,
+    simd: Simd,
 ) -> usize {
+    let simd = simd.resolve();
+    let mut levels = Levels::new();
     let alpha = quantize(alpha);
     if alpha == 0 {
         return 0;
@@ -362,28 +401,25 @@ pub fn composite_layer(
         ) else {
             continue;
         };
-        let pairs = source
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(destination.as_chunks_mut::<4>().0);
-        for (source, pixel) in pairs {
-            if source[3] == 0 && source[..3] == [0, 0, 0] {
+        let runs = source.as_chunks::<4>().0.chunks(RUN);
+        for (source, pixels) in runs.zip(destination.as_chunks_mut::<4>().0.chunks_mut(RUN)) {
+            let count = |of: fn([u8; 4]) -> bool| {
+                source
+                    .iter()
+                    .fold(0, |sum, &pixel| sum + usize::from(of(pixel)))
+            };
+            // Transparent pixels are left as they are, which is what
+            // blending them would do.
+            let shown = count(|pixel| pixel != [0; 4]);
+            if shown == 0 {
                 continue;
             }
-            let mut levels = [
-                tables.decode(source[0]),
-                tables.decode(source[1]),
-                tables.decode(source[2]),
-                tables.decode_alpha(source[3]),
-            ];
-            if alpha < LINEAR_SCALE {
-                for level in &mut levels {
-                    *level = scale(*level, alpha);
-                }
+            blended += shown;
+            if alpha == LINEAR_SCALE && count(|pixel| pixel[3] == 255) == source.len() {
+                pixels.copy_from_slice(source);
+                continue;
             }
-            blend_levels(pixel, &levels, tables, LINEAR_SCALE);
-            blended += 1;
+            layer_run(pixels, source, alpha, &mut levels, tables, simd);
         }
     }
     blended
@@ -413,6 +449,25 @@ pub(crate) trait PixelSource: Sync {
     /// Premultiplied linear levels in target byte order at `(x, y)`, or
     /// `None` where nothing is painted.
     fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]>;
+
+    /// The same for the pixels of a run, from `(x, y)` rightwards, at most
+    /// [`RUN`] of them. Where `full`, all of them are fully covered, and a
+    /// paint that is opaque over them may store its colour itself.
+    #[inline]
+    fn run(
+        &self,
+        (x, y): (u32, u32),
+        pixels: &mut [[u8; 4]],
+        _full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+        _simd: Simd,
+    ) -> Painted {
+        for at in 0..pixels.len() {
+            levels.set(at, self.levels_at(x + at as u32, y, tables));
+        }
+        Painted::Levels
+    }
 }
 
 impl PixelSource for SolidPaint {
@@ -420,12 +475,46 @@ impl PixelSource for SolidPaint {
     fn levels_at(&self, _: u32, _: u32, _: &FineTables) -> Option<[u32; 4]> {
         (self.levels[3] != 0).then_some(self.levels)
     }
+
+    #[inline]
+    fn run(
+        &self,
+        _: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        _: &FineTables,
+        _: Simd,
+    ) -> Painted {
+        if self.levels[3] == 0 {
+            return Painted::Nothing;
+        }
+        if full && self.opaque {
+            pixels.fill(self.bytes);
+            return Painted::Stored;
+        }
+        levels.fill(pixels.len(), self.levels);
+        Painted::Levels
+    }
 }
 
 impl PixelSource for GradientPaint<'_> {
     #[inline]
     fn levels_at(&self, x: u32, y: u32, tables: &FineTables) -> Option<[u32; 4]> {
         GradientPaint::levels_at(self, x, y, tables)
+    }
+
+    #[inline]
+    fn run(
+        &self,
+        at: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+        simd: Simd,
+    ) -> Painted {
+        GradientPaint::run(self, at, pixels, full, levels, tables, simd)
     }
 }
 
@@ -460,25 +549,6 @@ fn render_per_pixel<P: PixelSource>(
     // every pixel the strips reach goes through the blend.
     let stats = count(strips, window, false, simd);
     let band_height = strips.geometry().height as u32;
-    // A whole-surface target, the common case, runs its own copy of the
-    // loop: the general one measurably slows this, the hottest loop (D-98).
-    if target.origin().is_none_or(|origin| origin == (0, 0)) {
-        let width = window.width;
-        dispatch_bands(target, strips, pool, &move |rows, stride, band, _| {
-            render_pixel_band_whole(
-                rows,
-                stride,
-                width,
-                band_height,
-                strips,
-                paint,
-                mask,
-                tables,
-                band,
-            );
-        });
-        return stats;
-    }
     dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
         render_pixel_band(
             rows,
@@ -490,6 +560,7 @@ fn render_per_pixel<P: PixelSource>(
             paint,
             mask,
             tables,
+            simd,
             band,
         );
     });
@@ -622,71 +693,6 @@ pub(crate) fn dispatch_bands(
     }
 }
 
-/// [`render_pixel_band`] for a target that is the whole surface: the same
-/// loop with the window's offsets gone, kept apart for speed.
-#[allow(clippy::too_many_arguments)]
-fn render_pixel_band_whole<P: PixelSource>(
-    rows: &mut [u8],
-    stride: usize,
-    width: u32,
-    band_height: u32,
-    strips: &Strips<'_>,
-    paint: &P,
-    mask: Option<&CoverageMask>,
-    tables: &FineTables,
-    band: u32,
-) {
-    let available = rows.len() / stride.max(1);
-    for strip in strips.band_strips(band) {
-        let alphas = strips.strip_alphas(strip);
-        let span_width = strip.width.min(width.saturating_sub(strip.x));
-        if span_width == 0 {
-            continue;
-        }
-        for row in 0..(strip.rows as usize).min(available) {
-            let start = row * stride + strip.x as usize * 4;
-            let end = start + span_width as usize * 4;
-            let Some(span) = rows.get_mut(start..end) else {
-                continue;
-            };
-            let y = band * band_height + row as u32;
-            let pixels = span.as_chunks_mut::<4>().0;
-            let row_alphas = match strip.kind {
-                StripKind::Uniform { .. } => match alphas.get(row) {
-                    Some(&0) | None => continue,
-                    Some(alpha) => core::slice::from_ref(alpha),
-                },
-                StripKind::Alpha { .. } => {
-                    let row_start = row * strip.width as usize;
-                    match alphas.get(row_start..row_start + span_width as usize) {
-                        Some(coverage) => coverage,
-                        None => continue,
-                    }
-                }
-            };
-            for (column, pixel) in pixels.iter_mut().enumerate() {
-                // A uniform strip has one alpha for the whole row.
-                let alpha = if row_alphas.len() == 1 {
-                    row_alphas[0]
-                } else {
-                    row_alphas[column]
-                };
-                let x = strip.x + column as u32;
-                let alpha = match mask {
-                    Some(mask) => mul_coverage(alpha, mask.at(x, y)),
-                    None => alpha,
-                };
-                if alpha == 0 {
-                    continue;
-                }
-                if let Some(levels) = paint.levels_at(x, y, tables) {
-                    blend_levels(pixel, &levels, tables, tables.coverage(alpha));
-                }
-            }
-        }
-    }
-}
-
 /// Renders one band of a per-pixel paint into its own rows.
 #[allow(clippy::too_many_arguments)]
 fn render_pixel_band<P: PixelSource>(
@@ -699,8 +705,11 @@ fn render_pixel_band<P: PixelSource>(
     paint: &P,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
+    simd: Simd,
     band: u32,
 ) {
+    let mut levels = Levels::new();
+    let mut coverage = [0u8; RUN];
     let available = rows.len() / stride.max(1);
     for strip in strips.band_strips(band) {
         let alphas = strips.strip_alphas(strip);
@@ -730,23 +739,26 @@ fn render_pixel_band<P: PixelSource>(
                     }
                 }
             };
-            for (column, pixel) in pixels.iter_mut().enumerate() {
+            for (index, pixels) in pixels.chunks_mut(RUN).enumerate() {
+                let start = index * RUN;
+                let x = first + start as u32;
+                let coverage = &mut coverage[..pixels.len()];
                 // A uniform strip has one alpha for the whole row.
-                let alpha = if row_alphas.len() == 1 {
-                    row_alphas[0]
-                } else {
-                    row_alphas[column]
-                };
-                let x = first + column as u32;
-                let alpha = match mask {
-                    Some(mask) => mul_coverage(alpha, mask.at(x, y)),
-                    None => alpha,
-                };
-                if alpha == 0 {
+                match row_alphas {
+                    [alpha] => coverage.fill(*alpha),
+                    alphas => coverage.copy_from_slice(&alphas[start..start + pixels.len()]),
+                }
+                if let Some(mask) = mask {
+                    mask.apply(x, y, coverage);
+                }
+                // Folded, not short-circuited: these vectorize.
+                if coverage.iter().fold(0, |any, &alpha| any | alpha) == 0 {
                     continue;
                 }
-                if let Some(levels) = paint.levels_at(x, y, tables) {
-                    blend_levels(pixel, &levels, tables, tables.coverage(alpha));
+                let full = coverage.iter().fold(255, |all, &alpha| all & alpha) == 255;
+                match paint.run((x, y), pixels, full, &mut levels, tables, simd) {
+                    Painted::Nothing | Painted::Stored => {}
+                    Painted::Levels => blend_run(pixels, &levels, coverage, tables, simd),
                 }
             }
         }
@@ -992,8 +1004,15 @@ pub(crate) fn blend_levels(pixel: &mut [u8], levels: &[u32; 4], tables: &FineTab
     pixel[3] = tables.encode_alpha(blended.min(LINEAR_SCALE));
 }
 
-/// `value * factor` in fixed point, rounded to nearest.
+/// `value * factor` in fixed point, rounded to nearest. Wrapping, as in every
+/// loop over pixels, so it stays vector code in a program built with overflow
+/// checks (D-116); a debug build still checks.
 #[inline]
 pub(crate) fn scale(value: u32, factor: u32) -> u32 {
-    (value * factor + LINEAR_HALF) >> LINEAR_SHIFT
+    debug_assert!(
+        value
+            .checked_mul(factor)
+            .is_some_and(|v| v <= u32::MAX - LINEAR_HALF)
+    );
+    value.wrapping_mul(factor).wrapping_add(LINEAR_HALF) >> LINEAR_SHIFT
 }

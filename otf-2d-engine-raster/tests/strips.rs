@@ -6,7 +6,7 @@
 //! supersampling path exists — is a grep gate in `scripts/check-invariants.sh`.
 
 use otf_2d_engine_raster::{
-    Binner, Segment, StripKind, Striper, Strips, SurfaceSize, TileGeometry,
+    Binner, Segment, StripKind, Striper, Strips, SurfaceSize, TileGeometry, Winding,
 };
 use otf_2d_engine_scene::FillRule;
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
@@ -67,14 +67,14 @@ struct Rasterized {
 
 fn rasterize(
     segments: &[Segment],
-    rule: FillRule,
+    rule: impl Into<Winding>,
     surface: SurfaceSize,
     geometry: TileGeometry,
 ) -> Rasterized {
     let mut binner = Binner::new();
     let bins = binner.bin(segments, geometry, surface);
     let mut striper = Striper::new();
-    let strips = striper.generate(&bins, rule);
+    let strips = striper.generate_winding(&bins, rule.into());
     let stats = strips.stats();
     let solid_strips = strips
         .strips()
@@ -286,6 +286,50 @@ fn the_two_fill_rules_disagree_where_they_should() {
 /// carrying winding 2: inside under non-zero, outside under even-odd. They
 /// used to be filled under both rules (reported from Typeset: a page border
 /// filled solid between x = 256 and 768).
+/// One outline wound up and another down: what is in the first and not in
+/// the second, and nothing where only the second is (D-120).
+#[test]
+fn the_positive_rule_subtracts_one_outline_from_another() {
+    let surface = SurfaceSize::new(64, 24);
+    let geometry = TileGeometry::new(16, 4);
+    let turned = |mut segments: Vec<Segment>| {
+        for s in &mut segments {
+            *s = Segment::new(s.x1, s.y1, s.x0, s.y0);
+        }
+        segments
+    };
+    // `rect` runs clockwise, which is down.
+    let keep = (4.0, 2.0, 40.25, 20.0);
+    let cut = (10.5, 6.0, 60.0, 14.5);
+    let mut segments = turned(rect(keep.0, keep.1, keep.2, keep.3));
+    segments.extend(rect(cut.0, cut.1, cut.2, cut.3));
+    let out = rasterize(&segments, Winding::Positive, surface, geometry);
+
+    let inside = |(x0, y0, x1, y1): (f32, f32, f32, f32), x: u32, y: u32| {
+        let along =
+            |a: f32, b: f32, at: u32| (b.min(at as f32 + 1.0) - a.max(at as f32)).clamp(0.0, 1.0);
+        along(x0, x1, x) * along(y0, y1, y)
+    };
+    for y in 0..24 {
+        for x in 0..64 {
+            let both = (keep.0.max(cut.0), keep.1.max(cut.1), keep.2, cut.3);
+            // Where a pixel holds some of each outline alone, one area takes
+            // from the other: only along the keep's right edge.
+            let only_cut = inside(cut, x, y) - inside(both, x, y);
+            let want = (inside(keep, x, y) - inside(both, x, y) - only_cut).max(0.0);
+            let found = f32::from(out.image[(y * 64 + x) as usize]) / 255.0;
+            assert!(
+                (found - want).abs() <= 1.0 / 255.0,
+                "({x}, {y}): {found}, not {want}"
+            );
+        }
+    }
+    // The other way round there is nothing above zero in the first.
+    let flipped = rasterize(&turned(segments), Winding::Positive, surface, geometry);
+    assert_eq!(flipped.image[(10 * 64 + 5) as usize], 0);
+    assert_eq!(flipped.image[(10 * 64 + 50) as usize], 255);
+}
+
 #[test]
 fn even_odd_leaves_untouched_tiles_inside_a_ring_empty() {
     let mut segments = rect(2.0, 2.0, 94.0, 30.0);

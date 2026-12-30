@@ -302,6 +302,21 @@ pub enum Fill {
         stops: Vec<Stop>,
         extend: Extend,
     },
+    /// Colours swept clockwise around `center`, in the shape's own space:
+    /// CSS's `conic-gradient`.
+    Conic {
+        center: Point,
+        /// Where the sweep starts and ends, in radians clockwise from
+        /// straight up: CSS's `from <angle>`.
+        start_angle: f32,
+        /// Where offsets 0 and 1 lie, in turns from `start_angle`:
+        /// `(0.0, 1.0)` is once round. For CSS's `repeating-conic-gradient`,
+        /// the first and last stops' angles over 360°, with
+        /// [`Extend::Repeat`].
+        turns: (f32, f32),
+        stops: Vec<Stop>,
+        extend: Extend,
+    },
     /// A drawing of its own, repeated across the shape (Canvas's
     /// `createPattern`, SVG's `<pattern>`, PDF's tiling patterns). Fills
     /// that share one `Arc` share it in the scene too.

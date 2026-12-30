@@ -14,7 +14,6 @@
 
 use alloc::vec::Vec;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use otf_2d_engine_cache::{CacheStats, Coverage, GlyphCache, GlyphKey, GlyphPlacement};
 use otf_2d_engine_geom::{Affine, Point, Rect};
@@ -75,7 +74,7 @@ struct Face {
 
 impl Face {
     fn is(&self, font: &Font, coords: &[f32]) -> bool {
-        Arc::ptr_eq(self.font.data(), font.data())
+        std::ptr::eq(self.font.data(), font.data())
             && self.font.index() == font.index()
             && self.coords.len() == coords.len()
             && self
