@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inset and outer box shadows, layers with opacity and fills under a rounded
   clip draw several times faster in the 8-bit pipeline, with every pixel
   unchanged (D-117).
+- Both are as fast in a program built with `overflow-checks = true` (D-122).
 - **Breaking:** `-raster`: `composite_layer` takes the `Simd` to use.
 
 ## [0.7.0] - 2026-12-29

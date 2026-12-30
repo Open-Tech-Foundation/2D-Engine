@@ -1004,8 +1004,15 @@ pub(crate) fn blend_levels(pixel: &mut [u8], levels: &[u32; 4], tables: &FineTab
     pixel[3] = tables.encode_alpha(blended.min(LINEAR_SCALE));
 }
 
-/// `value * factor` in fixed point, rounded to nearest.
+/// `value * factor` in fixed point, rounded to nearest. Wrapping, as in every
+/// loop over pixels, so it stays vector code in a program built with overflow
+/// checks (D-116); a debug build still checks.
 #[inline]
 pub(crate) fn scale(value: u32, factor: u32) -> u32 {
-    (value * factor + LINEAR_HALF) >> LINEAR_SHIFT
+    debug_assert!(
+        value
+            .checked_mul(factor)
+            .is_some_and(|v| v <= u32::MAX - LINEAR_HALF)
+    );
+    value.wrapping_mul(factor).wrapping_add(LINEAR_HALF) >> LINEAR_SHIFT
 }

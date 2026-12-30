@@ -147,7 +147,8 @@ impl Default for FineTables {
 /// would keep from vectorizing.
 #[inline(always)]
 pub(crate) const fn byte_level(byte: u32) -> u32 {
-    (byte * 257 + 8) >> 4
+    debug_assert!(byte < u32::MAX / 257);
+    byte.wrapping_mul(257).wrapping_add(8) >> 4
 }
 
 /// A unit-interval linear value as a fixed-point level, rounded to nearest.

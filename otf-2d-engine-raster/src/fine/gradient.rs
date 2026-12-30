@@ -489,7 +489,9 @@ impl<'a> GradientPaint<'a> {
         let mut ts = [0.0f64; RUN];
         let ts = &mut ts[..len];
         self.parameters(x, y, ts);
-        let painted = ts.iter().fold(0, |sum, t| sum + usize::from(!t.is_nan()));
+        let painted = ts
+            .iter()
+            .fold(0usize, |sum, t| sum.wrapping_add(usize::from(!t.is_nan())));
         if painted == 0 {
             return Painted::Nothing;
         }
@@ -508,9 +510,9 @@ impl<'a> GradientPaint<'a> {
             if full {
                 let shift = self.order.map(|slot| slot as u32 * 8);
                 for (i, pixel) in pixels[..len].iter_mut().enumerate() {
-                    let color = (byte(r[i]) << shift[0])
-                        | (byte(g[i]) << shift[1])
-                        | (byte(b[i]) << shift[2])
+                    let color = byte(r[i]).wrapping_shl(shift[0])
+                        | byte(g[i]).wrapping_shl(shift[1])
+                        | byte(b[i]).wrapping_shl(shift[2])
                         | 0xff00_0000;
                     *pixel = color.to_le_bytes();
                 }

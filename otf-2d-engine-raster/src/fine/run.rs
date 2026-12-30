@@ -18,6 +18,14 @@
 //! Table lookups stay one at a time in both: AVX2's gathers are slower than
 //! that on every Intel core up to Tiger Lake since the microcode that closes
 //! CVE-2022-40982.
+//!
+//! # Overflow checks
+//!
+//! A program may build its dependencies with `overflow-checks = true`, and a
+//! check that could panic on each pixel keeps a loop from vectorizing: these
+//! ran up to four times slower in one. Levels are far below what overflows, so
+//! the arithmetic here says it wraps, and debug assertions hold it to never
+//! doing so.
 #![allow(
     unsafe_code,
     reason = "calls the AVX2 build of a loop after runtime detection"
@@ -117,7 +125,13 @@ fn composite(
     if tables.space() == BlendSpace::Srgb {
         over_srgb(&mut pixels[..len], |i| {
             let over = u32::from_le_bytes(layer[i]);
-            [0, 8, 16, 24].map(|shift| scale(byte_level((over >> shift) & 0xff), alpha))
+            let level = |byte: u32| scale(byte_level(byte & 0xff), alpha);
+            [
+                level(over),
+                level(over >> 8),
+                level(over >> 16),
+                level(over >> 24),
+            ]
         });
         return;
     }
@@ -203,7 +217,7 @@ fn shadow(
         for i in 0..len {
             // Nothing is painted where the alpha rounds to nothing, even in a
             // colour beyond sRGB, whose levels may be above its alpha.
-            out[i] = scale(color, factors[i]) * u32::from(alphas[i] != 0);
+            out[i] = scale(color, factors[i]) & 0u32.wrapping_sub(u32::from(alphas[i] != 0));
         }
     }
     Some(true)
@@ -218,7 +232,7 @@ pub(crate) fn whole(value: f32) -> u32 {
     // the nearest whole number, in the low bits; one too many when it went up.
     const ONES: f32 = 8_388_608.0;
     let sum = value + ONES;
-    (sum.to_bits() & 0x007f_ffff) - u32::from(sum - ONES > value)
+    (sum.to_bits() & 0x007f_ffff).wrapping_sub(u32::from(sum - ONES > value))
 }
 
 /// Source-over of a run of `levels` at `coverage`: what
@@ -275,10 +289,11 @@ fn over_srgb(pixels: &mut [[u8; 4]], source: impl Fn(usize) -> [u32; 4]) {
     for (i, pixel) in pixels.iter_mut().enumerate() {
         let under = u32::from_le_bytes(*pixel);
         let [c0, c1, c2, alpha] = source(i);
-        let rest = LINEAR_SCALE - alpha;
+        debug_assert!(alpha <= LINEAR_SCALE);
+        let rest = LINEAR_SCALE.wrapping_sub(alpha);
         let channel = |level: u32, shift: u32| {
             let beneath = scale(byte_level((under >> shift) & 0xff), rest);
-            byte_of((level + beneath).min(LINEAR_SCALE)) << shift
+            byte_of(level.wrapping_add(beneath).min(LINEAR_SCALE)) << shift
         };
         let over = channel(c0, 0) | channel(c1, 8) | channel(c2, 16) | channel(alpha, 24);
         *pixel = over.to_le_bytes();
@@ -288,7 +303,8 @@ fn over_srgb(pixels: &mut [[u8; 4]], source: impl Fn(usize) -> [u32; 4]) {
 /// A level as an alpha byte: [`FineTables::encode_alpha`].
 #[inline(always)]
 fn byte_of(level: u32) -> u32 {
-    (level * 255 + LINEAR_HALF) >> LINEAR_SHIFT
+    debug_assert!(level <= LINEAR_SCALE);
+    level.wrapping_mul(255).wrapping_add(LINEAR_HALF) >> LINEAR_SHIFT
 }
 
 /// In linear light a colour goes through the tables on the way in and out,
@@ -304,7 +320,9 @@ fn blend_linear(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8], tables
     let opacity = &levels.0[3][..len];
     for i in 0..len {
         covers[i] = byte_level(u32::from(coverage[i]));
-        rests[i] = LINEAR_SCALE - scale(opacity[i], covers[i]);
+        let alpha = scale(opacity[i], covers[i]);
+        debug_assert!(alpha <= LINEAR_SCALE);
+        rests[i] = LINEAR_SCALE.wrapping_sub(alpha);
     }
     for (slot, source) in levels.0.iter().enumerate().take(3) {
         let source = &source[..len];
@@ -312,7 +330,7 @@ fn blend_linear(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8], tables
             blended[i] = tables.decode(pixels[i][slot]);
         }
         for i in 0..len {
-            let level = scale(source[i], covers[i]) + scale(blended[i], rests[i]);
+            let level = scale(source[i], covers[i]).wrapping_add(scale(blended[i], rests[i]));
             blended[i] = level.min(LINEAR_SCALE);
         }
         for i in 0..len {
@@ -321,7 +339,8 @@ fn blend_linear(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8], tables
     }
     for i in 0..len {
         let under = byte_level(u32::from(pixels[i][3]));
-        let level = LINEAR_SCALE - rests[i] + scale(under, rests[i]);
+        let alpha = LINEAR_SCALE.wrapping_sub(rests[i]);
+        let level = alpha.wrapping_add(scale(under, rests[i]));
         pixels[i][3] = byte_of(level.min(LINEAR_SCALE)) as u8;
     }
 }
