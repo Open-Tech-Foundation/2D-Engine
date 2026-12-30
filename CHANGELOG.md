@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI and `tsr ci` no longer run the `publish-order` check; the release tool
+  orders the crates. `tsr publish-order` still runs it by hand.
+
 ### Fixed
 
 - Clippy passes with Rust 1.101, whose `unnecessary_lazy_evaluations` lint

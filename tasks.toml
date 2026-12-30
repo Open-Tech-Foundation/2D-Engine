@@ -104,4 +104,4 @@ run = "./scripts/check-publish-order.sh"
 # processor, and each runs as its own CI job. `cross`, `package`,
 # `test:exhaustive` and `bench` are local.
 [tasks.ci]
-deps = ["fmt", "clippy", "invariants", "readmes", "publish-order", "test", "test:doc", "doc"]
+deps = ["fmt", "clippy", "invariants", "readmes", "test", "test:doc", "doc"]
