@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both are as fast in a program built with `overflow-checks = true` (D-122).
 - **Breaking:** `-raster`: `composite_layer` takes the `Simd` to use.
 
+### Fixed
+
+- `Cargo.lock` takes the `otf-fonts` crates from crates.io, with checksums. It
+  was committed with them linked to a local checkout, so `--locked` failed.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
