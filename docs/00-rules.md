@@ -32,7 +32,7 @@ No interior mutability. No `Cell`, `RefCell`, `Mutex` in `otf-2d-engine-scene`. 
 
 **I-4 — 2D-Engine never spawns a thread.** Pools are caller-supplied. `thread::spawn` and `rayon::` appear nowhere outside tests.
 
-**I-5 — Output is bit-identical whatever processor the program is built for.** Not "within tolerance". Identical. There is one implementation of each loop, in safe Rust, with no intrinsics, no `#[target_feature]` and no processor check (Code Policy §3–4, D-124). Asserted by running the full golden corpus built for the baseline and for `x86-64-v3`.
+**I-5 — Output is bit-identical whatever processor the program is built for.** Not "within tolerance". Identical. There is one implementation of each loop, in safe Rust, with no intrinsics, no `#[target_feature]` and no processor check (Code Policy §3–4, D-124). Asserted by the golden corpus, built for `x86-64-v3`.
 
 **I-6 — Every cache is disableable and produces identical output when bypassed.** `bypass_caches: true` vs `false` must be byte-equal. This is the prime invariant (Doc 03 §2).
 

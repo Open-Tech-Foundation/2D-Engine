@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI and `tsr ci` no longer run the `publish-order` check; the release tool
   orders the crates. `tsr publish-order` still runs it by hand.
+- Tests build for x86-64-v3, the only x86-64 supported (D-124). The separate
+  `test:v3` task and its CI job are gone.
 
 ### Fixed
 

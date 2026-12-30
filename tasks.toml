@@ -22,26 +22,23 @@ run = "cargo clippy --workspace --all-targets"
 # Every target but the benchmarks: they are `harness = false`, so under
 # `cargo test` they would run in full, in a debug build. They still compile
 # under `clippy --all-targets`. The golden corpus runs here.
+#
+# Tests build for x86-64-v3, the one x86-64 supported (Code Policy, D-124).
 [tasks.test]
 run = "cargo test --workspace --lib --bins --tests --examples"
-
-# The same for the crates that draw, built for the processor programs are
-# built for (Code Policy, D-124): the compiler vectorizes the pixel loops
-# differently, and the bytes must not differ (I-5). x86-64 only, so not part of
-# `ci`; it runs as its own CI job.
-[tasks."test:v3"]
-run = "cargo test -p otf-2d-engine-raster -p otf-2d-engine-cache -p otf-2d-engine-cpu -p otf-2d-engine-draw --lib --bins --tests --examples"
 env = { RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
 
 # `--all-targets` skips doctests, and the README and crate examples are part of
 # the documented contract.
 [tasks."test:doc"]
 run = "cargo test --workspace --doc"
+env = { RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
 
 # The exhaustive and soak suites, marked #[ignore] so they never run by
 # accident (Doc 03 §8). Local; minutes, in release.
 [tasks."test:exhaustive"]
 run = "cargo test --workspace --release -- --ignored"
+env = { RUSTFLAGS = "-D warnings -C target-cpu=x86-64-v3" }
 
 # `missing_docs` fails an undocumented public item; this also catches broken
 # intra-doc links.
@@ -100,8 +97,7 @@ run = "./scripts/check-package-readmes.sh"
 run = "./scripts/check-publish-order.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain.
-# `msrv` installs a toolchain, `deny` needs a tool, `test:v3` an x86-64
-# processor, and each runs as its own CI job. `cross`, `package`,
-# `test:exhaustive` and `bench` are local.
+# `msrv` installs a toolchain and `deny` needs a tool, and each runs as its
+# own CI job. `cross`, `package`, `test:exhaustive` and `bench` are local.
 [tasks.ci]
 deps = ["fmt", "clippy", "invariants", "readmes", "test", "test:doc", "doc"]
