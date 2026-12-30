@@ -2123,37 +2123,37 @@ impl ShadowOutline {
                 radii.bottom_right,
                 radii.bottom_left,
             );
-            outline.verb(PathVerb::MoveTo, &[r.x0 + tl, r.y0]);
-            outline.verb(PathVerb::LineTo, &[r.x1 - tr, r.y0]);
-            if tr > 0.0 {
+            outline.verb(PathVerb::MoveTo, &[r.x0 + tl.x, r.y0]);
+            outline.verb(PathVerb::LineTo, &[r.x1 - tr.x, r.y0]);
+            if tr.y > 0.0 {
                 let (x, y) = (r.x1, r.y0);
                 outline.verb(
                     PathVerb::CurveTo,
-                    &[x - tr + k * tr, y, x, y + tr - k * tr, x, y + tr],
+                    &[x - tr.x + k * tr.x, y, x, y + tr.y - k * tr.y, x, y + tr.y],
                 );
             }
-            outline.verb(PathVerb::LineTo, &[r.x1, r.y1 - br]);
-            if br > 0.0 {
+            outline.verb(PathVerb::LineTo, &[r.x1, r.y1 - br.y]);
+            if br.y > 0.0 {
                 let (x, y) = (r.x1, r.y1);
                 outline.verb(
                     PathVerb::CurveTo,
-                    &[x, y - br + k * br, x - br + k * br, y, x - br, y],
+                    &[x, y - br.y + k * br.y, x - br.x + k * br.x, y, x - br.x, y],
                 );
             }
-            outline.verb(PathVerb::LineTo, &[r.x0 + bl, r.y1]);
-            if bl > 0.0 {
+            outline.verb(PathVerb::LineTo, &[r.x0 + bl.x, r.y1]);
+            if bl.y > 0.0 {
                 let (x, y) = (r.x0, r.y1);
                 outline.verb(
                     PathVerb::CurveTo,
-                    &[x + bl - k * bl, y, x, y - bl + k * bl, x, y - bl],
+                    &[x + bl.x - k * bl.x, y, x, y - bl.y + k * bl.y, x, y - bl.y],
                 );
             }
-            outline.verb(PathVerb::LineTo, &[r.x0, r.y0 + tl]);
-            if tl > 0.0 {
+            outline.verb(PathVerb::LineTo, &[r.x0, r.y0 + tl.y]);
+            if tl.y > 0.0 {
                 let (x, y) = (r.x0, r.y0);
                 outline.verb(
                     PathVerb::CurveTo,
-                    &[x, y + tl - k * tl, x + tl - k * tl, y, x + tl, y],
+                    &[x, y + tl.y - k * tl.y, x + tl.x - k * tl.x, y, x + tl.x, y],
                 );
             }
             outline.verb(PathVerb::ClosePath, &[]);

@@ -16,7 +16,7 @@ mod rect;
 pub use affine::Affine;
 pub use path::{Path, PathBuilder, PathEl, PathSeg, PathShape, PathVerb, Segments};
 pub use point::{Point, Size, Vec2};
-pub use rect::{Rect, RectRadii};
+pub use rect::{CornerRadii, Rect, RectRadii};
 
 // The README examples run as doctests.
 #[cfg(doctest)]

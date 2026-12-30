@@ -300,3 +300,194 @@ impl From<f64> for RectRadii {
         RectRadii::uniform(r)
     }
 }
+
+/// Corner radii that may be elliptical: how far each corner's curve reaches
+/// across (`x`) and down (`y`), as CSS's `border-radius: 40px / 20px`.
+///
+/// A corner with either radius zero is square, as in CSS.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CornerRadii {
+    pub top_left: Vec2,
+    pub top_right: Vec2,
+    pub bottom_right: Vec2,
+    pub bottom_left: Vec2,
+}
+
+impl CornerRadii {
+    pub const ZERO: CornerRadii = CornerRadii::uniform(Vec2::new(0.0, 0.0));
+
+    #[inline]
+    pub const fn new(
+        top_left: Vec2,
+        top_right: Vec2,
+        bottom_right: Vec2,
+        bottom_left: Vec2,
+    ) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
+    #[inline]
+    pub const fn uniform(r: Vec2) -> Self {
+        Self::new(r, r, r, r)
+    }
+
+    /// The radii clockwise from the top left, each corner's `x` then `y`.
+    #[inline]
+    pub const fn to_array(self) -> [f64; 8] {
+        [
+            self.top_left.x,
+            self.top_left.y,
+            self.top_right.x,
+            self.top_right.y,
+            self.bottom_right.x,
+            self.bottom_right.y,
+            self.bottom_left.x,
+            self.bottom_left.y,
+        ]
+    }
+
+    /// The inverse of [`CornerRadii::to_array`].
+    #[inline]
+    pub const fn from_array(r: [f64; 8]) -> Self {
+        Self::new(
+            Vec2::new(r[0], r[1]),
+            Vec2::new(r[2], r[3]),
+            Vec2::new(r[4], r[5]),
+            Vec2::new(r[6], r[7]),
+        )
+    }
+
+    #[inline]
+    pub fn is_finite(&self) -> bool {
+        self.to_array().iter().all(|r| r.is_finite())
+    }
+
+    /// Each corner as `f` makes it.
+    #[inline]
+    pub fn map(self, mut f: impl FnMut(Vec2) -> Vec2) -> CornerRadii {
+        CornerRadii::new(
+            f(self.top_left),
+            f(self.top_right),
+            f(self.bottom_right),
+            f(self.bottom_left),
+        )
+    }
+
+    /// Clamps radii into `rect` the way CSS does: a corner with a radius of
+    /// zero or less is square, then if any edge's two radii overshoot that
+    /// edge, every radius is scaled by the same factor, so each corner keeps
+    /// its proportions. Circular radii come out as
+    /// [`RectRadii::clamped_to`]'s, to the bit.
+    pub fn clamped_to(self, rect: Rect) -> CornerRadii {
+        let rect = rect.normalized();
+        let (w, h) = (rect.width(), rect.height());
+        let r = self.map(|r| {
+            if r.x > 0.0 && r.y > 0.0 {
+                r
+            } else {
+                Vec2::new(0.0, 0.0)
+            }
+        });
+
+        let mut scale: f64 = 1.0;
+        let mut limit = |sum: f64, extent: f64| {
+            if sum > 0.0 && sum > extent {
+                scale = scale.min(extent / sum);
+            }
+        };
+        limit(r.top_left.x + r.top_right.x, w);
+        limit(r.bottom_left.x + r.bottom_right.x, w);
+        limit(r.top_left.y + r.bottom_left.y, h);
+        limit(r.top_right.y + r.bottom_right.y, h);
+
+        if scale < 1.0 {
+            r.map(|r| Vec2::new(r.x * scale, r.y * scale))
+        } else {
+            r
+        }
+    }
+}
+
+impl From<RectRadii> for CornerRadii {
+    #[inline]
+    fn from(r: RectRadii) -> Self {
+        let round = |r| Vec2::new(r, r);
+        CornerRadii::new(
+            round(r.top_left),
+            round(r.top_right),
+            round(r.bottom_right),
+            round(r.bottom_left),
+        )
+    }
+}
+
+impl From<f64> for CornerRadii {
+    #[inline]
+    fn from(r: f64) -> Self {
+        RectRadii::uniform(r).into()
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::*;
+
+    #[test]
+    fn circular_corners_clamp_as_rect_radii_do() {
+        for (w, h) in [(100.0, 60.0), (7.3, 91.7), (0.0, 5.0)] {
+            let rect = Rect::new(1.5, -2.25, 1.5 + w, -2.25 + h);
+            for radii in [
+                RectRadii::uniform(4.0),
+                RectRadii::uniform(77.7),
+                RectRadii::new(60.1, 0.0, 3.3, 55.5),
+                RectRadii::new(-4.0, 12.0, 40.0, 1e9),
+            ] {
+                assert_eq!(
+                    CornerRadii::from(radii).clamped_to(rect),
+                    CornerRadii::from(radii.clamped_to(rect)),
+                    "{radii:?} in {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn elliptical_corners_clamp_together() {
+        // `border-radius: 50%` of a wide box fits exactly.
+        let rect = Rect::new(0.0, 0.0, 200.0, 50.0);
+        let half = CornerRadii::uniform(Vec2::new(100.0, 25.0));
+        assert_eq!(half.clamped_to(rect), half);
+        // Twice too tall: every radius of every corner is halved.
+        let tall = CornerRadii {
+            top_left: Vec2::new(10.0, 60.0),
+            bottom_left: Vec2::new(8.0, 40.0),
+            top_right: Vec2::new(4.0, 2.0),
+            bottom_right: Vec2::new(0.0, 30.0),
+        };
+        assert_eq!(
+            tall.clamped_to(rect),
+            CornerRadii {
+                top_left: Vec2::new(5.0, 30.0),
+                bottom_left: Vec2::new(4.0, 20.0),
+                top_right: Vec2::new(2.0, 1.0),
+                // One radius of zero squares the corner.
+                bottom_right: Vec2::new(0.0, 0.0),
+            }
+        );
+    }
+
+    #[test]
+    fn an_array_holds_the_corners_clockwise() {
+        let r = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let radii = CornerRadii::from_array(r);
+        assert_eq!(radii.bottom_right, Vec2::new(5.0, 6.0));
+        assert_eq!(radii.to_array(), r);
+        assert!(radii.is_finite());
+        assert!(!CornerRadii::from(f64::NAN).is_finite());
+    }
+}

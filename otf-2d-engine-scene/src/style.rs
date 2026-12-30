@@ -3,7 +3,7 @@
 //! they encode into are not.
 
 use otf_2d_engine_color::{BlendMode, Cmyk, CmykConversion, Color, ProcessColor};
-use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Point, Rect, Vec2};
 
 use crate::handles::{
     FontRef, ImageRef, PatternRef, SpotRef, StopsRef, TransformRef, VariationsRef,
@@ -735,9 +735,9 @@ pub struct BoxShadow {
     /// inset one. May be empty (a zero-size box still casts a spread
     /// shadow); may not be inverted.
     pub rect: Rect,
-    /// The box's corner radii, clamped as CSS clamps them when they
-    /// overlap. Not negative.
-    pub radii: RectRadii,
+    /// The box's corner radii, across and down (D-119), clamped as CSS
+    /// clamps them when they overlap. Not negative.
+    pub radii: CornerRadii,
     /// How far the shadow is moved.
     pub offset: Vec2,
     /// CSS's blur radius: the Gaussian's standard deviation is half of it.
@@ -757,10 +757,12 @@ impl BoxShadow {
     pub const MIN_DEVICE_SIGMA: f64 = 0.29;
 
     /// An outer shadow of `rect` with `radii`, not moved, blurred or spread.
-    pub const fn new(rect: Rect, radii: RectRadii) -> BoxShadow {
+    /// `radii` may be a [`RectRadii`](otf_2d_engine_geom::RectRadii), or one
+    /// number, where the corners are circular.
+    pub fn new(rect: Rect, radii: impl Into<CornerRadii>) -> BoxShadow {
         BoxShadow {
             rect,
-            radii,
+            radii: radii.into(),
             offset: Vec2::new(0.0, 0.0),
             blur: 0.0,
             spread: 0.0,
@@ -772,12 +774,6 @@ impl BoxShadow {
     /// not inverted, the radii and the blur not negative.
     pub fn is_valid(&self) -> bool {
         let r = self.rect;
-        let radii = [
-            self.radii.top_left,
-            self.radii.top_right,
-            self.radii.bottom_right,
-            self.radii.bottom_left,
-        ];
         [
             r.x0,
             r.y0,
@@ -791,7 +787,11 @@ impl BoxShadow {
         .all(|v| v.is_finite())
             && r.x1 >= r.x0
             && r.y1 >= r.y0
-            && radii.iter().all(|v| v.is_finite() && *v >= 0.0)
+            && self
+                .radii
+                .to_array()
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0)
             && self.blur.is_finite()
             && self.blur >= 0.0
     }
@@ -812,7 +812,7 @@ impl BoxShadow {
     }
 
     /// The box, with its radii clamped as CSS clamps overlapping corners.
-    pub fn box_shape(&self) -> (Rect, RectRadii) {
+    pub fn box_shape(&self) -> (Rect, CornerRadii) {
         (self.rect, self.radii.clamped_to(self.rect))
     }
 
@@ -823,8 +823,9 @@ impl BoxShadow {
     /// Corners follow CSS: a radius grows by the spread, but where it is
     /// smaller than the spread it grows by less — the spread times
     /// `1 + (r/spread - 1)³` — so a square corner stays square; and it
-    /// shrinks by the spread, to no less than zero.
-    pub fn shadow_shape(&self) -> Option<(Rect, RectRadii)> {
+    /// shrinks by the spread, to no less than zero. An elliptical corner's
+    /// two radii each do so on their own.
+    pub fn shadow_shape(&self) -> Option<(Rect, CornerRadii)> {
         let (rect, radii) = self.box_shape();
         // How far the shape grows: the spread for an outer shadow, its
         // opposite for the hole of an inset one.
@@ -855,12 +856,7 @@ impl BoxShadow {
                 (r + grow).max(0.0)
             }
         };
-        let radii = RectRadii::new(
-            corner(radii.top_left),
-            corner(radii.top_right),
-            corner(radii.bottom_right),
-            corner(radii.bottom_left),
-        );
+        let radii = radii.map(|r| Vec2::new(corner(r.x), corner(r.y)));
         Some((shape, radii.clamped_to(shape)))
     }
 

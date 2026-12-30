@@ -91,7 +91,7 @@ pub struct Scene {
     /// Content tags: role, ID, alt and lang as runs of `text` (§5, D-65).
     /// Opened and closed by `BeginTag`/`EndTag` entries in `tags` (D-80).
     content_tags: Vec<ContentTagDesc>,
-    /// Box shadows: box, corner radii, offset, blur, spread, inset (D-99).
+    /// Box shadows: box, corner radii (across and down, D-119), offset, blur, spread, inset (D-99).
     shadows:    Vec<ShadowDesc>,
     /// Physical meaning of a coordinate value of 1.0.
     unit: SceneUnit,

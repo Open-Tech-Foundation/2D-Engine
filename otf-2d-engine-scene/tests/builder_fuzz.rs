@@ -12,7 +12,7 @@
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_color::{Cmyk, ProcessColor};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, BoxShadow, ColorStop, ContentTag, Dash, DrawKind, DrawOptions, DropShadow,
     EncodeError, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join,
@@ -99,7 +99,8 @@ enum Op {
     /// any of them invalid.
     Shadow {
         rect: [f64; 4],
-        radii: [f64; 4],
+        /// Across each corner, and how many times that down (D-119).
+        radii: ([f64; 4], f64),
         offset: [f64; 2],
         blur: f64,
         spread: f64,
@@ -370,13 +371,15 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             color,
         } => {
             let [x0, y0, x1, y1] = *rect;
-            let [tl, tr, br, bl] = *radii;
+            let ([tl, tr, br, bl], down) = *radii;
+            let radii = CornerRadii::from(RectRadii::new(tl, tr, br, bl))
+                .map(|r| Vec2::new(r.x, r.y * down));
             let shadow = BoxShadow {
                 offset: Vec2::new(offset[0], offset[1]),
                 blur: *blur,
                 spread: *spread,
                 inset: *inset,
-                ..BoxShadow::new(Rect::new(x0, y0, x1, y1), RectRadii::new(tl, tr, br, bl))
+                ..BoxShadow::new(Rect::new(x0, y0, x1, y1), radii)
             };
             let [r, g, b, a] = *color;
             let result = sb.box_shadow(
@@ -384,13 +387,16 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
                 Affine::new(*transform),
                 Color::from_srgb8(r, g, b, a).into(),
             );
-            // Refused exactly when the shadow, or its transform, is invalid.
+            // Refused exactly when the shadow, or its transform, is invalid,
+            // or when the layer already has its mask, which comes last.
             let transform_ok = transform.iter().all(|v| v.is_finite());
-            assert_eq!(
-                result.is_ok(),
-                shadow.is_valid() && transform_ok,
-                "{shadow:?}"
-            );
+            if result != Err(EncodeError::AfterMask) {
+                assert_eq!(
+                    result.is_ok(),
+                    shadow.is_valid() && transform_ok,
+                    "{shadow:?}"
+                );
+            }
             result
         }
         Op::PushTag(fields) => {
@@ -597,7 +603,10 @@ fn arb_op() -> impl Strategy<Value = Op> {
         (
             (
                 prop::array::uniform4(arb_f64()),
-                prop::array::uniform4(arb_f64())
+                (
+                    prop::array::uniform4(arb_f64()),
+                    prop_oneof![3 => Just(1.0), 1 => arb_f64()]
+                )
             ),
             (prop::array::uniform2(arb_f64()), arb_f64(), arb_f64()),
             (any::<bool>(), arb_affine(), any::<[u8; 4]>()),

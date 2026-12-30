@@ -406,10 +406,9 @@ impl Scene {
     pub fn shadow(&self, handle: ShadowRef) -> Option<BoxShadow> {
         let desc = self.shadows.get(handle.get()?)?;
         let [x0, y0, x1, y1] = desc.rect;
-        let [tl, tr, br, bl] = desc.radii;
         Some(BoxShadow {
             rect: otf_2d_engine_geom::Rect::new(x0, y0, x1, y1),
-            radii: otf_2d_engine_geom::RectRadii::new(tl, tr, br, bl),
+            radii: otf_2d_engine_geom::CornerRadii::from_array(desc.radii),
             offset: otf_2d_engine_geom::Vec2::new(desc.offset[0], desc.offset[1]),
             blur: desc.blur,
             spread: desc.spread,
@@ -1410,15 +1409,9 @@ impl Scene {
     /// colour (D-99).
     pub fn encode_shadow(&mut self, shadow: &BoxShadow, transform: TransformRef, paint: PaintRef) {
         let r = shadow.rect;
-        let radii = shadow.radii;
         self.shadows.push(ShadowDesc {
             rect: [r.x0, r.y0, r.x1, r.y1],
-            radii: [
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            ],
+            radii: shadow.radii.to_array(),
             offset: [shadow.offset.x, shadow.offset.y],
             blur: shadow.blur,
             spread: shadow.spread,

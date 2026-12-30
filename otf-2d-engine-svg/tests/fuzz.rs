@@ -13,7 +13,9 @@
 //! and links only to its own IDs and to `data:` images.
 
 use otf_2d_engine_color::{BlendMode, Color};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2};
+use otf_2d_engine_geom::{
+    Affine, CornerRadii, Path, PathBuilder, Point, Rect, RectRadii, Size, Vec2,
+};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DropShadow, Extend, FillRule, FontIdentity,
     FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, Paint, Sampling, Scene,
@@ -99,6 +101,8 @@ enum Op {
     /// out of range.
     Shadow {
         values: [f64; 12],
+        /// How many times its width each corner is tall (D-119).
+        down: f64,
         inset: bool,
         transform: [f64; 6],
         alpha: u8,
@@ -226,12 +230,14 @@ fn text() -> impl Strategy<Value = Option<String>> {
 fn shadow() -> BoxedStrategy<Op> {
     (
         prop::collection::vec(prop_oneof![12 => -40.0f64..240.0, 1 => any::<f64>()], 12),
+        prop_oneof![Just(1.0), 0.0..3.0f64],
         any::<bool>(),
         transform(),
         any::<u8>(),
     )
-        .prop_map(|(values, inset, transform, alpha)| Op::Shadow {
+        .prop_map(|(values, down, inset, transform, alpha)| Op::Shadow {
             values: values.try_into().expect("twelve"),
+            down,
             inset,
             transform,
             alpha,
@@ -608,6 +614,7 @@ fn scene(ops: &[Op]) -> Scene {
                 }
                 Op::Shadow {
                     values,
+                    down,
                     inset,
                     transform,
                     alpha,
@@ -621,7 +628,13 @@ fn scene(ops: &[Op]) -> Scene {
                         inset: *inset,
                         ..BoxShadow::new(
                             Rect::new(x0, y0, x0 + w, y0 + h),
-                            RectRadii::new(tl / 4.0, tr / 4.0, br / 4.0, bl / 4.0),
+                            CornerRadii::from(RectRadii::new(
+                                tl / 4.0,
+                                tr / 4.0,
+                                br / 4.0,
+                                bl / 4.0,
+                            ))
+                            .map(|r| Vec2::new(r.x, r.y * down)),
                         )
                     };
                     let color = Color::from_srgb8(0, 0, 0, *alpha);

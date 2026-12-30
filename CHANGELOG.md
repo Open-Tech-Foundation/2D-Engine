@@ -13,9 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (D-118): `Paint::ConicGradient` in `-scene`, `Fill::Conic` in `-draw`, drawn
   by both CPU pipelines. The SVG writer refuses them with
   `Unsupported::ConicGradient`, since SVG has none.
+- Box shadows with elliptical corners (D-119), so `border-radius: 50%` on a
+  wide box casts an elliptical shadow: outer, inset, blurred and spread, in
+  the renderer, the SVG writer and `shadow_mask`. `CornerRadii` in `-geom` is
+  a width and a height for each corner.
 
 ### Changed
 
+- **Breaking:** `BoxShadow::radii` is a `CornerRadii`, and `box_shape` and
+  `shadow_shape` return one (D-119). `BoxShadow::new` still takes a
+  `RectRadii`, or a number, but is no longer `const`. A shadow with circular
+  corners draws as before.
+- **Breaking:** the stored scene format is version 9, since a box shadow's
+  record holds eight radii. `Scene::from_bytes` refuses older bytes with
+  `UnsupportedVersion`; encode the scene again.
 - **Breaking:** `Paint`, `PaintKind` and `Fill` have a conic variant, so a
   `match` on one of them needs another arm.
 

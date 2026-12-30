@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use otf_2d_engine_color::{BlendMode, BlendSpace};
-use otf_2d_engine_geom::{Affine, PathEl, Point, Rect, RectRadii, Size, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, PathEl, Point, Rect, Size, Vec2};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ClipElement, ClipView, DrawItem, Extend, FillRule, FontIdentity, FontRef,
     Items, Join, LayerIndex, LayerShadows, MaskKind, Paint, PaintColor, PathView, PatternRef,
@@ -1338,33 +1338,33 @@ fn rect_data(r: Rect) -> String {
 
 /// A rounded rectangle as path data, its corners exact arcs, clockwise.
 /// Nothing for an empty one.
-fn rounded_rect_data(r: Rect, radii: RectRadii) -> String {
+fn rounded_rect_data(r: Rect, radii: CornerRadii) -> String {
     if !(r.width() > 0.0 && r.height() > 0.0) {
         return String::new();
     }
     let n = |v: f64| num(v, COORD_PLACES);
     let mut d = String::new();
-    let arc = |d: &mut String, radius: f64, x: f64, y: f64| {
-        if radius > 0.0 {
-            let _ = write!(d, "A{} {} 0 0 1 {} {}", n(radius), n(radius), n(x), n(y));
+    let arc = |d: &mut String, radii: Vec2, x: f64, y: f64| {
+        if radii.y > 0.0 {
+            let _ = write!(d, "A{} {} 0 0 1 {} {}", n(radii.x), n(radii.y), n(x), n(y));
         } else {
             let _ = write!(d, "L{} {}", n(x), n(y));
         }
     };
-    let RectRadii {
+    let CornerRadii {
         top_left: tl,
         top_right: tr,
         bottom_right: br,
         bottom_left: bl,
     } = radii;
-    let _ = write!(d, "M{} {}H{}", n(r.x0 + tl), n(r.y0), n(r.x1 - tr));
-    arc(&mut d, tr, r.x1, r.y0 + tr);
-    let _ = write!(d, "V{}", n(r.y1 - br));
-    arc(&mut d, br, r.x1 - br, r.y1);
-    let _ = write!(d, "H{}", n(r.x0 + bl));
-    arc(&mut d, bl, r.x0, r.y1 - bl);
-    let _ = write!(d, "V{}", n(r.y0 + tl));
-    arc(&mut d, tl, r.x0 + tl, r.y0);
+    let _ = write!(d, "M{} {}H{}", n(r.x0 + tl.x), n(r.y0), n(r.x1 - tr.x));
+    arc(&mut d, tr, r.x1, r.y0 + tr.y);
+    let _ = write!(d, "V{}", n(r.y1 - br.y));
+    arc(&mut d, br, r.x1 - br.x, r.y1);
+    let _ = write!(d, "H{}", n(r.x0 + bl.x));
+    arc(&mut d, bl, r.x0, r.y1 - bl.y);
+    let _ = write!(d, "V{}", n(r.y0 + tl.y));
+    arc(&mut d, tl, r.x0 + tl.x, r.y0);
     d.push('Z');
     d
 }

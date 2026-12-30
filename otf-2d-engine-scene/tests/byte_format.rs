@@ -12,12 +12,12 @@
 #![cfg(target_endian = "little")]
 
 use otf_2d_engine_color::{BlendMode, Cmyk, Color, ProcessColor};
-use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, RectRadii, Vec2};
+use otf_2d_engine_geom::{Affine, CornerRadii, Path, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ColorStop, ContentTag, Dash, DrawOptions, DropShadow, Extend, FillRule,
     FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Join, LayerOptions, MaskKind, NO_REF,
-    NodeHash, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit,
-    SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
+    NodeHash, NodeId, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder,
+    SceneDecodeError, SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/scene-le.bin");
@@ -168,7 +168,7 @@ fn every_buffer() -> Scene {
                 inset: true,
                 ..BoxShadow::new(
                     Rect::new(2.0, 3.0, 50.0, 40.0),
-                    RectRadii::new(4.0, 6.5, 0.0, 12.0),
+                    CornerRadii::from_array([4.0, 6.5, 3.0, 0.25, 0.0, 0.0, 12.0, 7.75]),
                 )
             },
             Affine::translate(Vec2::new(5.0, 7.0)),
@@ -272,6 +272,32 @@ fn bytes_match_the_recorded_fixture() {
             bytes[at], recorded[at]
         );
     }
+}
+
+/// Stored bytes are a cache, never migrated: a scene kept by 0.7.0, whose
+/// box shadows had one radius a corner, is refused by its version, before
+/// any record is read, and its producer encodes it again.
+#[test]
+fn a_scene_stored_by_an_older_release_is_refused() {
+    let stored = include_bytes!("fixtures/scene-0.7.0-le.bin");
+    let current = every_buffer().to_bytes();
+    let version = |bytes: &[u8]| u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+    assert_eq!(version(stored), 8);
+    assert!(version(&current) > 8);
+    assert_eq!(
+        Scene::from_bytes(stored).err(),
+        Some(SceneDecodeError::UnsupportedVersion {
+            found: 8,
+            expected: version(&current),
+        })
+    );
+    // Nor does claiming the new version make the old records readable.
+    let mut relabelled = stored.to_vec();
+    relabelled[8..12].copy_from_slice(&current[8..12]);
+    assert!(matches!(
+        Scene::from_bytes(&relabelled),
+        Err(SceneDecodeError::LayoutMismatch { .. })
+    ));
 }
 
 #[test]

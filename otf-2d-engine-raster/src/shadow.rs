@@ -22,7 +22,7 @@
 
 use alloc::vec::Vec;
 
-use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii};
+use otf_2d_engine_geom::{Affine, CornerRadii, Point, Rect, Vec2};
 use otf_2d_engine_scene::BoxShadow;
 
 use crate::fine::RUN;
@@ -31,12 +31,17 @@ use crate::fine::RUN;
 /// deviations. Beyond six the Gaussian's mass is below 10⁻⁹.
 const REACH: f64 = 6.0;
 
-/// Most slices one corner is cut into.
+/// Most slices a circular corner is cut into.
 const CORNER_SLICES: usize = 32;
+
+/// Most slices an elliptical corner is cut into (D-119). `border-radius: 50%`
+/// makes corners as long as the box, where 32 steps would show under a small
+/// blur.
+const ELLIPSE_SLICES: usize = 256;
 
 /// Most slice boundaries: the box's top and bottom, the four corner
 /// bands' inner edges, and each corner's cuts.
-const MAX_BOUNDARIES: usize = 6 + 4 * (CORNER_SLICES - 1);
+const MAX_BOUNDARIES: usize = 6 + 4 * (ELLIPSE_SLICES - 1);
 
 /// A box shadow prepared for evaluation in its own local space.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +81,7 @@ impl ShadowShape {
     }
 
     /// Cuts `rect`, `radii` (already clamped) into slices.
-    fn slice(&mut self, rect: Rect, radii: RectRadii) {
+    fn slice(&mut self, rect: Rect, radii: CornerRadii) {
         if !(rect.height() > 0.0 && rect.width() > 0.0) {
             return;
         }
@@ -97,23 +102,32 @@ impl ShadowShape {
             (radii.bottom_left, false),
         ];
         for (r, top) in corners {
-            if r <= 0.0 {
+            if r.y <= 0.0 {
                 continue;
             }
             // Equal steps of angle: no step moves the run, or the row, by
-            // more than r·π/(2n), which this keeps near σ/4.
-            let cuts =
-                ((core::f64::consts::TAU * r / self.sigma).ceil() as usize).clamp(1, CORNER_SLICES);
+            // more than r·π/(2n), which this keeps near σ/4. What a step
+            // gets wrong is the corner it cuts off, across times down, so
+            // for an ellipse r is the two radii's geometric mean; half as
+            // many steps are within a tenth of a code there, but never so few
+            // that the corner's area is off.
+            let (steps, least, most) = if r.x == r.y {
+                (core::f64::consts::TAU * r.x, 1, CORNER_SLICES)
+            } else {
+                let mean = (r.x * r.y).sqrt();
+                (core::f64::consts::PI * mean, 8, ELLIPSE_SLICES)
+            };
+            let cuts = ((steps / self.sigma).ceil() as usize).clamp(least, most);
             for i in 0..cuts {
                 let theta = i as f64 * core::f64::consts::FRAC_PI_2 / cuts as f64;
-                let depth = r - r * theta.cos();
+                let depth = r.y - r.y * theta.cos();
                 push(if top {
                     rect.y0 + depth
                 } else {
                     rect.y1 - depth
                 });
             }
-            push(if top { rect.y0 + r } else { rect.y1 - r });
+            push(if top { rect.y0 + r.y } else { rect.y1 - r.y });
         }
         let ys = &mut ys[..n];
         ys.sort_unstable_by(f64::total_cmp);
@@ -371,27 +385,28 @@ impl ShadowShape {
 }
 
 /// The run of the rounded rectangle at row `y`: its left and right edges.
-fn run(rect: Rect, radii: RectRadii, y: f64) -> (f64, f64) {
-    // How far a corner of radius `r` whose centre is `dy` rows away pulls
+fn run(rect: Rect, radii: CornerRadii, y: f64) -> (f64, f64) {
+    // How far a corner of radii `r` whose centre is `dy` rows away pulls
     // the edge in.
-    let inset = |r: f64, dy: f64| {
-        if r <= 0.0 || dy <= 0.0 {
+    let inset = |r: Vec2, dy: f64| {
+        if r.y <= 0.0 || dy <= 0.0 {
             0.0
         } else {
-            r - (r * r - dy * dy).max(0.0).sqrt()
+            // Stretched from the circle of radius `r.y`: by one for a circle.
+            r.x - (r.x / r.y) * (r.y * r.y - dy * dy).max(0.0).sqrt()
         }
     };
-    let left = if y < rect.y0 + radii.top_left {
-        inset(radii.top_left, rect.y0 + radii.top_left - y)
-    } else if y > rect.y1 - radii.bottom_left {
-        inset(radii.bottom_left, y - (rect.y1 - radii.bottom_left))
+    let left = if y < rect.y0 + radii.top_left.y {
+        inset(radii.top_left, rect.y0 + radii.top_left.y - y)
+    } else if y > rect.y1 - radii.bottom_left.y {
+        inset(radii.bottom_left, y - (rect.y1 - radii.bottom_left.y))
     } else {
         0.0
     };
-    let right = if y < rect.y0 + radii.top_right {
-        inset(radii.top_right, rect.y0 + radii.top_right - y)
-    } else if y > rect.y1 - radii.bottom_right {
-        inset(radii.bottom_right, y - (rect.y1 - radii.bottom_right))
+    let right = if y < rect.y0 + radii.top_right.y {
+        inset(radii.top_right, rect.y0 + radii.top_right.y - y)
+    } else if y > rect.y1 - radii.bottom_right.y {
+        inset(radii.bottom_right, y - (rect.y1 - radii.bottom_right.y))
     } else {
         0.0
     };
@@ -510,7 +525,7 @@ pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otf_2d_engine_geom::Vec2;
+    use otf_2d_engine_geom::RectRadii;
 
     fn shadow(blur: f64) -> BoxShadow {
         BoxShadow {
@@ -530,6 +545,64 @@ mod tests {
             (4.0, 0.999_999_984_6),
         ] {
             assert!((erf(x) - want).abs() < 2e-7, "erf({x}) = {}", erf(x));
+        }
+    }
+
+    /// What the slices add up to, worked out the long way: the runs of
+    /// thousands of thin rows, each blurred exactly.
+    fn summed(shadow: &BoxShadow, p: Point) -> f64 {
+        const ROWS: usize = 6000;
+        let sigma = shadow.sigma();
+        let k = 1.0 / (sigma * core::f64::consts::SQRT_2);
+        let (rect, radii) = shadow.shadow_shape().unwrap();
+        let step = rect.height() / ROWS as f64;
+        (0..ROWS)
+            .map(|i| {
+                let top = rect.y0 + i as f64 * step;
+                let (l, r) = run(rect, radii, top + 0.5 * step);
+                let across = 0.5 * (erf((p.x - l) * k) - erf((p.x - r) * k));
+                let down = 0.5 * (erf((top + step - p.y) * k) - erf((top - p.y) * k));
+                across * down
+            })
+            .sum()
+    }
+
+    #[test]
+    fn elliptical_corners_blur_as_their_rows_summed() {
+        let boxes = [
+            // `border-radius: 50%` of a wide, a tall and a small box.
+            (Rect::new(0.0, 0.0, 260.0, 110.0), [130.0, 55.0]),
+            (Rect::new(0.0, 0.0, 800.0, 100.0), [400.0, 50.0]),
+            (Rect::new(0.0, 0.0, 120.0, 600.0), [60.0, 300.0]),
+            (Rect::new(0.0, 0.0, 18.0, 6.0), [9.0, 3.0]),
+        ];
+        for (rect, [rx, ry]) in boxes {
+            for blur in [3.0, 8.0, 40.0] {
+                for spread in [0.0, 5.0, -2.0] {
+                    let shadow = BoxShadow {
+                        blur,
+                        spread,
+                        ..BoxShadow::new(rect, CornerRadii::uniform(Vec2::new(rx, ry)))
+                    };
+                    let shape = ShadowShape::new(&shadow, shadow.sigma());
+                    // Along the corner, and to each side of it.
+                    for i in 0..=12 {
+                        let theta = f64::from(i) * core::f64::consts::FRAC_PI_2 / 12.0;
+                        for off in [-1.0, 0.0, 1.0] {
+                            let out = off * shadow.sigma() + spread;
+                            let p = Point::new(
+                                rx - (rx + out) * theta.cos(),
+                                ry - (ry + out) * theta.sin(),
+                            );
+                            let (found, want) = (shape.density(p), summed(&shadow, p));
+                            assert!(
+                                (found - want).abs() < 1.0 / 255.0,
+                                "{rx}x{ry}, blur {blur}, spread {spread}: {found} for {want} at {p:?}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -670,7 +743,7 @@ mod tests {
                 offset: Vec2::new(3.0, -2.0),
                 spread: 2.0,
                 ..BoxShadow {
-                    radii: RectRadii::new(4.0, 20.0, 0.0, 9.0),
+                    radii: RectRadii::new(4.0, 20.0, 0.0, 9.0).into(),
                     ..shadow(7.0)
                 }
             };

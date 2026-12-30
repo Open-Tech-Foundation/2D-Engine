@@ -379,14 +379,14 @@ pub struct FontDesc {
     pub fingerprint: u64,
 }
 
-/// One box shadow (D-99), as [`crate::BoxShadow`] holds it. 104 bytes.
+/// One box shadow (D-99), as [`crate::BoxShadow`] holds it. 136 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct ShadowDesc {
     /// The box, `[x0, y0, x1, y1]`.
     pub rect: [f64; 4],
-    /// Corner radii, clockwise from top left.
-    pub radii: [f64; 4],
+    /// Corner radii, clockwise from top left, each across then down.
+    pub radii: [f64; 8],
     /// `[dx, dy]`.
     pub offset: [f64; 2],
     pub blur: f64,
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(size_of::<DropShadowDesc>(), 32);
         assert_eq!(size_of::<NodeDesc>(), 24);
         assert_eq!(size_of::<ContentTagDesc>(), 32);
-        assert_eq!(size_of::<ShadowDesc>(), 104);
+        assert_eq!(size_of::<ShadowDesc>(), 136);
         assert_eq!(size_of::<PatternDesc>(), 64);
     }
 

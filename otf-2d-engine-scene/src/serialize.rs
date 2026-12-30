@@ -10,7 +10,8 @@
 //! The payload is raw record bytes in host layout and host byte order. That is
 //! the point: it makes `to_bytes`/`from_bytes` cheap enough to sit in front of
 //! a disk cache. It also means the bytes are only valid for the machine and
-//! the build that produced them, so the header carries three guards — an
+//! the build that produced them, and that an older version's are never
+//! migrated: whoever kept them encodes the scene again. So the header carries three guards — an
 //! endianness sentinel, a record-layout fingerprint, and a format version —
 //! and [`Scene::from_bytes`] refuses anything that does not match.
 //!
@@ -41,7 +42,7 @@ const MAGIC: [u8; 8] = *b"OTF2DSCN";
 /// Bumped whenever the header or the buffer order changes. A record *layout*
 /// change is caught by [`layout_id`] instead, which needs no discipline to
 /// maintain.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 /// Written in host byte order. A reader on the other endianness sees the
 /// byte-reversed value and rejects the input rather than reading garbage.

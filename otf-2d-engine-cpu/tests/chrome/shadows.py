@@ -33,6 +33,14 @@ CASES = {
     "spread": (256, 224, 80, 56, 96, 64, "4px 24px 40px 0",
                "0 4px 10px 8px rgb(30 60 200 / 0.8)"),
     "large_blur": (400, 360, 140, 120, 120, 80, "20px", "0 12px 80px 0 rgb(0 0 0 / 0.9)"),
+    # Elliptical corners (D-119).
+    "ellipse_outer": (320, 200, 50, 60, 220, 60, "50%", "0 8px 14px 0 rgb(0 0 0 / 0.8)"),
+    "ellipse_spread": (320, 200, 60, 70, 180, 50, "50%", "4px 4px 6px 24px rgb(0 0 0 / 0.8)"),
+    "ellipse_negative": (320, 200, 30, 30, 260, 110, "50%", "0 30px 8px -12px rgb(0 0 0 / 0.8)"),
+    "ellipse_inset": (320, 200, 30, 40, 260, 100, "50%", "inset 6px 10px 12px 5px rgb(0 0 0 / 0.6)"),
+    "ellipse_corners": (320, 200, 60, 50, 180, 90,
+                        "90px 20px 60px 0 / 30px 50px 12px 40px",
+                        "-6px 10px 9px 14px rgb(0 0 0 / 0.8)"),
     "zero_size": (256, 224, 128, 112, 0, 0, "0", "0 0 12px 10px rgb(0 0 0 / 0.8)"),
 }
 
