@@ -28,6 +28,7 @@ use otf_2d_engine_scene::{
     Scene, StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
+use crate::extent::{self, Extents};
 use crate::text::{Raster, Text};
 
 /// The CPU renderer: stage 2 and the CPU backend.
@@ -181,6 +182,7 @@ impl CpuBackend {
 
         let mut layers = core::mem::take(&mut *self.layers);
         layers.open.clear();
+        layers.extents.reset();
         let surface = Frame {
             x: 0,
             y: 0,
@@ -243,6 +245,10 @@ impl CpuBackend {
                         // its draws would on their own: no buffer (D-86).
                         continue;
                     }
+                    // It needs a buffer, so how far it reaches matters.
+                    layers
+                        .extents
+                        .measure(resolved, layer, &mut self.text, params);
                     if desc.drop_shadows_len > 0 {
                         let around = match layers.open.last() {
                             Some(open) => (open.frame, open.buffer.rect()),
@@ -271,7 +277,8 @@ impl CpuBackend {
                         Some(open) => open.buffer.rect(),
                         None => window.unwrap_or(region),
                     };
-                    let buffer = region.intersect(shown);
+                    let reached = pixel_bounds(layers.extents.get(layer).shown);
+                    let buffer = region.intersect(shown).intersect(reached);
                     if buffer.is_empty() {
                         index = past;
                         continue;
@@ -338,8 +345,7 @@ impl CpuBackend {
                         None => self.render_draw(resolved, draw, target, surface, params, stats),
                         Some(open) if open.knockout => {
                             // A draw is an element of its own (D-104).
-                            let margin = params.tolerance.max(0.0) + 1.0;
-                            let bounds = draw.bounds.inflate(margin);
+                            let bounds = extent::of_draw(resolved, draw, &mut self.text, params);
                             let buffer = pixel_bounds(open.buffer.rect().intersect(bounds));
                             if buffer.is_empty() {
                                 stats.draws_culled += 1;
@@ -1584,6 +1590,8 @@ struct LayerStack {
     casts: Vec<ShadowCast>,
     shown: Vec<u8>,
     effects: EffectWork,
+    /// How far each layer that has a buffer reaches (D-125).
+    extents: Extents,
 }
 
 /// A rectangle of whole device pixels.
@@ -1753,7 +1761,14 @@ impl LayerStack {
         format: PixelFormat,
     ) -> bool {
         let region = pixel_bounds(desc.bounds.intersect(around.rect()));
-        let part = region.intersect(shown);
+        let layer = match begin.kind {
+            ResolvedKind::BeginLayer { layer } => layer,
+            _ => return false,
+        };
+        let extent = self.extents.get(layer);
+        let part = region
+            .intersect(shown)
+            .intersect(pixel_bounds(extent.shown));
         if region.is_empty() || part.is_empty() {
             return false;
         }
@@ -1764,14 +1779,12 @@ impl LayerStack {
             .map(|shadow| shadow.on_device(begin.transform).casting_into(part))
             .filter(|casting| casting.is_finite())
             .fold(part, Rect::union);
-        let buffer = pixel_bounds(buffer).intersect(content);
+        let buffer = pixel_bounds(buffer)
+            .intersect(content)
+            .intersect(pixel_bounds(extent.content));
         if content.is_empty() || buffer.is_empty() {
             return false;
         }
-        let layer = match begin.kind {
-            ResolvedKind::BeginLayer { layer } => layer,
-            _ => return false,
-        };
         self.open_layer(layer, Frame::of(content), Frame::of(buffer), group, format);
         if let Some(open) = self.open.last_mut() {
             open.shown = Some((Frame::of(region), Frame::of(part)));
@@ -1815,7 +1828,8 @@ impl LayerStack {
             return false;
         };
         let region = pixel_bounds(desc.bounds.intersect(masked.frame.rect()));
-        let buffer = region.intersect(masked.buffer.rect());
+        let reached = pixel_bounds(self.extents.get(layer).shown);
+        let buffer = region.intersect(masked.buffer.rect()).intersect(reached);
         if region.is_empty() || buffer.is_empty() {
             self.clear_buffer(masked.slot, masked.len());
             return false;
@@ -1955,6 +1969,7 @@ impl LayerStack {
             + self.float_work.capacity()
             + self.shown.capacity()
             + self.effects.memory_usage()
+            + self.extents.memory_usage()
             + self.casts.capacity() * core::mem::size_of::<ShadowCast>()
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
@@ -2050,7 +2065,7 @@ const RECT_VERBS: [u8; 5] = [
 ];
 
 /// An image's size in image-space units, which are its texels.
-fn image_size(images: Option<&dyn ImageSource>, image: ImageRef) -> Option<(f64, f64)> {
+pub(crate) fn image_size(images: Option<&dyn ImageSource>, image: ImageRef) -> Option<(f64, f64)> {
     let view = images?.image(image)?;
     Some((view.width as f64, view.height as f64))
 }

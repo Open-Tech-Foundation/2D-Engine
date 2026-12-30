@@ -795,10 +795,11 @@ impl Resolver {
                 // does not widen the layer it is in.
                 shows = TextRenderMode::from_u32(desc.mode)
                     .is_none_or(|mode| mode.fills() || mode.strokes());
-                // Bounds need the outlines, which arrive with the glyph cache
-                // in M4. Guessing an em box would risk culling a swash or an
-                // accent that reaches outside it, and dropped text is a worse
-                // failure than a draw that turns out to be off-screen.
+                // Bounds need the outlines, which are in the caller's fonts.
+                // Guessing an em box would risk culling a swash or an accent
+                // that reaches outside it, and dropped text is a worse failure
+                // than a draw that turns out to be off-screen. A renderer has
+                // the fonts, and measures what it needs to (D-125).
                 (ResolvedKind::Glyphs { run }, Rect::EVERYTHING)
             }
             DrawKind::Image => {

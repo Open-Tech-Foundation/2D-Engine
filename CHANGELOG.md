@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vectorizes. Built so, everything draws as fast as in 0.8.0, and solid fills
   and text up to a fifth faster. Without it, gradients and soft shadows take up
   to 2.4 times as long. No pixel changes.
+- A layer holding text or images takes only the memory and time its content
+  needs, not its clip's or the whole surface's (D-125). Ten small labels with a
+  text shadow on a 1200 × 630 picture draw in 0.6 ms instead of about 50. No
+  pixel changes.
 
 ### Removed
 
