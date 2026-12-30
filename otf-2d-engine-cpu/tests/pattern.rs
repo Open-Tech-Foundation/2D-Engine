@@ -8,7 +8,7 @@ mod usvg_scene;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{
-    CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderError, RenderParams, Simd, ThreadPool,
+    CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderError, RenderParams, ThreadPool,
 };
 use otf_2d_engine_geom::{Affine, Path, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_scene::{
@@ -775,7 +775,7 @@ fn busy() -> Scene {
 }
 
 #[test]
-fn kernels_threads_and_formats_agree() {
+fn threads_and_formats_agree() {
     let scene = busy();
     let pool = ScopedPool::new(4);
     for (pipeline, format) in [
@@ -784,11 +784,10 @@ fn kernels_threads_and_formats_agree() {
         (Pipeline::F32, PixelFormat::Rgba8Premul),
         (Pipeline::Auto, PixelFormat::Rgba32FPremul),
     ] {
-        let render = |simd: Simd, threads: Option<&dyn ThreadPool>, bypass: bool| {
+        let render = |threads: Option<&dyn ThreadPool>, bypass: bool| {
             let mut pixmap = Pixmap::new(WIDTH, HEIGHT, format);
             let mut params = RenderParams::new(WIDTH, HEIGHT);
             params.pipeline = pipeline;
-            params.simd = simd;
             params.threads = threads;
             params.bypass_caches = bypass;
             params.fonts = Some(font());
@@ -797,13 +796,10 @@ fn kernels_threads_and_formats_agree() {
                 .unwrap();
             pixmap.into_data()
         };
-        let reference = render(Simd::Scalar, None, true);
+        let reference = render(None, true);
+        assert!(reference == render(None, false), "{format:?}");
         assert!(
-            reference == render(Simd::detect(), None, false),
-            "{format:?}"
-        );
-        assert!(
-            reference == render(Simd::detect(), Some(&pool), false),
+            reference == render(Some(&pool), false),
             "{format:?} threaded"
         );
     }

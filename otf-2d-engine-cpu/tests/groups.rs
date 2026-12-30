@@ -7,8 +7,7 @@ mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
-    CpuRenderer, ImageSource, ImageView, PixelFormat, Pixmap, RenderParams, RenderStats, Simd,
-    ThreadPool,
+    CpuRenderer, ImageSource, ImageView, PixelFormat, Pixmap, RenderParams, RenderStats, ThreadPool,
 };
 use otf_2d_engine_geom::{Affine, Rect, RectRadii, Vec2};
 use otf_2d_engine_scene::{
@@ -150,19 +149,13 @@ impl Render {
     }
 }
 
-fn render_with(
-    scene: &Scene,
-    format: PixelFormat,
-    simd: Simd,
-    threads: Option<&dyn ThreadPool>,
-) -> Render {
+fn render_with(scene: &Scene, format: PixelFormat, threads: Option<&dyn ThreadPool>) -> Render {
     // One opaque texel and one half-transparent red one.
     let texels = [255, 255, 255, 255, 128, 0, 0, 128];
     let views = [ImageView::new(&texels, 2, 1, PixelFormat::Rgba8Premul)];
     let mut pixmap = Pixmap::new(WIDTH, HEIGHT, format);
     let mut params = RenderParams::new(WIDTH, HEIGHT);
     params.base_color = Color::WHITE;
-    params.simd = simd;
     params.threads = threads;
     params.images = Some(&views as &dyn ImageSource);
     let stats = CpuRenderer::new()
@@ -175,12 +168,7 @@ fn render_with(
 }
 
 fn render(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Render {
-    render_with(
-        &scene(build),
-        PixelFormat::Rgba8Premul,
-        Simd::detect(),
-        None,
-    )
+    render_with(&scene(build), PixelFormat::Rgba8Premul, None)
 }
 
 fn scene(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Scene {
@@ -507,18 +495,16 @@ fn busy(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn kernels_threads_and_formats_agree() {
+fn threads_and_formats_agree() {
     let scene = scene(busy);
     for format in [
         PixelFormat::Rgba8Premul,
         PixelFormat::Bgra8Premul,
         PixelFormat::Rgba32FPremul,
     ] {
-        let reference = render_with(&scene, format, Simd::Scalar, None).data;
-        let simd = render_with(&scene, format, Simd::detect(), None).data;
-        assert!(reference == simd, "{format:?}");
+        let reference = render_with(&scene, format, None).data;
         let pool = ScopedPool::new(4);
-        let threaded = render_with(&scene, format, Simd::detect(), Some(&pool)).data;
+        let threaded = render_with(&scene, format, Some(&pool)).data;
         assert!(reference == threaded, "{format:?} threaded");
     }
 }

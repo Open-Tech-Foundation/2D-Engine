@@ -86,6 +86,16 @@ writer such as `otf-pdf` unchanged.
 - `Limits` on steps, nesting, path commands, gradient stops, shadows, text and
   the work of laying it out, for drawings from untrusted input
 
+## Supported processors
+
+- **x86:** x86-64-v3, which includes AVX2: Intel Core from 2013 (Haswell) and
+  AMD from 2015 (Excavator, and every Ryzen).
+- **ARM:** any 64-bit ARM processor.
+
+Nothing checks for this when a program runs. On x86, build yours with
+`-C target-cpu=x86-64-v3`; in a virtual machine, use the host's processor
+type, since others can hide AVX2.
+
 ## Status
 
 0.x: no stability promise yet; the API may change between minor versions.

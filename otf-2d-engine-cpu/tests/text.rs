@@ -892,8 +892,7 @@ fn golden_text() {
 }
 
 #[test]
-fn threads_and_kernels_change_no_text_byte() {
-    use otf_2d_engine_cpu::Simd;
+fn threads_change_no_text_byte() {
     use otf_2d_engine_testing::pool::ScopedPool;
     let fonts = registry();
     let text = scene(|sb| sample(sb, &fonts, 1.5));
@@ -908,18 +907,15 @@ fn threads_and_kernels_change_no_text_byte() {
     .unwrap();
     for threads in [1, 3, 8] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let mut pixmap = Pixmap::new(300, 300, PixelFormat::Rgba8Premul);
-            let mut params = RenderParams::new(300, 300);
-            params.base_color = background();
-            params.fonts = Some(&fonts);
-            params.threads = Some(&pool);
-            params.simd = simd;
-            CpuRenderer::new()
-                .render(&text, &mut pixmap.as_target(), &params)
-                .unwrap();
-            assert_eq!(pixmap.data(), &reference[..], "{threads} threads, {simd:?}");
-        }
+        let mut pixmap = Pixmap::new(300, 300, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(300, 300);
+        params.base_color = background();
+        params.fonts = Some(&fonts);
+        params.threads = Some(&pool);
+        CpuRenderer::new()
+            .render(&text, &mut pixmap.as_target(), &params)
+            .unwrap();
+        assert_eq!(pixmap.data(), &reference[..], "{threads} threads");
     }
 }
 

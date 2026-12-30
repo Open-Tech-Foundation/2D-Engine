@@ -10,7 +10,7 @@ mod usvg_scene;
 
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::otf_fonts_core::Font;
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, Simd};
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_raster::GlyphOutlines;
 use otf_2d_engine_scene::{
@@ -580,7 +580,7 @@ fn a_small_colour_atlas_evicts_and_still_draws_every_frame_exactly() {
 }
 
 #[test]
-fn threads_and_kernels_change_no_colour_glyph_byte() {
+fn threads_change_no_colour_glyph_byte() {
     use otf_2d_engine_testing::pool::ScopedPool;
     let fonts = registry();
     let text = scene(|sb| {
@@ -599,21 +599,15 @@ fn threads_and_kernels_change_no_colour_glyph_byte() {
     let reference = render(&text, (540, 56)).pixels;
     for threads in [1, 4] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let mut pixmap = Pixmap::new(540, 56, PixelFormat::Rgba8Premul);
-            let mut params = RenderParams::new(540, 56);
-            params.base_color = support::background();
-            params.fonts = Some(&fonts);
-            params.threads = Some(&pool);
-            params.simd = simd;
-            CpuRenderer::new()
-                .render(&text, &mut pixmap.as_target(), &params)
-                .unwrap();
-            assert!(
-                pixmap.data() == reference.as_slice(),
-                "{threads} threads, {simd:?}"
-            );
-        }
+        let mut pixmap = Pixmap::new(540, 56, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(540, 56);
+        params.base_color = support::background();
+        params.fonts = Some(&fonts);
+        params.threads = Some(&pool);
+        CpuRenderer::new()
+            .render(&text, &mut pixmap.as_target(), &params)
+            .unwrap();
+        assert!(pixmap.data() == reference.as_slice(), "{threads} threads");
     }
 }
 

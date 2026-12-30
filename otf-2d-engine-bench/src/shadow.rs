@@ -57,24 +57,48 @@ fn scene() -> Scene {
     scene
 }
 
+/// One wide shadow of a rounded panel, turned: no row or column of pixels
+/// shares any of its work (D-126).
+fn turned() -> Scene {
+    let mut scene = Scene::new();
+    {
+        let mut sb = SceneBuilder::new(&mut scene);
+        let panel = BoxShadow {
+            blur: 60.0,
+            ..BoxShadow::new(
+                Rect::new(480.0, 240.0, 1440.0, 760.0),
+                RectRadii::uniform(40.0),
+            )
+        };
+        let color = Color::from_rgba_f32(0.0, 0.0, 0.0, 0.5);
+        sb.box_shadow(&panel, Affine::rotate(0.05), color.into())
+            .expect("shadow");
+        sb.finish().expect("balanced");
+    }
+    scene
+}
+
 /// Registers the group.
 pub fn register(criterion: &mut Criterion, registry: &mut Registry) {
-    let scene = scene();
-    let mut renderer = CpuRenderer::new();
-    let mut pixmap = Pixmap::new(WIDTH, HEIGHT, PixelFormat::Rgba8Premul);
-    let mut params = RenderParams::new(WIDTH, HEIGHT);
-    params.base_color = Color::from_srgb8(255, 255, 255, 255);
-
     let mut group = criterion.benchmark_group("shadow");
-    group.bench_function("cards_1080p", |bencher| {
-        bencher.iter(|| {
-            let mut target = pixmap.as_target();
-            let stats = renderer
-                .render(black_box(&scene), &mut target, &params)
-                .expect("render");
-            black_box(stats.draws_resolved)
+    let cases = [("cards_1080p", scene()), ("turned_1080p", turned())];
+    for (name, scene) in &cases {
+        let mut renderer = CpuRenderer::new();
+        let mut pixmap = Pixmap::new(WIDTH, HEIGHT, PixelFormat::Rgba8Premul);
+        let mut params = RenderParams::new(WIDTH, HEIGHT);
+        params.base_color = Color::from_srgb8(255, 255, 255, 255);
+        group.bench_function(*name, |bencher| {
+            bencher.iter(|| {
+                let mut target = pixmap.as_target();
+                let stats = renderer
+                    .render(black_box(scene), &mut target, &params)
+                    .expect("render");
+                black_box(stats.draws_resolved)
+            });
         });
-    });
+    }
     group.finish();
-    registry.record("shadow", "cards_1080p");
+    for (name, _) in &cases {
+        registry.record("shadow", *name);
+    }
 }

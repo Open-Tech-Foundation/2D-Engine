@@ -6,7 +6,7 @@ mod svg_round_trip;
 mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color, blend_premul};
-use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, Simd, ThreadPool};
+use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams, ThreadPool};
 use otf_2d_engine_geom::Affine;
 use otf_2d_engine_scene::{BlendSpace, FillRule, Paint, Scene, SceneBuilder};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
@@ -91,13 +91,11 @@ fn render_with(
     scene: &Scene,
     format: PixelFormat,
     base: Color,
-    simd: Simd,
     threads: Option<&dyn ThreadPool>,
 ) -> Vec<u8> {
     let mut pixmap = Pixmap::new(WIDTH, HEIGHT, format);
     let mut params = RenderParams::new(WIDTH, HEIGHT);
     params.base_color = base;
-    params.simd = simd;
     params.threads = threads;
     CpuRenderer::new()
         .render(scene, &mut pixmap.as_target(), &params)
@@ -106,7 +104,7 @@ fn render_with(
 }
 
 fn render(scene: &Scene, base: Color) -> Vec<u8> {
-    render_with(scene, PixelFormat::Rgba8Premul, base, Simd::detect(), None)
+    render_with(scene, PixelFormat::Rgba8Premul, base, None)
 }
 
 fn at(data: &[u8], x: u32, y: u32) -> [u8; 4] {
@@ -361,7 +359,6 @@ fn over_a_translucent_page_the_mix_is_weighted_by_its_alpha() {
             }),
             PixelFormat::Rgba8Premul,
             back,
-            Simd::detect(),
             None,
         );
         let space = BlendSpace::Srgb;
@@ -416,7 +413,7 @@ fn busy(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn kernels_threads_and_formats_agree() {
+fn threads_and_formats_agree() {
     for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
         let scene = scene(space, busy);
         for format in [
@@ -424,16 +421,12 @@ fn kernels_threads_and_formats_agree() {
             PixelFormat::Bgra8Premul,
             PixelFormat::Rgba32FPremul,
         ] {
-            let draw = |simd, threads| render_with(&scene, format, Color::WHITE, simd, threads);
-            let reference = draw(Simd::Scalar, None);
-            assert!(reference == draw(Simd::detect(), None), "{format:?}");
+            let draw = |threads| render_with(&scene, format, Color::WHITE, threads);
+            let reference = draw(None);
             let pool = ScopedPool::new(4);
-            assert!(
-                reference == draw(Simd::detect(), Some(&pool)),
-                "{format:?} threaded"
-            );
+            assert!(reference == draw(Some(&pool)), "{format:?} threaded");
         }
-        let draw = |format| render_with(&scene, format, Color::WHITE, Simd::detect(), None);
+        let draw = |format| render_with(&scene, format, Color::WHITE, None);
         let mut swapped = draw(PixelFormat::Bgra8Premul);
         for pixel in swapped.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);

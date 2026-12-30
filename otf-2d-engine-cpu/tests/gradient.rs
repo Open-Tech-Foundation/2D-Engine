@@ -10,7 +10,7 @@ mod support;
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
-use otf_2d_engine_raster::{Simd, ThreadPool};
+use otf_2d_engine_raster::ThreadPool;
 use otf_2d_engine_scene::{ColorStop, Extend, FillRule, Paint, Scene, SceneBuilder, StrokeStyle};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::pool::ScopedPool;
@@ -47,7 +47,6 @@ fn render_with(
     width: u32,
     height: u32,
     threads: Option<&dyn ThreadPool>,
-    simd: Simd,
     build: impl FnOnce(&mut SceneBuilder<'_>),
 ) -> Render {
     let mut scene = Scene::new();
@@ -60,7 +59,6 @@ fn render_with(
     let mut params = RenderParams::new(width, height);
     params.base_color = WHITE;
     params.threads = threads;
-    params.simd = simd;
     CpuRenderer::new()
         .render(&scene, &mut pixmap.as_target(), &params)
         .expect("render");
@@ -73,7 +71,7 @@ fn render_with(
 }
 
 fn render(width: u32, height: u32, build: impl FnOnce(&mut SceneBuilder<'_>)) -> Render {
-    render_with(width, height, None, Simd::detect(), build)
+    render_with(width, height, None, build)
 }
 
 /// Fills the whole surface with a gradient whose stops are `stops`.
@@ -419,17 +417,15 @@ fn busy_scene(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn threads_and_simd_choices_do_not_change_a_byte() {
-    let reference = render_with(220, 128, None, Simd::Scalar, busy_scene);
+fn threads_do_not_change_a_byte() {
+    let reference = render_with(220, 128, None, busy_scene);
     for threads in [1usize, 2, 4, 8] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let image = render_with(220, 128, Some(&pool), simd, busy_scene);
-            assert!(
-                image.data == reference.data,
-                "{threads} threads with {simd:?} differs from one thread scalar"
-            );
-        }
+        let image = render_with(220, 128, Some(&pool), busy_scene);
+        assert!(
+            image.data == reference.data,
+            "{threads} threads differ from one"
+        );
     }
 }
 

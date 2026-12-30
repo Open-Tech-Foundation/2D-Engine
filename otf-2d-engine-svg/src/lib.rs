@@ -57,6 +57,11 @@
 //!
 //! This crate is a front-end leaf built on the scene's public read
 //! interface (Doc 02 §7); nothing in the engine depends on it.
+//!
+//! # Supported processors
+//!
+//! x86-64-v3 (with AVX2) and any 64-bit ARM. Nothing checks for it when a
+//! program runs; on x86, build with `-C target-cpu=x86-64-v3`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

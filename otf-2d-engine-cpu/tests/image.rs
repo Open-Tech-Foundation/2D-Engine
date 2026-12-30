@@ -4,7 +4,7 @@
 //! the tests around them state, byte for byte where it can be worked out on
 //! paper, what must hold: an image drawn at identity comes back exactly, a
 //! missing or malformed image fails the render before a pixel is written, the
-//! choice of threads and kernels changes nothing, a steady-state frame
+//! choice of threads changes nothing, a steady-state frame
 //! allocates nothing, and no transform makes the sampler panic.
 
 mod support;
@@ -14,7 +14,7 @@ mod usvg_scene;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::{
     CpuRenderer, FineTables, ImageError, ImageSource, ImageView, PixelFormat, Pixmap,
-    RasterBackend, RenderError, RenderParams, Simd, ThreadPool,
+    RasterBackend, RenderError, RenderParams, ThreadPool,
 };
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect, Vec2};
 use otf_2d_engine_raster::encode_color;
@@ -117,7 +117,6 @@ struct Setup<'a> {
     base: Color,
     format: PixelFormat,
     images: Option<&'a dyn ImageSource>,
-    simd: Simd,
     threads: Option<&'a dyn ThreadPool>,
 }
 
@@ -129,7 +128,6 @@ impl<'a> Setup<'a> {
             base: background(),
             format: PixelFormat::Rgba8Premul,
             images: Some(images),
-            simd: Simd::detect(),
             threads: None,
         }
     }
@@ -143,7 +141,6 @@ impl<'a> Setup<'a> {
     fn render_into(&self, scene: &Scene, pixmap: &mut Pixmap) -> Result<(), RenderError> {
         let mut params = RenderParams::new(self.width, self.height);
         params.base_color = self.base;
-        params.simd = self.simd;
         params.threads = self.threads;
         params.images = self.images;
         CpuRenderer::new().render(scene, &mut pixmap.as_target(), &params)?;
@@ -793,24 +790,20 @@ fn busy_scene(sb: &mut SceneBuilder<'_>) {
 }
 
 #[test]
-fn threads_and_simd_choices_do_not_change_a_byte() {
+fn threads_do_not_change_a_byte() {
     let textures = Textures::new();
     let views = textures.views();
     let busy = scene(busy_scene);
-    let mut setup = Setup::new(220, 128, &views);
-    setup.simd = Simd::Scalar;
+    let setup = Setup::new(220, 128, &views);
     let reference = setup.render(&busy).expect("reference");
     for threads in [1usize, 2, 4, 8] {
         let pool = ScopedPool::new(threads);
-        for simd in [Simd::Scalar, Simd::detect()] {
-            let mut setup = Setup::new(220, 128, &views);
-            setup.simd = simd;
-            setup.threads = Some(&pool);
-            assert!(
-                setup.render(&busy).expect("render") == reference,
-                "{threads} threads with {simd:?} differs from one thread scalar"
-            );
-        }
+        let mut setup = Setup::new(220, 128, &views);
+        setup.threads = Some(&pool);
+        assert!(
+            setup.render(&busy).expect("render") == reference,
+            "{threads} threads differ from one"
+        );
     }
 }
 

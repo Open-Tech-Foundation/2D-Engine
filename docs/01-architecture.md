@@ -218,7 +218,7 @@ The second is the win. A large filled rectangle produces a handful of alpha stri
 
 The hot loop. Design constraints:
 
-- **SIMD across x.** Process 4/8/16 pixels per instruction depending on target. Runtime dispatch: SSE4.2 / AVX2 baseline on x86-64, NEON on aarch64, WASM SIMD128 for wasm.
+- **SIMD across x.** The loops are plain Rust over runs of pixels, written so the compiler vectorizes them for the processor the program is built for: AVX2 with `x86-64-v3`, NEON on aarch64. No intrinsics and no runtime dispatch (D-124).
 - **Threads across tiles.** Each wide tile is independent — no locking, no false sharing. Tiles are the parallelism unit.
 - **Two precision pipelines.** A `u8` pipeline for speed (the default for opaque sRGB UI content) and an `f32` pipeline for accuracy (wide gamut, HDR, heavy compositing). Selected at runtime per render, not at compile time.
 - **Paint evaluated inline.** Gradients and image sampling are computed per-span within the fine loop, not materialised into temporary buffers.
@@ -326,7 +326,7 @@ Each of these exists in older renderers for reasons that no longer hold. Excludi
 
 ## 9. Principal risks
 
-**R1 — SIMD/threading retrofit.** *Severity: project-ending.* Stage 5's strip format and stage 6's memory layout must assume vectorised lanes and tile independence from the first commit. Mitigation: write the scalar fallback and one SIMD path (NEON or AVX2) simultaneously in P1, never scalar-only.
+**R1 — SIMD/threading retrofit.** *Severity: project-ending.* Stage 5's strip format and stage 6's memory layout must assume vectorised lanes and tile independence from the first commit. Mitigation: loops over runs of pixels with fixed-width arrays, measured built for `x86-64-v3` (D-124).
 
 **R2 — Conflation artifacts.** Adjacent shapes sharing an edge can show seams under analytic AA with independent compositing. This is an open problem that current renderers still list as unresolved. Mitigation: accept in v1, document it, track upstream research.
 

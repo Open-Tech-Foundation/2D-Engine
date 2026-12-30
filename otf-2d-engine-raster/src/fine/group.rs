@@ -1,8 +1,7 @@
 //! Compositing a finished layer onto what is beneath it when source-over is
 //! not enough: with a blend mode (D-103), or into a knockout group (D-104).
 //!
-//! One scalar `f32` implementation for both pipelines and every kernel
-//! choice, so I-5 holds by construction. A pixel is a function of the
+//! One `f32` implementation for both pipelines. A pixel is a function of the
 //! layer, the target and the backdrop at that pixel alone, so tiles equal
 //! the whole render (D-98).
 

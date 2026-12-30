@@ -1,18 +1,19 @@
 //! Stage 6 — fine rasterization (Doc 01 §4).
 //!
 //! Strips in, pixels out. This is the hot loop, and it is the one place where
-//! a scalar reference and a SIMD implementation must agree *bit for bit*
-//! (I-5) — not "within tolerance", which would make every later optimisation
-//! unverifiable.
+//! the same scene must give the same bytes whatever the program was compiled
+//! for (I-5) — not "within tolerance", which would make every later
+//! optimisation unverifiable.
 //!
 //! # How bit-identity is guaranteed rather than argued
 //!
-//! The blend is entirely **integer**: fixed-point linear levels, multiplies,
-//! adds and shifts, with every transfer function a table lookup. There is no
-//! floating-point rounding to diverge, no reciprocal approximation, no fused
-//! multiply-add for a compiler to contract differently on one path. The SIMD
-//! kernel performs the same operations in the same order on eight pixels at
-//! once, and reads the same tables. Bit-identity is structural.
+//! There is one implementation, in safe Rust, written so the compiler can
+//! vectorize it for the processor the program is built for (D-124). The blend
+//! is entirely **integer**: fixed-point linear levels, multiplies, adds and
+//! shifts, with every transfer function a table lookup. Where a paint needs
+//! floating point, every operation is one IEEE 754 fixes the result of: no
+//! reciprocal approximation, no fused multiply-add, which Rust never makes of
+//! a multiply and an add by itself. Bit-identity is structural.
 //!
 //! # Why the blend is in linear light
 //!
@@ -23,7 +24,6 @@
 //! blends in linear, and re-encodes (D-31). What the fast path saves is
 //! storage, bandwidth and float arithmetic, not the transfer function.
 
-mod dispatch;
 mod effects;
 mod float;
 mod gradient;
@@ -33,12 +33,8 @@ mod pattern;
 mod run;
 mod tables;
 
-#[cfg(target_arch = "x86_64")]
-mod avx2;
-
 use otf_2d_engine_color::Color;
 
-pub use dispatch::Simd;
 pub use effects::{
     EffectWork, MAX_LAYER_BYTES, MaskPixels, ShadowCast, cast_shadows, clip_layer, mask_layer,
 };
@@ -124,6 +120,9 @@ pub struct ShadowPaint<'a> {
     inverse: otf_2d_engine_geom::Affine,
     /// The density's factors, tabulated, when the transform allows it.
     grid: Option<crate::shadow::ShadowGrid<'a>>,
+    /// Else, for the `u8` pipeline, the density at every few pixels.
+    lattice: Option<crate::shadow::ShadowLattice<'a>>,
+    float: bool,
     /// The colour as a solid paint's levels, for the `u8` pipeline.
     levels: [u32; 4],
     /// The colour premultiplied, extended sRGB, for the `f32` pipeline.
@@ -148,22 +147,37 @@ impl ShadowPaint<'static> {
             transform,
             inverse,
             grid: None,
+            lattice: None,
+            float: format.is_float(),
             levels: SolidPaint::new(color, format, tables).levels,
             color: tables.space().premul(color),
         })
     }
 
     /// The same paint with its density tabulated over pixels `x0..x1` ×
-    /// `y0..y1` into `scratch`, when the transform is axis-aligned: a pixel
-    /// then costs one multiply-add per slice of the shape. Every pixel the
-    /// draw covers must be in the block; one outside is evaluated directly.
+    /// `y0..y1` into `scratch`. When the transform is axis-aligned, a pixel
+    /// then costs one multiply-add per slice of the shape. Under any other, a
+    /// large enough blur is evaluated every few pixels, for an 8-bit target,
+    /// and interpolated where that surely gives the same level (D-126). Every
+    /// pixel the draw covers should be in the block; one outside is evaluated
+    /// directly.
     pub fn tabulated<'a>(
         self,
         block: (u32, u32, u32, u32),
         scratch: &'a mut crate::shadow::ShadowTables,
     ) -> ShadowPaint<'a> {
-        let grid = self.shape.grid(self.transform, block, scratch);
-        ShadowPaint { grid, ..self }
+        let [_, b, c, ..] = self.transform.as_coefficients();
+        let unturned = b == 0.0 && c == 0.0;
+        if unturned {
+            let grid = self.shape.grid(self.transform, block, scratch);
+            return ShadowPaint { grid, ..self };
+        }
+        let lattice = if self.float {
+            None
+        } else {
+            self.shape.lattice(self.inverse, block, scratch)
+        };
+        ShadowPaint { lattice, ..self }
     }
 }
 
@@ -186,15 +200,36 @@ impl ShadowPaint<'_> {
     }
 }
 
-impl PixelSource for ShadowPaint<'_> {
+impl ShadowPaint<'_> {
+    /// The density at pixel `(x, y)` as a level, given the lattice's.
     #[inline]
-    fn levels_at(&self, x: u32, y: u32, _: &FineTables) -> Option<[u32; 4]> {
-        let factor = quantize(self.density_at(x, y) as f32);
+    fn factor_near(&self, density: f64, error: f64, x: u32, y: u32) -> u32 {
+        // Rounding to a level keeps order, so when both ends of where the
+        // density can be give one level, it is the density's.
+        let level = |density: f64| quantize(density.clamp(0.0, 1.0) as f32);
+        let (low, high) = (level(density - error), level(density + error));
+        if low == high {
+            low
+        } else {
+            quantize(self.density_at(x, y) as f32)
+        }
+    }
+
+    /// The colour at density level `factor`.
+    #[inline]
+    fn levels_of(&self, factor: u32) -> Option<[u32; 4]> {
         if factor == 0 {
             return None;
         }
         let levels = self.levels.map(|level| scale(level, factor));
         (levels[3] != 0).then_some(levels)
+    }
+}
+
+impl PixelSource for ShadowPaint<'_> {
+    #[inline]
+    fn levels_at(&self, x: u32, y: u32, _: &FineTables) -> Option<[u32; 4]> {
+        self.levels_of(quantize(self.density_at(x, y) as f32))
     }
 
     #[inline]
@@ -205,19 +240,22 @@ impl PixelSource for ShadowPaint<'_> {
         _full: bool,
         levels: &mut Levels,
         tables: &FineTables,
-        simd: Simd,
     ) -> Painted {
+        if let Some(lattice) = &self.lattice {
+            let mut densities = [0.0; run::RUN];
+            if let Some(densities) = densities.get_mut(..pixels.len())
+                && lattice.densities(x, y, densities)
+            {
+                for (at, &density) in densities.iter().enumerate() {
+                    let factor = self.factor_near(density, lattice.error(), x + at as u32, y);
+                    levels.set(at, self.levels_of(factor));
+                }
+                return Painted::Levels;
+            }
+        }
         let tabled = self.grid.and_then(|grid| {
             let inset = self.shape.is_inset();
-            shadow_run(
-                &grid,
-                inset,
-                self.levels,
-                (x, y),
-                pixels.len(),
-                levels,
-                simd,
-            )
+            shadow_run(&grid, inset, self.levels, (x, y), pixels.len(), levels)
         });
         match tabled {
             Some(true) => Painted::Levels,
@@ -241,10 +279,9 @@ pub fn render_shadow(
     paint: &ShadowPaint<'_>,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+    render_per_pixel(target, strips, paint, mask, tables, pool)
 }
 
 /// What stage 6 did.
@@ -254,26 +291,21 @@ pub struct FineStats {
     pub pixels_stored: usize,
     /// Pixels written by the blend path.
     pub pixels_blended: usize,
-    /// Which implementation ran.
-    pub simd: Simd,
 }
 
 /// Composites a solid paint through `strips` into `target`.
 ///
-/// `simd` selects the implementation; [`Simd::detect`] picks the best the CPU
-/// supports, and any choice the CPU cannot run falls back to scalar rather
-/// than faulting. `pool` is the caller's worker pool, or `None` for
+/// `pool` is the caller's worker pool, or `None` for
 /// single-threaded — the engine never spawns a thread (I-4).
 pub fn render_solid(
     target: &mut TargetMut<'_>,
     strips: &Strips<'_>,
     color: Color,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     let paint = SolidPaint::new(color, target.format(), tables);
-    render_solid_paint(target, strips, &paint, tables, simd, pool)
+    render_solid_paint(target, strips, &paint, tables, pool)
 }
 
 /// The same, with the paint already prepared.
@@ -282,16 +314,12 @@ pub fn render_solid_paint(
     strips: &Strips<'_>,
     paint: &SolidPaint,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    let simd = simd.resolve();
     let window = Window::of(target);
-    let stats = count(strips, window, paint.opaque, simd);
+    let stats = count(strips, window, paint.opaque);
     dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
-        render_band(
-            rows, stride, window, skip, strips, paint, tables, simd, band,
-        );
+        render_band(rows, stride, window, skip, strips, paint, tables, band);
     });
     stats
 }
@@ -300,9 +328,7 @@ pub fn render_solid_paint(
 /// the draw has a non-rectangular clip.
 ///
 /// Evaluated pixel by pixel inside the loop, never into a buffer first (Doc 01
-/// §4). There is one implementation for every [`Simd`] choice — see the
-/// `gradient` module — so the statistics report the choice made and the
-/// pixels cannot depend on it.
+/// §4); see the `gradient` module.
 #[allow(clippy::too_many_arguments)]
 pub fn render_gradient(
     target: &mut TargetMut<'_>,
@@ -310,18 +336,16 @@ pub fn render_gradient(
     paint: &GradientPaint<'_>,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+    render_per_pixel(target, strips, paint, mask, tables, pool)
 }
 
 /// Composites an image through `strips` into `target`, under `mask` when
 /// the draw has a non-rectangular clip.
 ///
 /// Sampled pixel by pixel inside the loop, never resampled into a buffer
-/// first (Doc 01 §4). Like gradients, one implementation serves every
-/// [`Simd`] choice.
+/// first (Doc 01 §4).
 #[allow(clippy::too_many_arguments)]
 pub fn render_image(
     target: &mut TargetMut<'_>,
@@ -329,10 +353,9 @@ pub fn render_image(
     paint: &ImagePaint<'_>,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+    render_per_pixel(target, strips, paint, mask, tables, pool)
 }
 
 /// Composites a tiling pattern through `strips` into `target` (D-105), under
@@ -345,13 +368,12 @@ pub fn render_pattern(
     paint: &PatternPaint<'_>,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     if paint.format() != target.format() || target.format().is_float() {
         return FineStats::default();
     }
-    render_per_pixel(target, strips, paint, mask, tables, simd, pool)
+    render_per_pixel(target, strips, paint, mask, tables, pool)
 }
 
 /// Composites a layer's pixels down onto `target` with group opacity (Doc 01
@@ -373,9 +395,7 @@ pub fn composite_layer(
     height: u32,
     alpha: f32,
     tables: &FineTables,
-    simd: Simd,
 ) -> usize {
-    let simd = simd.resolve();
     let mut levels = Levels::new();
     let alpha = quantize(alpha);
     if alpha == 0 {
@@ -419,7 +439,7 @@ pub fn composite_layer(
                 pixels.copy_from_slice(source);
                 continue;
             }
-            layer_run(pixels, source, alpha, &mut levels, tables, simd);
+            layer_run(pixels, source, alpha, &mut levels, tables);
         }
     }
     blended
@@ -428,20 +448,18 @@ pub fn composite_layer(
 /// Composites a solid paint through `strips` under a clip `mask`.
 ///
 /// The mask makes coverage vary pixel by pixel even inside a shape, so the
-/// span kernels do not apply; this runs the per-pixel loop gradients use, one
-/// implementation for every [`Simd`] choice. Rectangular clips never come
-/// here — they are folded into the geometry — so the fast path stays the
-/// common one.
+/// span kernels do not apply; this runs the per-pixel loop gradients use.
+/// Rectangular clips never come here — they are folded into the geometry — so
+/// the fast path stays the common one.
 pub fn render_solid_masked(
     target: &mut TargetMut<'_>,
     strips: &Strips<'_>,
     paint: &SolidPaint,
     mask: &CoverageMask,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render_per_pixel(target, strips, paint, Some(mask), tables, simd, pool)
+    render_per_pixel(target, strips, paint, Some(mask), tables, pool)
 }
 
 /// A paint that supplies its own levels at each pixel.
@@ -461,7 +479,6 @@ pub(crate) trait PixelSource: Sync {
         _full: bool,
         levels: &mut Levels,
         tables: &FineTables,
-        _simd: Simd,
     ) -> Painted {
         for at in 0..pixels.len() {
             levels.set(at, self.levels_at(x + at as u32, y, tables));
@@ -484,7 +501,6 @@ impl PixelSource for SolidPaint {
         full: bool,
         levels: &mut Levels,
         _: &FineTables,
-        _: Simd,
     ) -> Painted {
         if self.levels[3] == 0 {
             return Painted::Nothing;
@@ -512,9 +528,8 @@ impl PixelSource for GradientPaint<'_> {
         full: bool,
         levels: &mut Levels,
         tables: &FineTables,
-        simd: Simd,
     ) -> Painted {
-        GradientPaint::run(self, at, pixels, full, levels, tables, simd)
+        GradientPaint::run(self, at, pixels, full, levels, tables)
     }
 }
 
@@ -540,14 +555,12 @@ fn render_per_pixel<P: PixelSource>(
     paint: &P,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    let simd = simd.resolve();
     let window = Window::of(target);
     // Paint and mask both vary pixel to pixel, so nothing is stored straight:
     // every pixel the strips reach goes through the blend.
-    let stats = count(strips, window, false, simd);
+    let stats = count(strips, window, false);
     let band_height = strips.geometry().height as u32;
     dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
         render_pixel_band(
@@ -560,7 +573,6 @@ fn render_per_pixel<P: PixelSource>(
             paint,
             mask,
             tables,
-            simd,
             band,
         );
     });
@@ -705,7 +717,6 @@ fn render_pixel_band<P: PixelSource>(
     paint: &P,
     mask: Option<&CoverageMask>,
     tables: &FineTables,
-    simd: Simd,
     band: u32,
 ) {
     let mut levels = Levels::new();
@@ -756,9 +767,9 @@ fn render_pixel_band<P: PixelSource>(
                     continue;
                 }
                 let full = coverage.iter().fold(255, |all, &alpha| all & alpha) == 255;
-                match paint.run((x, y), pixels, full, &mut levels, tables, simd) {
+                match paint.run((x, y), pixels, full, &mut levels, tables) {
                     Painted::Nothing | Painted::Stored => {}
-                    Painted::Levels => blend_run(pixels, &levels, coverage, tables, simd),
+                    Painted::Levels => blend_run(pixels, &levels, coverage, tables),
                 }
             }
         }
@@ -775,7 +786,6 @@ fn render_band(
     strips: &Strips<'_>,
     paint: &SolidPaint,
     tables: &FineTables,
-    simd: Simd,
     band: u32,
 ) {
     let available = rows.len() / stride.max(1);
@@ -799,9 +809,9 @@ fn render_band(
                         continue;
                     }
                     if coverage == 255 && paint.opaque {
-                        fill(span, paint.bytes, simd);
+                        fill(span, paint.bytes);
                     } else {
-                        blend_uniform(span, paint, tables, coverage, simd);
+                        blend_uniform(span, paint, tables, coverage);
                     }
                 }
                 StripKind::Alpha { .. } => {
@@ -810,7 +820,7 @@ fn render_band(
                     let Some(coverage) = alphas.get(row_start..row_end) else {
                         continue;
                     };
-                    blend_coverage(span, paint, tables, coverage, simd);
+                    blend_coverage(span, paint, tables, coverage);
                 }
             }
         }
@@ -821,11 +831,8 @@ fn render_band(
 ///
 /// Serial and exact, so workers need no shared counters: the statistics are a
 /// property of the strip list, not of who rendered it.
-pub(crate) fn count(strips: &Strips<'_>, window: Window, opaque: bool, simd: Simd) -> FineStats {
-    let mut stats = FineStats {
-        simd,
-        ..FineStats::default()
-    };
+pub(crate) fn count(strips: &Strips<'_>, window: Window, opaque: bool) -> FineStats {
+    let mut stats = FineStats::default();
     let band_height = strips.geometry().height as i64;
     for strip in strips.strips() {
         let Some((_, _, span)) = window.columns(strip.x, strip.width) else {
@@ -856,52 +863,23 @@ pub(crate) fn count(strips: &Strips<'_>, window: Window, opaque: bool, simd: Sim
 
 // ------------------------------------------------------------ kernels
 
-#[allow(
-    unsafe_code,
-    reason = "dispatches to the AVX2 kernel after runtime detection"
-)]
-fn fill(span: &mut [u8], bytes: [u8; 4], simd: Simd) {
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        unsafe { avx2::fill(span, bytes) };
-        return;
-    }
-    let _ = simd;
+fn fill(span: &mut [u8], bytes: [u8; 4]) {
     for pixel in span.as_chunks_mut::<4>().0 {
         *pixel = bytes;
     }
 }
 
-#[allow(
-    unsafe_code,
-    reason = "dispatches to the AVX2 kernel after runtime detection"
-)]
-fn blend_uniform(
-    span: &mut [u8],
-    paint: &SolidPaint,
-    tables: &FineTables,
-    coverage: u8,
-    simd: Simd,
-) {
+fn blend_uniform(span: &mut [u8], paint: &SolidPaint, tables: &FineTables, coverage: u8) {
     let cov = tables.coverage(coverage);
     if span.len() / 4 >= UNIFORM_MAP_WIDTH {
         // Coverage is constant across the span, so the output byte is a pure
         // function of the input byte: the whole blend collapses into a
         // byte-to-byte map built once and applied with no arithmetic at all.
-        // Both kernels take this branch and build the same map, so the result
-        // is identical either way — this is a change of work, not of answer.
+        // This is a change of work, not of answer.
         UniformMap::build(paint, tables, cov).apply(span);
         return;
     }
 
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        unsafe { avx2::blend_uniform(span, paint, tables, coverage) };
-        return;
-    }
-    let _ = simd;
     for pixel in span.as_chunks_mut::<4>().0 {
         blend_pixel(pixel, paint, tables, cov);
     }
@@ -949,24 +927,7 @@ impl UniformMap {
     }
 }
 
-#[allow(
-    unsafe_code,
-    reason = "dispatches to the AVX2 kernel after runtime detection"
-)]
-fn blend_coverage(
-    span: &mut [u8],
-    paint: &SolidPaint,
-    tables: &FineTables,
-    coverage: &[u8],
-    simd: Simd,
-) {
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        unsafe { avx2::blend_coverage(span, paint, tables, coverage) };
-        return;
-    }
-    let _ = simd;
+fn blend_coverage(span: &mut [u8], paint: &SolidPaint, tables: &FineTables, coverage: &[u8]) {
     for (pixel, &alpha) in span.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
         if alpha == 0 {
             continue;
@@ -977,9 +938,8 @@ fn blend_coverage(
 
 /// One pixel of source-over, in fixed-point linear light.
 ///
-/// This is the reference the SIMD kernel must reproduce exactly. Every
-/// operation is integer, so there is nothing for the two paths to round
-/// differently.
+/// This is the reference every run of pixels must reproduce exactly. Every
+/// operation is integer, so there is nothing to round differently.
 #[inline]
 pub(crate) fn blend_pixel(pixel: &mut [u8], paint: &SolidPaint, tables: &FineTables, cov: u32) {
     blend_levels(pixel, &paint.levels, tables, cov);

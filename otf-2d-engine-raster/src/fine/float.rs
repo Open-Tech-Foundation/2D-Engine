@@ -7,21 +7,18 @@
 //! gamut survives (components outside `0..=1`), and many layers of
 //! translucency do not lose a code per layer.
 //!
-//! # Bit-identical for every kernel choice (I-5)
+//! # Bit-identical (I-5)
 //!
-//! There is one scalar implementation, and every [`Simd`] choice runs it, as
-//! gradients and images do in the `u8` pipeline. Each pixel is computed from
-//! its own coordinates in a fixed order of operations, with no fused
-//! multiply-add, so neither the kernel choice nor the thread schedule can
-//! change a bit. A vectorised kernel is later work, measured against this one.
+//! Each pixel is computed from its own coordinates in a fixed order of
+//! operations, with no fused multiply-add, so neither the processor the
+//! program is built for nor the thread schedule can change a bit.
 
 use otf_2d_engine_color::{
     BlendSpace, Color, alpha8_to_f32, f32_to_alpha8, linear_to_srgb8, srgb8_to_linear,
 };
 
 use super::{
-    FineStats, GradientPaint, ImagePaint, PatternPaint, ShadowPaint, Simd, Window, count,
-    dispatch_bands,
+    FineStats, GradientPaint, ImagePaint, PatternPaint, ShadowPaint, Window, count, dispatch_bands,
 };
 use crate::mask::{CoverageMask, mul_coverage};
 use crate::pixels::{PixelFormat, TargetMut};
@@ -98,13 +95,12 @@ pub fn render_pattern_f32(
     strips: &Strips<'_>,
     paint: &PatternPaint<'_>,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     if paint.format() != target.format() {
         return FineStats::default();
     }
-    render(target, strips, paint, mask, simd, pool)
+    render(target, strips, paint, mask, pool)
 }
 
 /// Composites a box shadow into a float `target` (D-99).
@@ -113,10 +109,9 @@ pub fn render_shadow_f32(
     strips: &Strips<'_>,
     paint: &ShadowPaint<'_>,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render(target, strips, paint, mask, simd, pool)
+    render(target, strips, paint, mask, pool)
 }
 
 /// Composites a solid colour through `strips` into a float `target`, under
@@ -126,10 +121,9 @@ pub fn render_solid_f32(
     strips: &Strips<'_>,
     paint: &FloatSolid,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render(target, strips, paint, mask, simd, pool)
+    render(target, strips, paint, mask, pool)
 }
 
 /// Composites a gradient into a float `target`.
@@ -138,10 +132,9 @@ pub fn render_gradient_f32(
     strips: &Strips<'_>,
     paint: &GradientPaint<'_>,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render(target, strips, paint, mask, simd, pool)
+    render(target, strips, paint, mask, pool)
 }
 
 /// Composites an image into a float `target`.
@@ -150,10 +143,9 @@ pub fn render_image_f32(
     strips: &Strips<'_>,
     paint: &ImagePaint<'_>,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
-    render(target, strips, paint, mask, simd, pool)
+    render(target, strips, paint, mask, pool)
 }
 
 fn render<P: FloatSource>(
@@ -161,15 +153,13 @@ fn render<P: FloatSource>(
     strips: &Strips<'_>,
     paint: &P,
     mask: Option<&CoverageMask>,
-    simd: Simd,
     pool: Option<&dyn ThreadPool>,
 ) -> FineStats {
     if !target.format().is_float() {
         return FineStats::default();
     }
-    let simd = simd.resolve();
     let window = Window::of(target);
-    let stats = count(strips, window, false, simd);
+    let stats = count(strips, window, false);
     let band_height = strips.geometry().height as u32;
     dispatch_bands(target, strips, pool, &move |rows, stride, band, skip| {
         render_band(

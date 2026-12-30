@@ -14,8 +14,8 @@ use otf_2d_engine_raster::{
     Flattener, FloatSolid, GradientGeometry, GradientPaint, GradientStop, GroupComposite,
     ImageEdge, ImagePaint, ImageSource, MAX_LAYER_BYTES, MaskPixels, PatternCell, PatternPaint,
     Pipeline, PixelFormat, RasterBackend, RenderError, RenderParams, RenderStats, Renderer,
-    Segment, ShadowCast, ShadowOutline, ShadowPaint, ShadowTables, Simd, SolidPaint, Striper,
-    Strips, StrokeSpec, SurfaceSize, TargetMut, Winding, cast_shadows, clip_layer, clip_segments,
+    Segment, ShadowCast, ShadowOutline, ShadowPaint, ShadowTables, SolidPaint, Striper, Strips,
+    StrokeSpec, SurfaceSize, TargetMut, Winding, cast_shadows, clip_layer, clip_segments,
     composite_group, composite_layer, composite_layer_f32, decode_f32_in, decode_premul,
     encode_f32_in, encode_f32_onto, mask_layer, render_gradient, render_gradient_f32, render_image,
     render_image_f32, render_pattern, render_pattern_f32, render_shadow, render_shadow_f32,
@@ -28,6 +28,7 @@ use otf_2d_engine_scene::{
     Scene, StrokeDesc, TextRenderMode, TransformRef, color_from_record, color_space_from_u32,
 };
 
+use crate::extent::{self, Extents};
 use crate::text::{Raster, Text};
 
 /// The CPU renderer: stage 2 and the CPU backend.
@@ -175,13 +176,13 @@ impl CpuBackend {
         resolved: &ResolvedScene<'_>,
         target: &mut TargetMut<'_>,
         params: &RenderParams<'_>,
-        simd: Simd,
         stats: &mut RenderStats,
     ) {
         self.mask_clip = None;
 
         let mut layers = core::mem::take(&mut *self.layers);
         layers.open.clear();
+        layers.extents.reset();
         let surface = Frame {
             x: 0,
             y: 0,
@@ -244,6 +245,10 @@ impl CpuBackend {
                         // its draws would on their own: no buffer (D-86).
                         continue;
                     }
+                    // It needs a buffer, so how far it reaches matters.
+                    layers
+                        .extents
+                        .measure(resolved, layer, &mut self.text, params);
                     if desc.drop_shadows_len > 0 {
                         let around = match layers.open.last() {
                             Some(open) => (open.frame, open.buffer.rect()),
@@ -272,7 +277,8 @@ impl CpuBackend {
                         Some(open) => open.buffer.rect(),
                         None => window.unwrap_or(region),
                     };
-                    let buffer = region.intersect(shown);
+                    let reached = pixel_bounds(layers.extents.get(layer).shown);
+                    let buffer = region.intersect(shown).intersect(reached);
                     if buffer.is_empty() {
                         index = past;
                         continue;
@@ -305,15 +311,9 @@ impl CpuBackend {
                                 let own = usize::from(!casts);
                                 draws.get(desc.first_draw as usize + own..index - own)
                             });
-                            self.draw_shape(
-                                resolved,
-                                inside.unwrap_or(&[]),
-                                &mut layers,
-                                params,
-                                simd,
-                            );
+                            self.draw_shape(resolved, inside.unwrap_or(&[]), &mut layers, params);
                         }
-                        stats.alpha_pixels += layers.close_layer(target, &self.tables, simd);
+                        stats.alpha_pixels += layers.close_layer(target, &self.tables);
                         stats.layers_composited += 1;
                         self.mask_clip = None;
                     }
@@ -342,13 +342,10 @@ impl CpuBackend {
                         }
                     }
                     match layers.open.last().copied() {
-                        None => {
-                            self.render_draw(resolved, draw, target, surface, params, simd, stats)
-                        }
+                        None => self.render_draw(resolved, draw, target, surface, params, stats),
                         Some(open) if open.knockout => {
                             // A draw is an element of its own (D-104).
-                            let margin = params.tolerance.max(0.0) + 1.0;
-                            let bounds = draw.bounds.inflate(margin);
+                            let bounds = extent::of_draw(resolved, draw, &mut self.text, params);
                             let buffer = pixel_bounds(open.buffer.rect().intersect(bounds));
                             if buffer.is_empty() {
                                 stats.draws_culled += 1;
@@ -368,12 +365,11 @@ impl CpuBackend {
                                 &mut element.target(&mut layers.buffers),
                                 element.frame,
                                 params,
-                                simd,
                                 stats,
                             );
                             let only = core::slice::from_ref(draw);
-                            self.draw_shape(resolved, only, &mut layers, params, simd);
-                            stats.alpha_pixels += layers.close_layer(target, &self.tables, simd);
+                            self.draw_shape(resolved, only, &mut layers, params);
+                            stats.alpha_pixels += layers.close_layer(target, &self.tables);
                         }
                         Some(open) => {
                             let mut buffer = open.target(&mut layers.buffers);
@@ -383,7 +379,6 @@ impl CpuBackend {
                                 &mut buffer,
                                 open.frame,
                                 params,
-                                simd,
                                 stats,
                             );
                         }
@@ -405,7 +400,6 @@ impl CpuBackend {
         draws: &[ResolvedDraw],
         layers: &mut LayerStack,
         params: &RenderParams<'_>,
-        simd: Simd,
     ) {
         let Some(element) = layers.open.last().copied() else {
             return;
@@ -448,7 +442,7 @@ impl CpuBackend {
                 ResolvedKind::EndLayer { layer } => {
                     if open.layer == layer && open.shown.is_some() {
                         self.cast_layer_shadows(resolved, layers, params, &mut stats);
-                        layers.close_plain(&self.tables, simd);
+                        layers.close_plain(&self.tables);
                     }
                 }
                 _ => {
@@ -458,7 +452,6 @@ impl CpuBackend {
                         &mut open.target(&mut layers.buffers),
                         open.frame,
                         params,
-                        simd,
                         &mut stats,
                     );
                 }
@@ -668,7 +661,6 @@ impl CpuBackend {
         (surface, bounds): (SurfaceSize, Rect),
         (offset, shift, draw_transform): (Vec2, Affine, Affine),
         params: &RenderParams<'_>,
-        simd: Simd,
         stats: &mut RenderStats,
     ) {
         let scene = resolved.scene();
@@ -697,7 +689,6 @@ impl CpuBackend {
                 surface,
                 draw_transform,
                 params,
-                simd,
                 stats,
             );
         }
@@ -738,7 +729,6 @@ impl CpuBackend {
                 surface,
                 draw_transform,
                 params,
-                simd,
                 stats,
             );
         }
@@ -756,7 +746,6 @@ impl CpuBackend {
         surface: SurfaceSize,
         draw_transform: Affine,
         params: &RenderParams<'_>,
-        simd: Simd,
         stats: &mut RenderStats,
     ) {
         let scene = resolved.scene();
@@ -774,7 +763,6 @@ impl CpuBackend {
                 scene.transform(transform).then(draw_transform),
                 target.format(),
                 params,
-                simd,
             )
         {
             return;
@@ -857,7 +845,6 @@ impl CpuBackend {
                 draw,
                 draw_transform,
                 params,
-                simd,
             );
             stats.alpha_pixels += fine.pixels_blended;
             stats.solid_pixels += fine.pixels_stored;
@@ -882,17 +869,9 @@ impl CpuBackend {
             };
             let image = image.with_space(self.tables.space());
             let fine = if float {
-                render_image_f32(target, &strips, &image, mask, simd, params.threads)
+                render_image_f32(target, &strips, &image, mask, params.threads)
             } else {
-                render_image(
-                    target,
-                    &strips,
-                    &image,
-                    mask,
-                    &self.tables,
-                    simd,
-                    params.threads,
-                )
+                render_image(target, &strips, &image, mask, &self.tables, params.threads)
             };
             stats.alpha_pixels += fine.pixels_blended;
             stats.solid_pixels += fine.pixels_stored;
@@ -908,7 +887,6 @@ impl CpuBackend {
         target: &mut TargetMut<'_>,
         frame: Frame,
         params: &RenderParams<'_>,
-        simd: Simd,
         stats: &mut RenderStats,
     ) {
         let offset = Vec2::new(-(frame.x as f64), -(frame.y as f64));
@@ -927,7 +905,6 @@ impl CpuBackend {
                 (surface, bounds),
                 (offset, shift, draw_transform),
                 params,
-                simd,
                 stats,
             );
             return;
@@ -1050,7 +1027,6 @@ impl CpuBackend {
             surface,
             draw_transform,
             params,
-            simd,
             stats,
         );
     }
@@ -1070,7 +1046,6 @@ impl CpuBackend {
         surface: SurfaceSize,
         draw_transform: Affine,
         params: &RenderParams<'_>,
-        simd: Simd,
         stats: &mut RenderStats,
     ) {
         // The rectangle clips exactly: fold the geometry into it and the
@@ -1096,7 +1071,7 @@ impl CpuBackend {
         {
             let scene = resolved.scene();
             let to_device = scene.transform(transform).then(draw_transform);
-            if !self.draw_cell(scene, pattern, to_device, target.format(), params, simd) {
+            if !self.draw_cell(scene, pattern, to_device, target.format(), params) {
                 return;
             }
         }
@@ -1124,7 +1099,6 @@ impl CpuBackend {
             draw,
             draw_transform,
             params,
-            simd,
         );
         stats.alpha_pixels += fine.pixels_blended;
         stats.solid_pixels += fine.pixels_stored;
@@ -1157,10 +1131,7 @@ impl RasterBackend for CpuBackend {
         }
         check_images(resolved.scene(), params.images)?;
         self.text.prepare(resolved.scene(), params)?;
-
-        let simd = params.simd.resolve();
         let mut stats = RenderStats {
-            simd,
             ..RenderStats::default()
         };
 
@@ -1222,7 +1193,7 @@ impl RasterBackend for CpuBackend {
                 if !onto {
                     float_target.clear(params.base_color, &self.tables);
                 }
-                self.draw_all(resolved, &mut float_target, params, simd, &mut stats);
+                self.draw_all(resolved, &mut float_target, params, &mut stats);
             }
             if onto {
                 encode_f32_onto(&work, target, space);
@@ -1234,7 +1205,7 @@ impl RasterBackend for CpuBackend {
             if !onto {
                 target.clear(params.base_color, &self.tables);
             }
-            self.draw_all(resolved, target, params, simd, &mut stats);
+            self.draw_all(resolved, target, params, &mut stats);
         }
 
         stats.peak_memory = self.memory_usage();
@@ -1252,7 +1223,6 @@ impl RasterBackend for CpuBackend {
         capabilities.glyphs = true;
         capabilities.layers = true;
         capabilities.threads = true;
-        capabilities.simd = Simd::detect().resolve();
         capabilities
     }
 
@@ -1314,7 +1284,6 @@ impl CpuBackend {
         to_device: Affine,
         format: PixelFormat,
         params: &RenderParams<'_>,
-        simd: Simd,
     ) -> bool {
         let bytes = format.bytes_per_pixel();
         let Some(tiling) = scene.pattern(pattern) else {
@@ -1371,7 +1340,7 @@ impl CpuBackend {
                 let mut stats = RenderStats::default();
                 worker
                     .backend
-                    .draw_all(&resolved, &mut target, &inside, simd, &mut stats);
+                    .draw_all(&resolved, &mut target, &inside, &mut stats);
             }
         }
         core::mem::swap(&mut self.text, &mut worker.backend.text);
@@ -1621,6 +1590,8 @@ struct LayerStack {
     casts: Vec<ShadowCast>,
     shown: Vec<u8>,
     effects: EffectWork,
+    /// How far each layer that has a buffer reaches (D-125).
+    extents: Extents,
 }
 
 /// A rectangle of whole device pixels.
@@ -1790,7 +1761,14 @@ impl LayerStack {
         format: PixelFormat,
     ) -> bool {
         let region = pixel_bounds(desc.bounds.intersect(around.rect()));
-        let part = region.intersect(shown);
+        let layer = match begin.kind {
+            ResolvedKind::BeginLayer { layer } => layer,
+            _ => return false,
+        };
+        let extent = self.extents.get(layer);
+        let part = region
+            .intersect(shown)
+            .intersect(pixel_bounds(extent.shown));
         if region.is_empty() || part.is_empty() {
             return false;
         }
@@ -1801,14 +1779,12 @@ impl LayerStack {
             .map(|shadow| shadow.on_device(begin.transform).casting_into(part))
             .filter(|casting| casting.is_finite())
             .fold(part, Rect::union);
-        let buffer = pixel_bounds(buffer).intersect(content);
+        let buffer = pixel_bounds(buffer)
+            .intersect(content)
+            .intersect(pixel_bounds(extent.content));
         if content.is_empty() || buffer.is_empty() {
             return false;
         }
-        let layer = match begin.kind {
-            ResolvedKind::BeginLayer { layer } => layer,
-            _ => return false,
-        };
         self.open_layer(layer, Frame::of(content), Frame::of(buffer), group, format);
         if let Some(open) = self.open.last_mut() {
             open.shown = Some((Frame::of(region), Frame::of(part)));
@@ -1818,7 +1794,7 @@ impl LayerStack {
 
     /// Closes the innermost layer onto the one around it, source-over at
     /// full opacity.
-    fn close_plain(&mut self, tables: &FineTables, simd: Simd) {
+    fn close_plain(&mut self, tables: &FineTables) {
         let Some(child) = self.open.pop() else {
             return;
         };
@@ -1836,7 +1812,7 @@ impl LayerStack {
         if child.format.is_float() {
             composite_layer_f32(&mut onto, x, y, pixels, width, height, 1.0);
         } else {
-            composite_layer(&mut onto, x, y, pixels, width, height, 1.0, tables, simd);
+            composite_layer(&mut onto, x, y, pixels, width, height, 1.0, tables);
         }
     }
 
@@ -1852,7 +1828,8 @@ impl LayerStack {
             return false;
         };
         let region = pixel_bounds(desc.bounds.intersect(masked.frame.rect()));
-        let buffer = region.intersect(masked.buffer.rect());
+        let reached = pixel_bounds(self.extents.get(layer).shown);
+        let buffer = region.intersect(masked.buffer.rect()).intersect(reached);
         if region.is_empty() || buffer.is_empty() {
             self.clear_buffer(masked.slot, masked.len());
             return false;
@@ -1913,12 +1890,7 @@ impl LayerStack {
 
     /// Closes the innermost layer, compositing it onto its parent's buffer
     /// or onto `target`. Returns the pixels blended.
-    fn close_layer(
-        &mut self,
-        target: &mut TargetMut<'_>,
-        tables: &FineTables,
-        simd: Simd,
-    ) -> usize {
+    fn close_layer(&mut self, target: &mut TargetMut<'_>, tables: &FineTables) -> usize {
         let Some(child) = self.open.pop() else {
             return 0;
         };
@@ -1929,7 +1901,7 @@ impl LayerStack {
             if onto.format().is_float() {
                 composite_layer_f32(onto, x, y, pixels, width, height, child.alpha)
             } else {
-                composite_layer(onto, x, y, pixels, width, height, child.alpha, tables, simd)
+                composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
             }
         };
         let knocks_out = self.open.last().is_some_and(|parent| parent.knockout);
@@ -1997,6 +1969,7 @@ impl LayerStack {
             + self.float_work.capacity()
             + self.shown.capacity()
             + self.effects.memory_usage()
+            + self.extents.memory_usage()
             + self.casts.capacity() * core::mem::size_of::<ShadowCast>()
             + self.buffers.capacity() * core::mem::size_of::<Vec<u8>>()
             + self.open.capacity() * core::mem::size_of::<OpenLayer>()
@@ -2092,7 +2065,7 @@ const RECT_VERBS: [u8; 5] = [
 ];
 
 /// An image's size in image-space units, which are its texels.
-fn image_size(images: Option<&dyn ImageSource>, image: ImageRef) -> Option<(f64, f64)> {
+pub(crate) fn image_size(images: Option<&dyn ImageSource>, image: ImageRef) -> Option<(f64, f64)> {
     let view = images?.image(image)?;
     Some((view.width as f64, view.height as f64))
 }
@@ -2234,7 +2207,6 @@ fn paint_strips(
     draw: &ResolvedDraw,
     draw_transform: Affine,
     params: &RenderParams<'_>,
-    simd: Simd,
 ) -> FineStats {
     let transform = draw_transform;
     let float = target.format().is_float();
@@ -2245,11 +2217,9 @@ fn paint_strips(
             });
             match paint {
                 Some(paint) if float => {
-                    render_pattern_f32(target, strips, &paint, mask, simd, params.threads)
+                    render_pattern_f32(target, strips, &paint, mask, params.threads)
                 }
-                Some(paint) => {
-                    render_pattern(target, strips, &paint, mask, tables, simd, params.threads)
-                }
+                Some(paint) => render_pattern(target, strips, &paint, mask, tables, params.threads),
                 None => FineStats::default(),
             }
         }
@@ -2257,15 +2227,22 @@ fn paint_strips(
             let paint = ShadowPaint::new(&shadow, transform, color, target.format(), tables);
             let surface = strips.surface();
             match paint.map(|paint| {
-                let block = shadow_block(&shadow, transform, surface.width, surface.height);
+                let (x0, y0, x1, y1) =
+                    shadow_block(&shadow, transform, surface.width, surface.height);
+                // Only what the target shows of it is drawn.
+                let (x, y) = target.origin().unwrap_or((0, 0));
+                let block = (
+                    x0.max(x.max(0) as u32),
+                    y0.max(y.max(0) as u32),
+                    x1.min(x.saturating_add_unsigned(target.width()).max(0) as u32),
+                    y1.min(y.saturating_add_unsigned(target.height()).max(0) as u32),
+                );
                 paint.tabulated(block, shadows)
             }) {
                 Some(paint) if float => {
-                    render_shadow_f32(target, strips, &paint, mask, simd, params.threads)
+                    render_shadow_f32(target, strips, &paint, mask, params.threads)
                 }
-                Some(paint) => {
-                    render_shadow(target, strips, &paint, mask, tables, simd, params.threads)
-                }
+                Some(paint) => render_shadow(target, strips, &paint, mask, tables, params.threads),
                 None => FineStats::default(),
             }
         }
@@ -2274,7 +2251,6 @@ fn paint_strips(
             strips,
             &FloatSolid::in_space(color, tables.space()),
             mask,
-            simd,
             params.threads,
         ),
         DrawPaint::Solid(color) => match mask {
@@ -2283,7 +2259,6 @@ fn paint_strips(
                 strips,
                 &SolidPaint::new(color, target.format(), tables),
                 tables,
-                simd,
                 params.threads,
             ),
             Some(mask) => render_solid_masked(
@@ -2292,7 +2267,6 @@ fn paint_strips(
                 &SolidPaint::new(color, target.format(), tables),
                 mask,
                 tables,
-                simd,
                 params.threads,
             ),
         },
@@ -2315,17 +2289,11 @@ fn paint_strips(
             let gradient = GradientPaint::new(geometry, extend, transform, stops, target.format());
             match gradient.map(|gradient| gradient.with_space(tables.space())) {
                 Some(gradient) if float => {
-                    render_gradient_f32(target, strips, &gradient, mask, simd, params.threads)
+                    render_gradient_f32(target, strips, &gradient, mask, params.threads)
                 }
-                Some(gradient) => render_gradient(
-                    target,
-                    strips,
-                    &gradient,
-                    mask,
-                    tables,
-                    simd,
-                    params.threads,
-                ),
+                Some(gradient) => {
+                    render_gradient(target, strips, &gradient, mask, tables, params.threads)
+                }
                 // No stops, or a transform with no inverse: nothing to
                 // paint, and the draw covered nothing anyway.
                 None => FineStats::default(),
@@ -2357,11 +2325,9 @@ fn paint_strips(
                 .map(|paint| paint.with_space(tables.space()));
             match paint {
                 Some(paint) if float => {
-                    render_image_f32(target, strips, &paint, mask, simd, params.threads)
+                    render_image_f32(target, strips, &paint, mask, params.threads)
                 }
-                Some(paint) => {
-                    render_image(target, strips, &paint, mask, tables, simd, params.threads)
-                }
+                Some(paint) => render_image(target, strips, &paint, mask, tables, params.threads),
                 // Faded to nothing, or placed by a transform with no
                 // inverse: there is nothing to paint.
                 None => FineStats::default(),

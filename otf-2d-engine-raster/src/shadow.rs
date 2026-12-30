@@ -226,6 +226,8 @@ pub struct ShadowTables {
     rows: Vec<f32>,
     /// Per row, the slices whose weight there is not zero.
     spans: Vec<(u32, u32)>,
+    /// A [`ShadowLattice`]'s densities, row by row.
+    knots: Vec<f64>,
 }
 
 impl ShadowTables {
@@ -234,6 +236,7 @@ impl ShadowTables {
             columns: Vec::new(),
             rows: Vec::new(),
             spans: Vec::new(),
+            knots: Vec::new(),
         }
     }
 }
@@ -311,7 +314,162 @@ impl ShadowGrid<'_> {
     }
 }
 
+/// Knots a pixel is interpolated from, each way.
+const KNOTS: usize = 6;
+
+/// The most pixels between knots.
+const MAX_STEP: usize = 16;
+
+/// A shadow's density at every few pixels of a block, and between them by
+/// interpolation, to within a bound: for a draw whose transform is not
+/// axis-aligned, which has no [`ShadowGrid`] (D-126).
+///
+/// A blurred shape cannot change quickly. Its density is a set weighted by a
+/// Gaussian, so along any line its sixth derivative is at most half the mean
+/// size of the sixth Hermite polynomial over σ⁶: 13.5 / σ⁶. Through six knots
+/// `h` apart, two cells either side of the pixel's own, interpolation is then
+/// within `0.066 (h/σ)⁶`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ShadowLattice<'a> {
+    x0: u32,
+    y0: u32,
+    width: u32,
+    height: u32,
+    /// Pixels between knots, each way.
+    step: usize,
+    /// Knots to a row.
+    columns: usize,
+    knots: &'a [f64],
+    /// By how far a pixel is past its cell's knot, its knots' weights.
+    weights: [[f64; KNOTS]; MAX_STEP],
+    /// How far a density may be from [`ShadowShape::density`]'s.
+    error: f64,
+}
+
+/// The most of [`ShadowLattice::error`] that is not interpolation's. `erf` is
+/// within 1.2 × 10⁻⁷ and a density within 5 × 10⁻⁷ of the true one, both at
+/// the pixel and, twice that once weighted, at its knots.
+const LATTICE_NOISE: f64 = 2e-6;
+
+impl ShadowLattice<'_> {
+    /// How far a density may be from [`ShadowShape::density`]'s.
+    #[inline]
+    pub(crate) fn error(&self) -> f64 {
+        self.error
+    }
+
+    /// The densities at the pixels from `(x, y)` rightwards, one for each of
+    /// `out`, at most [`RUN`]; or false when one of them is outside the block.
+    #[inline]
+    pub(crate) fn densities(&self, x: u32, y: u32, out: &mut [f64]) -> bool {
+        let (Some(x), Some(y)) = (x.checked_sub(self.x0), y.checked_sub(self.y0)) else {
+            return false;
+        };
+        let (x, y, step) = (x as usize, y as usize, self.step);
+        if out.is_empty()
+            || out.len() > RUN
+            || x + out.len() > self.width as usize
+            || y >= self.height as usize
+        {
+            return false;
+        }
+        // The knots' rows blended into the pixels' row, then along it.
+        let (first, last) = (x / step, (x + out.len() - 1) / step);
+        let mut line = [0.0; RUN / 2 + 1 + KNOTS];
+        let line = &mut line[..last - first + KNOTS];
+        for (row, weight) in self.weights[y % step].iter().enumerate() {
+            let start = (y / step + row) * self.columns + first;
+            for (sum, knot) in line.iter_mut().zip(&self.knots[start..]) {
+                *sum += weight * knot;
+            }
+        }
+        let (mut cell, mut past) = (0, x % step);
+        for out in out {
+            let mut sum = 0.0;
+            for (weight, knot) in self.weights[past].iter().zip(&line[cell..cell + KNOTS]) {
+                sum += weight * knot;
+            }
+            *out = sum;
+            past += 1;
+            if past == step {
+                (cell, past) = (cell + 1, 0);
+            }
+        }
+        true
+    }
+}
+
 impl ShadowShape {
+    /// The shadow's density at knots over pixels `x0..x1` × `y0..y1` of a
+    /// target drawn under `inverse`'s inverse, into `tables`. `None` when the
+    /// blur is too small, in pixels, to skip any, or the block is too small to
+    /// be worth it.
+    pub(crate) fn lattice<'a>(
+        &self,
+        inverse: Affine,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+        tables: &'a mut ShadowTables,
+    ) -> Option<ShadowLattice<'a>> {
+        if x1 <= x0 || y1 <= y0 || self.slices == 0 {
+            return None;
+        }
+        let [a, b, c, d, e, f] = inverse.as_coefficients();
+        // The standard deviation along a row and down a column, in pixels.
+        let sigma = self.sigma / a.hypot(b).max(c.hypot(d));
+        // Written so NaN is refused. Under nine pixels, knots two apart are
+        // too far apart; and rounding must not move a point by 10⁻⁸ σ.
+        let farthest = (a.abs() + b.abs()) * f64::from(x1)
+            + (c.abs() + d.abs()) * f64::from(y1)
+            + e.abs()
+            + f.abs();
+        if !(sigma >= 9.0 && farthest <= 1e7 * self.sigma) {
+            return None;
+        }
+        let step = ((sigma / 6.0) as usize).clamp(2, MAX_STEP);
+        let (width, height) = (x1 - x0, y1 - y0);
+        let across = |pixels: u32| (pixels as usize - 1) / step + KNOTS;
+        let (columns, rows) = (across(width), across(height));
+        let count = columns.checked_mul(rows)?;
+        if count > width as usize * height as usize / 2 {
+            return None;
+        }
+        tables.knots.clear();
+        tables.knots.reserve(count);
+        let before = 2.0 * step as f64 - 0.5;
+        for row in 0..rows {
+            let y = f64::from(y0) + (row * step) as f64 - before;
+            tables.knots.extend((0..columns).map(|column| {
+                let x = f64::from(x0) + (column * step) as f64 - before;
+                self.density(inverse.transform_point(Point::new(x, y)))
+            }));
+        }
+        let mut weights = [[0.0; KNOTS]; MAX_STEP];
+        for (past, weights) in weights.iter_mut().enumerate().take(step) {
+            // Lagrange's, for knots at −2 to 3.
+            let t = past as f64 / step as f64;
+            for (i, weight) in weights.iter_mut().enumerate() {
+                *weight = (0..KNOTS)
+                    .filter(|&j| j != i)
+                    .map(|j| (t + 2.0 - j as f64) / (i as f64 - j as f64))
+                    .product();
+            }
+        }
+        // Along the row, and down the column weighted along it: the weights'
+        // sizes add up to at most 1.4.
+        let error = LATTICE_NOISE + 2.4 * 0.066 * (step as f64 / sigma).powi(6);
+        Some(ShadowLattice {
+            x0,
+            y0,
+            width,
+            height,
+            step,
+            columns,
+            knots: &tables.knots,
+            weights,
+            error,
+        })
+    }
+
     /// Tabulates the shadow over pixels `x0..x1` × `y0..y1` of a target
     /// drawn under `transform` (local space to pixels), into `tables`.
     /// `None` unless the transform is axis-aligned: under a rotation or a
@@ -901,6 +1059,101 @@ mod tests {
             ShadowShape::new(&full, 2.0).density(Point::new(50.0, 30.0)),
             1.0
         );
+    }
+
+    /// Turned, skewed, stretched and mirrored, every kind of box: each density
+    /// is within the lattice's bound, by a margin, of the direct one.
+    #[test]
+    fn a_lattices_densities_are_within_its_bound() {
+        let mut tables = ShadowTables::new();
+        let mut lattices = 0;
+        for (i, transform) in [
+            Affine::rotate(0.4),
+            Affine::rotate(core::f64::consts::FRAC_PI_4),
+            Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+            Affine::new([1.0, 0.0, 0.7, 1.0, 0.0, 0.0]),
+            Affine::new([0.9, 0.5, 1.2, -0.8, 0.0, 0.0]),
+            Affine::new([3.0, 0.6, -0.2, 1.1, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for radii in [
+                CornerRadii::ZERO,
+                CornerRadii::uniform(Vec2::new(18.0, 18.0)),
+                CornerRadii::uniform(Vec2::new(60.0, 40.0)),
+                RectRadii::new(4.0, 40.0, 0.0, 9.0).into(),
+            ] {
+                for blur in [18.5, 26.0, 47.0, 90.0, 240.0] {
+                    let shadow = BoxShadow {
+                        blur,
+                        inset: i % 2 == 1,
+                        ..BoxShadow::new(Rect::new(0.0, 0.0, 120.0, 80.0), radii)
+                    };
+                    let transform = transform.then(Affine::translate(Vec2::new(150.3, 90.8)));
+                    let shape = ShadowShape::new(&shadow, shadow.sigma());
+                    let inverse = transform.inverse().unwrap();
+                    let block = (7, 3, 330, 260);
+                    let Some(lattice) = shape.lattice(inverse, block, &mut tables) else {
+                        continue;
+                    };
+                    lattices += 1;
+                    assert!(lattice.error() < 3e-5);
+                    let mut run = [0.0; RUN];
+                    for y in (3..260).step_by(5) {
+                        for (x, len) in [(7, 64), (90, 13), (171, 63), (266, 64)] {
+                            let run = &mut run[..len];
+                            assert!(lattice.densities(x, y, run));
+                            for (&found, x) in run.iter().zip(x..) {
+                                let p = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                                let want = shape.density(inverse.transform_point(p));
+                                assert!(
+                                    (found - want).abs() < lattice.error() * 0.75,
+                                    "{shadow:?} under {transform:?} at ({x}, {y}): \
+                                     {found} for {want}, bound {}",
+                                    lattice.error()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lattices > 80, "{lattices}");
+    }
+
+    #[test]
+    fn a_lattice_answers_for_its_block_alone() {
+        let shape = ShadowShape::new(&shadow(60.0), 30.0);
+        let mut tables = ShadowTables::new();
+        let turned = Affine::rotate(0.3);
+        let block = (10, 20, 90, 100);
+        {
+            let lattice = shape.lattice(turned, block, &mut tables).unwrap();
+            let mut run = [0.0; RUN];
+            assert!(lattice.densities(26, 99, &mut run));
+            assert!(!lattice.densities(27, 99, &mut run));
+            assert!(!lattice.densities(26, 100, &mut run));
+            assert!(!lattice.densities(9, 50, &mut run[..1]));
+            assert!(!lattice.densities(10, 19, &mut run[..1]));
+            assert!(!lattice.densities(10, 20, &mut []));
+            assert!(!lattice.densities(10, 20, &mut [0.0; RUN + 1]));
+        }
+        // Too little to gain, nothing to draw, and points too far to tell
+        // apart.
+        for (transform, block) in [
+            (turned, (10, 20, 16, 26)),
+            (turned, (10, 20, 10, 26)),
+            (
+                Affine::rotate(0.3).then(Affine::translate(Vec2::new(1e12, 0.0))),
+                block,
+            ),
+            (Affine::new([f64::NAN; 6]), block),
+        ] {
+            assert!(shape.lattice(transform, block, &mut tables).is_none());
+        }
+        let small = ShadowShape::new(&shadow(10.0), 5.0);
+        assert!(small.lattice(turned, block, &mut tables).is_none());
     }
 
     #[test]

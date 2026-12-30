@@ -9,7 +9,7 @@ mod usvg_scene;
 use otf_2d_engine_color::{BlendMode, Color};
 use otf_2d_engine_cpu::otf_fonts_core::Font;
 use otf_2d_engine_cpu::{
-    Backdrop, CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderError, RenderParams, Simd,
+    Backdrop, CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderError, RenderParams,
 };
 use otf_2d_engine_geom::{Affine, Path, Rect, Vec2};
 use otf_2d_engine_scene::{
@@ -710,7 +710,7 @@ fn invalid_shadows_are_build_errors() {
 
 // ------------------------------------------------------------ every surface
 
-/// Tiles, threads, kernels and `Backdrop::Target`, in every pipeline and
+/// Tiles, threads and `Backdrop::Target`, in every pipeline and
 /// format.
 #[test]
 fn shadowed_scenes_tile_onto_existing_pixels() {
@@ -755,9 +755,6 @@ fn shadowed_scenes_tile_onto_existing_pixels() {
                 .unwrap()
             };
             let plain = draw(&params);
-            params.simd = Simd::Scalar;
-            assert!(draw(&params) == plain, "scalar");
-            params.simd = Simd::detect();
             params.threads = Some(&pool);
             assert!(draw(&params) == plain, "threads");
         }

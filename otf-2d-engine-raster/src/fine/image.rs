@@ -24,11 +24,6 @@
 //! the mix back to a byte, as D-71 interpolates gradient stops: what browsers
 //! do, so an image matches the document that placed it. The byte then goes to
 //! linear light and is composited like everything else (D-31).
-//!
-//! # Scalar only
-//!
-//! One implementation serves every [`super::Simd`] choice, so I-5 holds by
-//! construction, as it does for gradients.
 
 use otf_2d_engine_color::{BlendSpace, alpha8_to_f32, srgb8_to_linear};
 use otf_2d_engine_geom::{Affine, Point};

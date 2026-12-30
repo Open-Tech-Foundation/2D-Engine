@@ -11,13 +11,13 @@
 //!
 //! # Bit-identical by construction (I-5)
 //!
-//! The loops are plain Rust, written so the compiler can vectorize them, and
-//! compiled twice: for the target's baseline, and again with AVX2 enabled.
-//! Both are the same operations in the same order on each pixel, and Rust
-//! never contracts a multiply and an add into one, so they cannot differ.
-//! Table lookups stay one at a time in both: AVX2's gathers are slower than
-//! that on every Intel core up to Tiger Lake since the microcode that closes
-//! CVE-2022-40982.
+//! The loops are plain Rust, written so the compiler can vectorize them for
+//! the processor the program is built for: eight pixels at a time for
+//! `x86-64-v3`, four for ARM (D-124). Whatever it makes of them does the same
+//! operations in the same order on each pixel, and Rust never contracts a
+//! multiply and an add into one, so the bytes cannot differ. Table lookups
+//! stay one at a time: AVX2's gathers are slower than that on every Intel core
+//! up to Tiger Lake since the microcode that closes CVE-2022-40982.
 //!
 //! # Overflow checks
 //!
@@ -26,15 +26,11 @@
 //! ran up to four times slower in one. Levels are far below what overflows, so
 //! the arithmetic here says it wraps, and debug assertions hold it to never
 //! doing so.
-#![allow(
-    unsafe_code,
-    reason = "calls the AVX2 build of a loop after runtime detection"
-)]
 
 use otf_2d_engine_color::BlendSpace;
 
 use super::tables::byte_level;
-use super::{FineTables, LINEAR_HALF, LINEAR_SCALE, LINEAR_SHIFT, Simd, scale};
+use super::{FineTables, LINEAR_HALF, LINEAR_SCALE, LINEAR_SHIFT, scale};
 use crate::shadow::{ShadowGrid, density_from};
 
 /// The most pixels in a run.
@@ -83,26 +79,6 @@ pub(crate) enum Painted {
 /// finished layer on its way down. `levels` is room to work in.
 #[inline]
 pub(crate) fn layer_run(
-    pixels: &mut [[u8; 4]],
-    layer: &[[u8; 4]],
-    alpha: u32,
-    levels: &mut Levels,
-    tables: &FineTables,
-    simd: Simd,
-) {
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        unsafe { composite_avx2(pixels, layer, alpha, levels, tables) };
-        return;
-    }
-    let _ = simd;
-    composite(pixels, layer, alpha, levels, tables);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn composite_avx2(
     pixels: &mut [[u8; 4]],
     layer: &[[u8; 4]],
     alpha: u32,
@@ -161,28 +137,8 @@ pub(crate) fn shadow_run(
     (x, y): (u32, u32),
     len: usize,
     levels: &mut Levels,
-    simd: Simd,
 ) -> Option<bool> {
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        return unsafe { shadow_avx2(grid, inset, color, (x, y), len, levels) };
-    }
-    let _ = simd;
     shadow(grid, inset, color, (x, y), len, levels)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn shadow_avx2(
-    grid: &ShadowGrid<'_>,
-    inset: bool,
-    color: [u32; 4],
-    at: (u32, u32),
-    len: usize,
-    levels: &mut Levels,
-) -> Option<bool> {
-    shadow(grid, inset, color, at, len, levels)
 }
 
 #[inline(always)]
@@ -243,21 +199,7 @@ pub(crate) fn blend_run(
     levels: &Levels,
     coverage: &[u8],
     tables: &FineTables,
-    simd: Simd,
 ) {
-    #[cfg(target_arch = "x86_64")]
-    if simd == Simd::Avx2 {
-        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
-        unsafe { blend_avx2(pixels, levels, coverage, tables) };
-        return;
-    }
-    let _ = simd;
-    blend(pixels, levels, coverage, tables);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn blend_avx2(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8], tables: &FineTables) {
     blend(pixels, levels, coverage, tables);
 }
 
@@ -350,13 +292,6 @@ mod tests {
     use super::*;
     use crate::fine::blend_levels;
 
-    /// Every kernel choice this CPU has.
-    fn kernels() -> impl Iterator<Item = Simd> {
-        [Simd::Scalar, Simd::Avx2]
-            .into_iter()
-            .filter(|simd| simd.is_available())
-    }
-
     #[test]
     fn whole_numbers_are_what_the_cast_gives() {
         // Every multiple of 1/4096 a byte is made from, and the values either
@@ -377,15 +312,13 @@ mod tests {
         // Zero levels must blend to exactly what was there, for every byte.
         for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
             let tables = FineTables::for_space(space);
-            for simd in kernels() {
-                let bytes: [u8; 256] = core::array::from_fn(|i| i as u8);
-                for start in 0..4 {
-                    let before: [[u8; 4]; RUN] =
-                        core::array::from_fn(|i| [bytes[i * 4 + start % 4]; 4]);
-                    let mut pixels = before;
-                    blend_run(&mut pixels, &Levels::new(), &[255; RUN], &tables, simd);
-                    assert_eq!(pixels, before, "{space:?} {simd:?}");
-                }
+            let bytes: [u8; 256] = core::array::from_fn(|i| i as u8);
+            for start in 0..4 {
+                let before: [[u8; 4]; RUN] =
+                    core::array::from_fn(|i| [bytes[i * 4 + start % 4]; 4]);
+                let mut pixels = before;
+                blend_run(&mut pixels, &Levels::new(), &[255; RUN], &tables);
+                assert_eq!(pixels, before, "{space:?}");
             }
         }
     }
@@ -396,35 +329,33 @@ mod tests {
         // and every run length: the tails are where vector code goes wrong.
         for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
             let tables = FineTables::for_space(space);
-            for simd in kernels() {
-                for round in 0..2048u32 {
-                    let len = round as usize % RUN + 1;
-                    let mix = |i: usize, salt: u32| {
-                        (i as u32 + round * 64 + salt).wrapping_mul(2_654_435_761) >> 7
+            for round in 0..2048u32 {
+                let len = round as usize % RUN + 1;
+                let mix = |i: usize, salt: u32| {
+                    (i as u32 + round * 64 + salt).wrapping_mul(2_654_435_761) >> 7
+                };
+                let mut levels = Levels::new();
+                let mut coverage = [0u8; RUN];
+                let mut pixels = [[0u8; 4]; RUN];
+                for i in 0..RUN {
+                    let alpha = mix(i, 1) % (LINEAR_SCALE + 1);
+                    let of = |salt| scale(mix(i, salt) % (LINEAR_SCALE + 1), alpha);
+                    levels.set(i, Some([of(2), of(3), of(4), alpha]));
+                    coverage[i] = match mix(i, 5) % 4 {
+                        0 => 0,
+                        1 => 255,
+                        _ => mix(i, 6) as u8,
                     };
-                    let mut levels = Levels::new();
-                    let mut coverage = [0u8; RUN];
-                    let mut pixels = [[0u8; 4]; RUN];
-                    for i in 0..RUN {
-                        let alpha = mix(i, 1) % (LINEAR_SCALE + 1);
-                        let of = |salt| scale(mix(i, salt) % (LINEAR_SCALE + 1), alpha);
-                        levels.set(i, Some([of(2), of(3), of(4), alpha]));
-                        coverage[i] = match mix(i, 5) % 4 {
-                            0 => 0,
-                            1 => 255,
-                            _ => mix(i, 6) as u8,
-                        };
-                        pixels[i] = mix(i, 7).to_le_bytes();
-                    }
-                    let mut expected = pixels;
-                    for i in 0..len {
-                        let levels = levels.0.each_ref().map(|channel| channel[i]);
-                        let coverage = tables.coverage(coverage[i]);
-                        blend_levels(&mut expected[i], &levels, &tables, coverage);
-                    }
-                    blend_run(&mut pixels[..len], &levels, &coverage, &tables, simd);
-                    assert_eq!(pixels, expected, "{space:?} {simd:?}, {len} pixels");
+                    pixels[i] = mix(i, 7).to_le_bytes();
                 }
+                let mut expected = pixels;
+                for i in 0..len {
+                    let levels = levels.0.each_ref().map(|channel| channel[i]);
+                    let coverage = tables.coverage(coverage[i]);
+                    blend_levels(&mut expected[i], &levels, &tables, coverage);
+                }
+                blend_run(&mut pixels[..len], &levels, &coverage, &tables);
+                assert_eq!(pixels, expected, "{space:?}, {len} pixels");
             }
         }
     }
@@ -433,36 +364,34 @@ mod tests {
     fn a_layers_run_composites_as_its_pixels_do_one_by_one() {
         for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
             let tables = FineTables::for_space(space);
-            for simd in kernels() {
-                for round in 0..2048u32 {
-                    let len = round as usize % RUN + 1;
-                    let mix = |i: usize, salt: u32| {
-                        (i as u32 + round * 64 + salt).wrapping_mul(2_654_435_761) >> 7
-                    };
-                    let alpha = mix(0, 1) % (LINEAR_SCALE + 1);
-                    // Any bytes at all: a layer's colour may be above its
-                    // alpha where a blend mode left it.
-                    let layer: [[u8; 4]; RUN] =
-                        core::array::from_fn(|i| (mix(i, 2) << 7 ^ mix(i, 3)).to_le_bytes());
-                    let mut pixels: [[u8; 4]; RUN] =
-                        core::array::from_fn(|i| (mix(i, 4) << 7 ^ mix(i, 5)).to_le_bytes());
-                    let mut expected = pixels;
-                    for i in 0..len {
-                        let [r, g, b, a] = layer[i];
-                        let levels = [
-                            tables.decode(r),
-                            tables.decode(g),
-                            tables.decode(b),
-                            tables.decode_alpha(a),
-                        ]
-                        .map(|level| scale(level, alpha));
-                        blend_levels(&mut expected[i], &levels, &tables, LINEAR_SCALE);
-                    }
-                    let mut levels = Levels::new();
-                    let run = &mut pixels[..len];
-                    layer_run(run, &layer[..len], alpha, &mut levels, &tables, simd);
-                    assert_eq!(pixels, expected, "{space:?} {simd:?}, {len} pixels");
+            for round in 0..2048u32 {
+                let len = round as usize % RUN + 1;
+                let mix = |i: usize, salt: u32| {
+                    (i as u32 + round * 64 + salt).wrapping_mul(2_654_435_761) >> 7
+                };
+                let alpha = mix(0, 1) % (LINEAR_SCALE + 1);
+                // Any bytes at all: a layer's colour may be above its
+                // alpha where a blend mode left it.
+                let layer: [[u8; 4]; RUN] =
+                    core::array::from_fn(|i| (mix(i, 2) << 7 ^ mix(i, 3)).to_le_bytes());
+                let mut pixels: [[u8; 4]; RUN] =
+                    core::array::from_fn(|i| (mix(i, 4) << 7 ^ mix(i, 5)).to_le_bytes());
+                let mut expected = pixels;
+                for i in 0..len {
+                    let [r, g, b, a] = layer[i];
+                    let levels = [
+                        tables.decode(r),
+                        tables.decode(g),
+                        tables.decode(b),
+                        tables.decode_alpha(a),
+                    ]
+                    .map(|level| scale(level, alpha));
+                    blend_levels(&mut expected[i], &levels, &tables, LINEAR_SCALE);
                 }
+                let mut levels = Levels::new();
+                let run = &mut pixels[..len];
+                layer_run(run, &layer[..len], alpha, &mut levels, &tables);
+                assert_eq!(pixels, expected, "{space:?}, {len} pixels");
             }
         }
     }

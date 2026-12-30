@@ -13,7 +13,7 @@ use otf_2d_engine_cpu::{
     RenderStats,
 };
 use otf_2d_engine_geom::{Affine, PathBuilder, Point, Rect};
-use otf_2d_engine_raster::{Simd, ThreadPool};
+use otf_2d_engine_raster::ThreadPool;
 use otf_2d_engine_scene::{
     ColorStop, Extend, FillRule, ImageRef, Paint, Sampling, Scene, SceneBuilder,
 };
@@ -395,24 +395,20 @@ fn busy_scene() -> Scene {
 }
 
 #[test]
-fn threads_and_kernels_do_not_change_an_f32_render() {
+fn threads_do_not_change_an_f32_render() {
     let busy = busy_scene();
     for format in [PixelFormat::Rgba8Premul, PixelFormat::Rgba32FPremul] {
-        let mut reference = params(Pipeline::F32);
-        reference.simd = Simd::Scalar;
+        let reference = params(Pipeline::F32);
         let (reference, _) = render(&busy, format, &reference).unwrap();
         for threads in [1usize, 2, 4, 8] {
             let pool = ScopedPool::new(threads);
-            for simd in [Simd::Scalar, Simd::detect()] {
-                let mut setup = params(Pipeline::F32);
-                setup.simd = simd;
-                setup.threads = Some(&pool as &dyn ThreadPool);
-                let (image, _) = render(&busy, format, &setup).unwrap();
-                assert!(
-                    image.data() == reference.data(),
-                    "{format:?}: {threads} threads with {simd:?} differ"
-                );
-            }
+            let mut setup = params(Pipeline::F32);
+            setup.threads = Some(&pool as &dyn ThreadPool);
+            let (image, _) = render(&busy, format, &setup).unwrap();
+            assert!(
+                image.data() == reference.data(),
+                "{format:?}: {threads} threads differ"
+            );
         }
     }
 }

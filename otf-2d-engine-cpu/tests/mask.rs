@@ -6,7 +6,7 @@ mod svg_round_trip;
 mod usvg_scene;
 
 use otf_2d_engine_color::{BlendMode, Color};
-use otf_2d_engine_cpu::{Backdrop, CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams, Simd};
+use otf_2d_engine_cpu::{Backdrop, CpuRenderer, Pipeline, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, Path, Vec2};
 use otf_2d_engine_scene::{
     BlendSpace, FillRule, LayerOptions, MaskKind, Paint, Scene, SceneBuilder,
@@ -374,7 +374,7 @@ fn a_masked_element_knocks_out_by_its_shape() {
     assert_eq!(at(&image, 70, 30), [255; 4]);
 }
 
-/// Tiles, threads, kernels and `Backdrop::Target`, over any bytes, in every
+/// Tiles, threads and `Backdrop::Target`, over any bytes, in every
 /// pipeline and format.
 #[test]
 fn masked_scenes_tile_onto_existing_pixels() {
@@ -423,9 +423,6 @@ fn masked_scenes_tile_onto_existing_pixels() {
                 .unwrap()
             };
             let plain = draw(&params);
-            params.simd = Simd::Scalar;
-            assert!(draw(&params) == plain, "scalar");
-            params.simd = Simd::detect();
             params.threads = Some(&pool);
             assert!(draw(&params) == plain, "threads");
         }

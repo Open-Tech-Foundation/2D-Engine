@@ -115,6 +115,60 @@ enum ColorKind {
     Color { foreground: bool },
 }
 
+/// The part of a run's transform that decides its glyphs' shapes, snapped as
+/// the glyphs are keyed (D-93): design units to pixels, less the translation.
+#[derive(Clone, Copy)]
+struct RunShape {
+    /// Quarter pixels per em.
+    matrix: [i32; 4],
+    /// Pixels per design unit.
+    linear: [f64; 4],
+    /// Synthetic bold, in steps of an em and as a width in design units.
+    embolden: i32,
+    bold_width: f64,
+}
+
+impl RunShape {
+    /// `None` when the transform is past what a float holds: nothing is drawn.
+    fn new(desc: &GlyphRunDesc, transform: Affine, upem: f64) -> Option<RunShape> {
+        // Design units to target pixels, without the translation: the part
+        // that decides a glyph's shape. Snapped to a quarter pixel per em
+        // (D-93), so sizes and scales that differ by less share a bitmap.
+        let [a, b, c, d, _, _] = transform.as_coefficients();
+        let size = f64::from(desc.size);
+        // Synthetic slant (T4.5): a horizontal shear of the em, x += skew·y
+        // with y up, folded into the shape so it is keyed and snapped too.
+        let skew = f64::from(desc.synthetic_skew);
+        let (p0, p1) = (a * size, b * size);
+        let per_em = [p0, p1, -c * size + skew * p0, -d * size + skew * p1];
+        if !per_em.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        // Synthetic bold: the total widening, snapped; zero or less draws
+        // none, and more than one em draws one em (D-94).
+        let embolden = (f64::from(desc.synthetic_bold) * EMBOLDEN_STEPS)
+            .round()
+            .clamp(0.0, EMBOLDEN_STEPS) as i32;
+        let matrix = per_em.map(|v| (v * SUBPIXELS).round() as i32);
+        Some(RunShape {
+            matrix,
+            linear: matrix.map(|q| f64::from(q) / SUBPIXELS / upem),
+            embolden,
+            bold_width: f64::from(embolden) / EMBOLDEN_STEPS * upem,
+        })
+    }
+
+    /// How far synthetic bold reaches past an outline, in pixels: half its
+    /// width, scaled by at most the sum of the shape's entries.
+    fn bold_reach(&self) -> f64 {
+        self.bold_width / 2.0 * self.linear.iter().map(|v| v.abs()).sum::<f64>()
+    }
+}
+
+/// The most glyph extents kept: past it they are all dropped and asked for
+/// again (I-10).
+const MAX_EXTENTS: usize = 1 << 14;
+
 /// The colour glyph cache: RGBA, under its own budget (T4.4).
 #[derive(Debug)]
 struct ColorCache(GlyphCache);
@@ -135,6 +189,9 @@ pub(crate) struct Text {
     /// Whether each (face, glyph) of a font with a palette is a colour
     /// glyph, asked once.
     is_color: HashMap<(u32, u32), ColorKind>,
+    /// How far each (face, glyph)'s outline reaches, in design units, or as
+    /// a colour glyph (the last of the key) its paint. `None` for nothing.
+    extents: HashMap<(u32, u32, bool), Option<Rect>>,
     canvas: crate::color_glyph::ColorCanvas,
     /// One colour glyph's RGBA, and those of this run kept out of the cache.
     color_bitmap: Vec<u8>,
@@ -188,6 +245,7 @@ impl Text {
         self.cache.memory_usage()
             + self.color_cache.0.memory_usage()
             + self.is_color.capacity() * 12
+            + self.extents.capacity() * core::mem::size_of::<((u32, u32, bool), Option<Rect>)>()
             + self.canvas.memory_usage()
             + self.color_bitmap.capacity()
             + self.color_scratch.capacity()
@@ -226,6 +284,7 @@ impl Text {
         self.cache.clear();
         self.color_cache.0.clear();
         self.is_color.clear();
+        self.extents.clear();
         self.faces.clear();
     }
 
@@ -326,6 +385,7 @@ impl Text {
                             self.cache.remove_face(index as u32);
                             self.color_cache.0.remove_face(index as u32);
                             self.is_color.retain(|(f, _), _| *f != index as u32);
+                            self.extents.retain(|(f, _, _), _| *f != index as u32);
                             self.faces[index] = face;
                             index
                         }
@@ -368,28 +428,14 @@ impl Text {
             .get(..desc.glyph_len as usize)?;
         let outlines = &self.faces.get(face)?.outlines;
 
-        // Design units to target pixels, without the translation: the part
-        // that decides a glyph's shape. Snapped to a quarter pixel per em
-        // (D-93), so sizes and scales that differ by less share a bitmap.
-        let [a, b, c, d, _, _] = transform.as_coefficients();
         let upem = f64::from(outlines.units_per_em());
-        let size = f64::from(desc.size);
-        // Synthetic slant (T4.5): a horizontal shear of the em, x += skew·y
-        // with y up, folded into the shape so it is keyed and snapped too.
-        let skew = f64::from(desc.synthetic_skew);
-        let (p0, p1) = (a * size, b * size);
-        let per_em = [p0, p1, -c * size + skew * p0, -d * size + skew * p1];
-        if !per_em.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        // Synthetic bold: the total widening, snapped; zero or less draws
-        // none, and more than one em draws one em (D-94).
-        let embolden = (f64::from(desc.synthetic_bold) * EMBOLDEN_STEPS)
-            .round()
-            .clamp(0.0, EMBOLDEN_STEPS) as i32;
-        let bold_width = f64::from(embolden) / EMBOLDEN_STEPS * upem;
-        let matrix = per_em.map(|v| (v * SUBPIXELS).round() as i32);
-        let linear = matrix.map(|q| f64::from(q) / SUBPIXELS / upem);
+        let run_shape = RunShape::new(desc, transform, upem)?;
+        let RunShape {
+            matrix,
+            linear,
+            embolden,
+            bold_width,
+        } = run_shape;
         let window = Rect::new(cut.x0.floor(), cut.y0.floor(), cut.x1.ceil(), cut.y1.ceil());
         self.window = window;
         let palette = self.faces.get(face)?.palette.as_deref();
@@ -528,16 +574,8 @@ impl Text {
                         }
                         continue;
                     };
-                    if let Some(width) = bold {
-                        // A stroke reaches half its width out, scaled by at
-                        // most the sum of the shape's entries.
-                        let reach = width / 2.0 * linear.iter().map(|v| v.abs()).sum::<f64>();
-                        extent = Rect::new(
-                            extent.x0 - reach,
-                            extent.y0 - reach,
-                            extent.x1 + reach,
-                            extent.y1 + reach,
-                        );
+                    if bold.is_some() {
+                        extent = extent.inflate(run_shape.bold_reach());
                     }
                     let full = Rect::new(
                         extent.x0.floor(),
@@ -707,6 +745,128 @@ impl Text {
             width: width as u32,
             height: height as u32,
         })
+    }
+
+    /// How far run `run`, drawn through `transform`, can reach: every glyph's
+    /// outline or paint where [`Text::coverage`] places it, and its stroke's.
+    /// [`Rect::NOTHING`] when it draws nothing, and [`Rect::EVERYTHING`] when
+    /// that cannot be told.
+    ///
+    /// Read from the outlines themselves, control points included, never
+    /// guessed from the em: a swash or an accent reaches as far as it does.
+    pub(crate) fn extent(
+        &mut self,
+        scene: &Scene,
+        run: usize,
+        transform: Affine,
+        params: &RenderParams<'_>,
+    ) -> Rect {
+        let (Some(desc), Some(&index)) = (scene.glyph_runs().get(run), self.run_faces.get(run))
+        else {
+            return Rect::EVERYTHING;
+        };
+        let mode = TextRenderMode::from_u32(desc.mode).unwrap_or_default();
+        if !mode.fills() && !mode.strokes() {
+            return Rect::NOTHING;
+        }
+        let Some(face) = self.faces.get(index as usize) else {
+            return Rect::EVERYTHING;
+        };
+        let outlines = &face.outlines;
+        let upem = f64::from(outlines.units_per_em());
+        let Some(shape) = RunShape::new(desc, transform, upem) else {
+            return Rect::EVERYTHING;
+        };
+        let [a, b, c, d] = shape.linear;
+        let fill = Affine::new([a, b, c, d, 0.0, 0.0]);
+        // The stroke follows the outline before it is snapped or widened.
+        let stroke = scene
+            .strokes()
+            .get(desc.stroke as usize)
+            .filter(|_| mode.strokes())
+            .map(|stroke| {
+                let scale = f64::from(desc.size) / upem;
+                let skew = f64::from(desc.synthetic_skew);
+                let [a, b, c, d, _, _] = transform.as_coefficients();
+                let design = Affine::new([scale, 0.0, scale * skew, -scale, 0.0, 0.0])
+                    .then(Affine::new([a, b, c, d, 0.0, 0.0]));
+                let reach = crate::extent::stroke_reach(stroke) * transform.max_scale();
+                (design, reach)
+            });
+
+        let mut reached = Rect::NOTHING;
+        for glyph in scene.run_glyphs(desc) {
+            let origin = transform * Point::new(f64::from(glyph.x), f64::from(glyph.y));
+            if !(origin.x.is_finite() && origin.y.is_finite())
+                || origin.x.abs() > FAR
+                || origin.y.abs() > FAR
+            {
+                // Not drawn.
+                continue;
+            }
+            let mut add = |bounds: Rect| {
+                let at = otf_2d_engine_geom::Vec2::new(origin.x, origin.y);
+                // Snapping moves a glyph by half a pixel at most.
+                reached = reached.union(bounds.translate(at).inflate(1.0));
+            };
+            let mut color = false;
+            if mode.fills()
+                && let Some(_) = &face.palette
+            {
+                let (path, canvas) = (&mut self.outline, &mut self.canvas);
+                color = *self
+                    .is_color
+                    .entry((index, glyph.id))
+                    .or_insert_with(|| classify(outlines, glyph.id, path, canvas))
+                    != ColorKind::Outline;
+            }
+            if color {
+                let bounds = if fill.preserves_axis_alignment() {
+                    let (path, canvas) = (&mut self.outline, &mut self.canvas);
+                    remember(
+                        &mut self.extents,
+                        (index, glyph.id, true),
+                        params.bypass_caches,
+                        || color_extent(outlines, glyph.id, Affine::IDENTITY, path, canvas),
+                    )
+                    .map(|design| fill.transform_rect_bbox(design))
+                } else {
+                    // The box of a clip inside a clip, turned, is not the
+                    // turned box: found as painting it finds it.
+                    let (path, canvas) = (&mut self.outline, &mut self.canvas);
+                    color_extent(outlines, glyph.id, fill, path, canvas)
+                };
+                if let Some(bounds) = bounds {
+                    add(bounds);
+                }
+            }
+            if color && stroke.is_none() {
+                continue;
+            }
+            let path = &mut self.outline;
+            let design = remember(
+                &mut self.extents,
+                (index, glyph.id, false),
+                params.bypass_caches,
+                || {
+                    path.clear();
+                    match outlines.outline(glyph.id, Affine::IDENTITY, path) {
+                        Ok(true) => path.control_bounds(),
+                        _ => None,
+                    }
+                },
+            );
+            let Some(design) = design else {
+                continue;
+            };
+            if mode.fills() && !color {
+                add(fill.transform_rect_bbox(design).inflate(shape.bold_reach()));
+            }
+            if let Some((place, reach)) = stroke {
+                add(place.transform_rect_bbox(design).inflate(reach));
+            }
+        }
+        reached
     }
 
     /// Builds the outlines of run `run`, in the run's own space, for a
@@ -957,6 +1117,54 @@ fn classify(
             }
         }
         Err(_) => ColorKind::Color { foreground: false },
+    }
+}
+
+/// `key`'s entry of `extents`, worked out by `find` when it is not there. A
+/// bypassed cache is neither read nor written, and the answer is the same.
+fn remember(
+    extents: &mut HashMap<(u32, u32, bool), Option<Rect>>,
+    key: (u32, u32, bool),
+    bypass: bool,
+    find: impl FnOnce() -> Option<Rect>,
+) -> Option<Rect> {
+    if bypass {
+        return find();
+    }
+    if let Some(found) = extents.get(&key) {
+        return *found;
+    }
+    if extents.len() >= MAX_EXTENTS {
+        extents.clear();
+    }
+    let found = find();
+    extents.insert(key, found);
+    found
+}
+
+/// Where colour glyph `glyph` paints under `shape`, found by walking its
+/// graph once without painting; `None` when it paints nothing or its graph is
+/// damaged. Outside every clip a fill could reach anywhere; the em square, a
+/// quarter em below the baseline, bounds it then.
+fn color_extent(
+    outlines: &GlyphOutlines,
+    glyph: u32,
+    shape: Affine,
+    path: &mut RawPath,
+    canvas: &mut crate::color_glyph::ColorCanvas,
+) -> Option<Rect> {
+    let upem = f64::from(outlines.units_per_em());
+    let em = Rect::new(0.0, -0.25 * upem, upem, upem);
+    let mut bounds = crate::color_glyph::Bounds::new(
+        outlines,
+        path,
+        canvas,
+        shape,
+        crate::color_glyph::transformed(em, shape),
+    );
+    match outlines.instance().paint_color(GlyphId(glyph), &mut bounds) {
+        Ok(Some(_)) => bounds.painted,
+        _ => None,
     }
 }
 

@@ -4,6 +4,11 @@
 //! API and therefore a stability commitment: coordinates are `f64` at the
 //! surface, and `f32` only appears after transform resolution in stage 2,
 //! once coordinates are device-local and bounded.
+//!
+//! # Supported processors
+//!
+//! x86-64-v3 (with AVX2) and any 64-bit ARM. Nothing checks for it when a
+//! program runs; on x86, build with `-C target-cpu=x86-64-v3`.
 #![forbid(unsafe_code)]
 
 extern crate alloc;

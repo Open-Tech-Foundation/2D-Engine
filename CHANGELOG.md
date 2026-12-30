@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- Benchmarks of ten small labels with a text shadow and of a turned box shadow,
+  with recorded baselines, so `tsr bench` fails when either slows down.
+
+### Changed
+
+- **Breaking:** x86-64 programs need x86-64-v3, which includes AVX2, as the
+  organisation's Code Policy sets out; any 64-bit ARM processor is supported
+  (D-124). Nothing checks for it. Build x86-64 programs with
+  `-C target-cpu=x86-64-v3`: the pixel loops are now plain Rust the compiler
+  vectorizes. Built so, everything draws as fast as in 0.8.0, and solid fills
+  and text up to a fifth faster. Without it, gradients and soft shadows take up
+  to 2.4 times as long. No pixel changes.
+- A layer holding text or images takes only the memory and time its content
+  needs, not its clip's or the whole surface's (D-125). Ten small labels with a
+  text shadow on a 1200 × 630 picture draw in 0.6 ms instead of about 50. No
+  pixel changes.
+- Rotated and skewed box shadows with a blur of 18 device pixels or more draw
+  faster on 8-bit targets (D-126): at a blur of 60, twice as fast with square
+  corners and five times with rounded ones. No pixel changes.
+
+### Removed
+
+- **Breaking:** the AVX2 kernels and the choice between them and the scalar
+  ones (D-124): `Simd`, `RenderParams::simd`, `RenderStats::simd`,
+  `Capabilities::simd`, `FineStats::simd`, and the `simd` argument of
+  `-raster`'s render and composite functions. Every published crate now forbids
+  unsafe code.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

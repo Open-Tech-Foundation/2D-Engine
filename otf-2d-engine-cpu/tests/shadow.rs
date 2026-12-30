@@ -28,7 +28,7 @@ mod usvg_scene;
 use otf_2d_engine_color::Color;
 use otf_2d_engine_cpu::{CpuRenderer, PixelFormat, Pixmap, RenderParams};
 use otf_2d_engine_geom::{Affine, CornerRadii, Point, Rect, RectRadii, Vec2};
-use otf_2d_engine_scene::{BoxShadow, EncodeError, Scene, SceneBuilder};
+use otf_2d_engine_scene::{BlendSpace, BoxShadow, EncodeError, Scene, SceneBuilder};
 use otf_2d_engine_testing::alloc::{CountingAllocator, measure};
 use otf_2d_engine_testing::golden::{GoldenCase, GoldenSuite};
 use otf_2d_engine_testing::image::Image;
@@ -828,9 +828,51 @@ fn the_shadow_mask_is_the_rendered_shadow() {
     }
 }
 
+/// A widely blurred shadow under a turn, a skew or a mirror is interpolated
+/// from a lattice over the target (D-126). A one-pixel column or row is too
+/// little for a lattice and is evaluated pixel by pixel, so the tiles compare
+/// the two, on every level and in both blend spaces.
+#[test]
+fn a_turned_shadow_interpolated_is_the_one_evaluated() {
+    let turned = [
+        Affine::rotate(0.35),
+        Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+        Affine::new([1.0, 0.2, 0.7, 1.0, 0.0, 0.0]),
+        Affine::new([-1.6, 0.3, 0.2, 0.9, 0.0, 0.0]),
+    ];
+    let shapes = [
+        CornerRadii::ZERO,
+        RectRadii::uniform(14.0).into(),
+        CornerRadii::uniform(Vec2::new(50.0, 30.0)),
+    ];
+    for space in [BlendSpace::Srgb, BlendSpace::LinearLight] {
+        for (i, transform) in turned.into_iter().enumerate() {
+            for (k, radii) in shapes.into_iter().enumerate() {
+                let shadow = BoxShadow {
+                    blur: [20.0, 44.0, 90.0][(i + k) % 3],
+                    spread: 3.0,
+                    inset: (i + k) % 2 == 1,
+                    ..BoxShadow::new(Rect::new(-50.0, -30.0, 50.0, 30.0), radii)
+                };
+                let at = transform.then(Affine::translate(Vec2::new(95.4, 80.7)));
+                let mut scene = Scene::new();
+                let mut sb = SceneBuilder::new(&mut scene);
+                sb.set_blend_space(space).unwrap();
+                let color = Color::from_srgb8(20, 60, 200, 230);
+                sb.box_shadow(&shadow, at, color.into()).unwrap();
+                sb.finish().unwrap();
+                let mut params = RenderParams::new(190, 160);
+                params.base_color = support::background();
+                support::tiles::tiles_match(&scene, &params, PixelFormat::Rgba8Premul)
+                    .unwrap_or_else(|error| panic!("{shadow:?} under {at:?}: {error}"));
+            }
+        }
+    }
+}
+
 /// I-9: a shadow's tables live in the renderer and are reused, so a second
-/// frame of every case, and a rotated shadow drawn pixel by pixel,
-/// allocates nothing.
+/// frame of every case, and of rotated shadows drawn pixel by pixel and from
+/// a lattice, allocates nothing.
 #[test]
 fn a_steady_state_shadow_frame_allocates_nothing() {
     let mut scene = Scene::new();
@@ -839,13 +881,15 @@ fn a_steady_state_shadow_frame_allocates_nothing() {
         for case in cases() {
             case.build(&mut sb).unwrap();
         }
-        let shadow = BoxShadow {
-            blur: 9.0,
-            ..BoxShadow::new(Rect::new(40.0, 40.0, 120.0, 90.0), RectRadii::uniform(10.0))
-        };
-        let color = Color::from_srgb8(0, 0, 0, 120);
-        sb.box_shadow(&shadow, Affine::rotate(0.4), color.into())
-            .unwrap();
+        for blur in [9.0, 40.0] {
+            let shadow = BoxShadow {
+                blur,
+                ..BoxShadow::new(Rect::new(40.0, 40.0, 120.0, 90.0), RectRadii::uniform(10.0))
+            };
+            let color = Color::from_srgb8(0, 0, 0, 120);
+            sb.box_shadow(&shadow, Affine::rotate(0.4), color.into())
+                .unwrap();
+        }
         sb.finish().unwrap();
     }
     let mut pixmap = Pixmap::new(400, 360, PixelFormat::Rgba8Premul);

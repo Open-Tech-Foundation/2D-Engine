@@ -32,7 +32,7 @@ No interior mutability. No `Cell`, `RefCell`, `Mutex` in `otf-2d-engine-scene`. 
 
 **I-4 — 2D-Engine never spawns a thread.** Pools are caller-supplied. `thread::spawn` and `rayon::` appear nowhere outside tests.
 
-**I-5 — Scalar and SIMD paths are bit-identical.** Not "within tolerance". Identical. Asserted across the full golden corpus.
+**I-5 — Output is bit-identical whatever processor the program is built for.** Not "within tolerance". Identical. There is one implementation of each loop, in safe Rust, with no intrinsics, no `#[target_feature]` and no processor check (Code Policy §3–4, D-124). Asserted by running the full golden corpus built for the baseline and for `x86-64-v3`.
 
 **I-6 — Every cache is disableable and produces identical output when bypassed.** `bypass_caches: true` vs `false` must be byte-equal. This is the prime invariant (Doc 03 §2).
 
@@ -74,7 +74,7 @@ Do not add these back. Each was removed deliberately (Doc 01 §8). If a task see
 
 **Never disable an invariant to unblock yourself.** Report instead.
 
-**One task per change.** Except T2.3 + T2.4 (scalar + SIMD), which must land together.
+**One task per change.**
 
 **Benchmarks run locally, before every commit that can change rendering speed** (D-82). `tsr bench` compares against `benchmarks/baseline.json`; a benchmark more than 5% slower blocks the commit. Measure on a quiet machine, from the NVMe copy of the repository, and A/B against the previous commit when the result is close — other jobs on the machine move these numbers by more than the threshold. CI never runs them: a shared runner measures the runner, not the code. Re-record the baseline (`tsr bench:bless`) only with a reason in the commit message, and update the numbers quoted in the README with it. Do not raise the threshold to pass.
 
