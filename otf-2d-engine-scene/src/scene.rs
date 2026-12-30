@@ -611,6 +611,13 @@ impl Scene {
                 stops: stops(),
                 extend,
             },
+            PaintKind::ConicGradient => Paint::ConicGradient {
+                center: Point::new(g0, g1),
+                start_angle: g2,
+                turns: (g3, g4),
+                stops: stops(),
+                extend,
+            },
             PaintKind::Pattern => {
                 let pattern = PatternRef::new(desc.image);
                 let uncolored = self.pattern(pattern)?.uncolored;
@@ -1136,6 +1143,26 @@ impl Scene {
                     reserved: 0,
                 }
             }
+            Paint::ConicGradient {
+                center,
+                start_angle,
+                turns,
+                stops,
+                extend,
+            } => PaintDesc {
+                kind: PaintKind::ConicGradient.to_u32(),
+                mode: extend as u32,
+                color_space: color_space_to_u32(ColorSpace::Srgb),
+                flags: 0,
+                color: [0.0; 4],
+                geometry: [center.x, center.y, start_angle, turns.0, turns.1, 0.0],
+                stops_offset: run(self, stops).offset,
+                stops_len: run(self, stops).len,
+                image: NO_REF,
+                transform: NO_REF,
+                print_color: NO_REF,
+                reserved: 0,
+            },
             Paint::Image {
                 image,
                 sampling,

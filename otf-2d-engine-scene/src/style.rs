@@ -118,8 +118,7 @@ impl ColorStop {
 
 /// What a shape is filled or stroked with.
 ///
-/// Conic and sweep gradients and mesh gradients are deferred
-/// to P5 (Doc 02 §4). Stops are interned into the scene first, which is why
+/// Mesh gradients are deferred to P5 (Doc 02 §4). Stops are interned into the scene first, which is why
 /// gradients carry a [`StopsRef`] rather than a slice — the IR holds no
 /// pointers (I-2).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,6 +135,21 @@ pub enum Paint {
         radius: f64,
         /// The focal point for a two-point conical gradient. `None` centres it.
         focal: Option<Point>,
+        stops: StopsRef,
+        extend: Extend,
+    },
+    /// Colours swept around a point: CSS's `conic-gradient` (D-118).
+    ConicGradient {
+        center: Point,
+        /// Where the sweep starts and ends, in radians clockwise from
+        /// straight up (with y down): CSS's `from <angle>`.
+        start_angle: f64,
+        /// Where offsets 0 and 1 lie, in turns clockwise from
+        /// `start_angle`: `(0.0, 1.0)` is once round. The sweep itself is
+        /// always one turn; `extend` says what fills the rest of it. A
+        /// `repeating-conic-gradient` whose stops run from 10° to 40° is
+        /// `(10.0 / 360.0, 40.0 / 360.0)` with [`Extend::Repeat`].
+        turns: (f64, f64),
         stops: StopsRef,
         extend: Extend,
     },

@@ -119,6 +119,8 @@ enum PaintSpec {
     Solid([u8; 4]),
     Linear((f64, f64), (f64, f64), [u8; 4], u8),
     Radial((f64, f64), f64, [u8; 4], u8),
+    /// Centre, start angle, where the stops lie in turns.
+    Conic((f64, f64), f64, (f64, f64), [u8; 4], u8),
 }
 
 /// Coordinates mostly on the surface, at any fraction of a pixel, and now
@@ -176,6 +178,8 @@ fn paint() -> impl Strategy<Value = PaintSpec> {
             .prop_map(|(a, b, c, e)| PaintSpec::Linear(a, b, c, e)),
         1 => (point(), 1.0..60.0f64, any::<[u8; 4]>(), 0u8..3)
             .prop_map(|(c, r, k, e)| PaintSpec::Radial(c, r, k, e)),
+        1 => (point(), -9.0..9.0f64, (-1.5..1.5f64, -1.5..1.5f64), any::<[u8; 4]>(), 0u8..3)
+            .prop_map(|(c, a, t, k, e)| PaintSpec::Conic(c, a, t, k, e)),
     ]
 }
 
@@ -346,6 +350,13 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
             center: Point::new(center.0, center.1),
             radius,
             focal: None,
+            stops: stops(c)?,
+            extend: extend(e),
+        },
+        PaintSpec::Conic(center, start_angle, turns, c, e) => Paint::ConicGradient {
+            center: Point::new(center.0, center.1),
+            start_angle,
+            turns,
             stops: stops(c)?,
             extend: extend(e),
         },

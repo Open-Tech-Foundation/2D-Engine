@@ -202,7 +202,9 @@ impl VectorBackend for SvgWriter<'_> {
 fn paints_over_exactly(resolved: &ResolvedScene<'_>, items: Items<'_>) -> bool {
     let opaque = |paint: &Paint| match *paint {
         Paint::Solid(_) => paint.is_opaque(),
-        Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => resolved
+        Paint::LinearGradient { stops, .. }
+        | Paint::RadialGradient { stops, .. }
+        | Paint::ConicGradient { stops, .. } => resolved
             .stops(stops)
             .all(|stop| Paint::Solid(stop.color).is_opaque()),
         _ => false,
@@ -785,6 +787,9 @@ impl Document<'_, '_> {
                 def.push_str("</radialGradient>\n");
                 let id = self.gradient(def);
                 let _ = write!(attrs, " {property}=\"url(#{id})\"");
+            }
+            Paint::ConicGradient { .. } => {
+                return Err(self.refuse(Unsupported::ConicGradient));
             }
             Paint::Pattern {
                 pattern,

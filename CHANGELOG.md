@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Conic gradients, as CSS's `conic-gradient` and `repeating-conic-gradient`
+  (D-118): `Paint::ConicGradient` in `-scene`, `Fill::Conic` in `-draw`, drawn
+  by both CPU pipelines. The SVG writer refuses them with
+  `Unsupported::ConicGradient`, since SVG has none.
+
 ### Changed
+
+- **Breaking:** `Paint`, `PaintKind` and `Fill` have a conic variant, so a
+  `match` on one of them needs another arm.
 
 - Gradients draw several times faster in the 8-bit pipeline, with every pixel
   unchanged (D-116). They are worked out and blended in runs of pixels, with

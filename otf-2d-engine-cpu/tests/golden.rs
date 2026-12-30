@@ -600,6 +600,36 @@ fn corpus() -> (GoldenSuite, Vec<Case>) {
             };
             let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &rect(50.0, 20.0, 94.0, 76.0));
         };
+        gradient_conic (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
+            // Pad, repeat and reflect over a quarter turn, started an eighth
+            // round; then one under a skew, its seam a hard edge.
+            let stops = sunset(sb);
+            for (index, extend) in EXTENDS.into_iter().enumerate() {
+                let centre = Point::new(18.0 + index as f64 * 30.0, 24.0);
+                let paint = Paint::ConicGradient {
+                    center: centre,
+                    start_angle: core::f64::consts::FRAC_PI_4,
+                    turns: (0.125, 0.375),
+                    stops,
+                    extend,
+                };
+                let _ = sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint,
+                    &PathBuilder::new().circle(centre, 14.0).build());
+            }
+            let paint = Paint::ConicGradient {
+                center: Point::new(48.0, 68.0),
+                start_angle: 0.0,
+                turns: (0.0, 1.0),
+                stops,
+                extend: Extend::Pad,
+            };
+            let _ = sb.fill(
+                FillRule::NonZero,
+                Affine::skew(0.3, 0.0).then(Affine::translate(Vec2::new(-20.0, 0.0))),
+                &paint,
+                &rect(10.0, 46.0, 86.0, 90.0),
+            );
+        };
         gradient_hard_stops_and_alpha (SIZE, SIZE) = |sb: &mut SceneBuilder<'_>| {
             // Stripes behind show what the translucent stops let through; the
             // hard stop at the middle is a clean edge.
@@ -771,6 +801,10 @@ fn the_golden_corpus_survives_svg() {
         if name == "gradient_focal" {
             let error = result.expect_err(name);
             assert!(error.contains("focal point outside"), "{name}: {error}");
+        } else if name == "gradient_conic" {
+            // SVG has no conic gradient (D-118).
+            let error = result.expect_err(name);
+            assert!(error.contains("a conic gradient"), "{name}: {error}");
         } else {
             result.unwrap_or_else(|e| panic!("{name}: {e}"));
         }
@@ -850,7 +884,10 @@ fn the_golden_corpus_in_srgb_draws_in_an_svg_viewer_as_here() {
         });
         let lent = Default::default();
         let Ok(svg) = svg_round_trip::write(&scene, width, height, &lent) else {
-            assert_eq!(name, "gradient_focal", "{name} was refused");
+            assert!(
+                matches!(name, "gradient_focal" | "gradient_conic"),
+                "{name} was refused"
+            );
             continue;
         };
         svg_round_trip::round_trip(&scene, width, height, &lent)

@@ -1160,6 +1160,14 @@ impl<'a> SceneBuilder<'a> {
                 focal,
                 ..
             } => center.is_finite() && radius.is_finite() && focal.is_none_or(|f| f.is_finite()),
+            Paint::ConicGradient {
+                center,
+                start_angle,
+                turns,
+                ..
+            } => [center.x, center.y, start_angle, turns.0, turns.1]
+                .iter()
+                .all(|v| v.is_finite()),
             Paint::Image { .. } => true,
             Paint::Pattern { pattern, color, .. } => return self.check_pattern(pattern, color),
         };

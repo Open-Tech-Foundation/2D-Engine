@@ -243,6 +243,10 @@ pub enum Paint {
     LinearGradient { start: Point, end: Point, stops: StopsRef, extend: Extend },
     RadialGradient { center: Point, radius: f32, focal: Option<Point>,
                      stops: StopsRef, extend: Extend },
+    /// CSS's conic-gradient (D-118): radians clockwise from straight up, and
+    /// where offsets 0 and 1 lie in turns from there.
+    ConicGradient { center: Point, start_angle: f64, turns: (f64, f64),
+                    stops: StopsRef, extend: Extend },
     Image { image: ImageRef, sampling: Sampling, transform: TransformRef },
     /// Repeats a pattern this scene defines (D-105). `color` for an
     /// uncoloured one.
@@ -256,7 +260,7 @@ pub enum Sampling { Nearest, Bilinear }
 
 Gradient stops carry a `PaintColor` too, so a gradient between two CMYK colours reaches a PDF writer as one. `Paint::Solid` takes a `PaintColor`; `From<Color>` keeps the RGB case a one-word change.
 
-Deferred to P5: conic/sweep gradients, mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
+Deferred to P5: mesh gradients, `Sampling::Bicubic`, mipmapped image sampling.
 
 ### Tiling patterns (D-105)
 

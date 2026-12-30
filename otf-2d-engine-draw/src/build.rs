@@ -671,7 +671,7 @@ fn check_fill(fill: &Fill, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
     if walk.uncolored {
         let what = match fill {
             Fill::Color(_) => None,
-            Fill::Linear { .. } | Fill::Radial { .. } => Some("a gradient"),
+            Fill::Linear { .. } | Fill::Radial { .. } | Fill::Conic { .. } => Some("a gradient"),
             Fill::Pattern { .. } => Some("a pattern"),
         };
         if let Some(what) = what {
@@ -713,6 +713,19 @@ fn check_fill(fill: &Fill, at: &Trail<'_>, walk: &mut Walk<'_, '_>) -> Result<()
         } => {
             point(*center, &at.field("center"))?;
             non_negative(*radius, &at.field("radius"))?;
+            check_stops(stops, &at.field("stops"), limits)
+        }
+        Fill::Conic {
+            center,
+            start_angle,
+            turns: (first, last),
+            stops,
+            ..
+        } => {
+            point(*center, &at.field("center"))?;
+            finite(*start_angle, &at.field("start_angle"))?;
+            finite(*first, &at.field("turns"))?;
+            finite(*last, &at.field("turns"))?;
             check_stops(stops, &at.field("stops"), limits)
         }
     }
@@ -1258,6 +1271,19 @@ pub(crate) fn paint(
             center: *center,
             radius: *radius as f64,
             focal: None,
+            stops: intern(sb, stops)?,
+            extend: *extend,
+        },
+        Fill::Conic {
+            center,
+            start_angle,
+            turns: (first, last),
+            stops,
+            extend,
+        } => Paint::ConicGradient {
+            center: *center,
+            start_angle: f64::from(*start_angle),
+            turns: (f64::from(*first), f64::from(*last)),
             stops: intern(sb, stops)?,
             extend: *extend,
         },

@@ -128,6 +128,14 @@ pub enum GradientGeometry {
         radius: f64,
         focal: Point,
     },
+    /// `t` follows the angle about `center`, once round clockwise (y down)
+    /// from `start_angle` radians past straight up: 0 at `turns.0` of a turn
+    /// from there and 1 at `turns.1` (D-118).
+    Conic {
+        center: Point,
+        start_angle: f64,
+        turns: (f64, f64),
+    },
 }
 
 /// How `t` is read from a pixel, prepared for one draw.
@@ -145,6 +153,16 @@ enum Shape {
         /// `|axis|² − radius²`: negative while the focal point is inside the
         /// circle, which is the case where every point has a `t`.
         a: f64,
+    },
+    /// The device point is carried back through `inverse`, and `t` is
+    /// `(turn − from)·per` for its [`turn`] past `start`.
+    Conic {
+        inverse: Affine,
+        center: Point,
+        /// In turns, within `[0, 1]`.
+        start: f64,
+        from: f64,
+        per: f64,
     },
     /// The geometry has no extent — a linear gradient whose ends coincide, a
     /// radial one with no radius. SVG paints the last stop's colour across the
@@ -226,6 +244,37 @@ impl<'a> GradientPaint<'a> {
                     }
                 }
             }
+            GradientGeometry::Conic {
+                center,
+                start_angle,
+                turns: (from, to),
+            } => {
+                let start = start_angle / core::f64::consts::TAU;
+                let start = start - floor(start);
+                let per = 1.0 / (to - from);
+                if per.is_finite() {
+                    Shape::Conic {
+                        inverse,
+                        center,
+                        start,
+                        from,
+                        per,
+                    }
+                } else if extend == Extend::Pad {
+                    // All the stops at one angle: the first colour before
+                    // it, the last from it on. As near a step as `t` goes,
+                    // begun early enough that the angle itself is past it.
+                    Shape::Conic {
+                        inverse,
+                        center,
+                        start,
+                        from: from - 1e-9,
+                        per: 1e300,
+                    }
+                } else {
+                    Shape::Last
+                }
+            }
         };
         Some(GradientPaint {
             shape,
@@ -254,6 +303,16 @@ impl<'a> GradientPaint<'a> {
             } => {
                 let p = inverse * Point::new(px, py);
                 conical_t(p.x - focal.x, p.y - focal.y, axis, a)
+            }
+            Shape::Conic {
+                inverse,
+                center,
+                start,
+                from,
+                per,
+            } => {
+                let p = inverse * Point::new(px, py);
+                Some((turn(p.x - center.x, p.y - center.y, start) - from) * per)
             }
         }
     }
@@ -539,6 +598,22 @@ impl<'a> GradientPaint<'a> {
                     }
                 }
             }
+            Shape::Conic {
+                inverse,
+                center,
+                start,
+                from,
+                per,
+            } => {
+                let [ia, ib, ic, id, ie, iff] = inverse.as_coefficients();
+                let (across, down) = (ic * py, id * py);
+                for (i, t) in ts.iter_mut().enumerate() {
+                    let px = centre(i);
+                    let dx = ia * px + across + ie - center.x;
+                    let dy = ib * px + down + iff - center.y;
+                    *t = (turn(dx, dy, start) - from) * per;
+                }
+            }
         }
         // `extend`, without its early return: infinity becomes NaN, which the
         // other two make of it by themselves.
@@ -657,6 +732,50 @@ fn extend(t: f64, mode: Extend) -> Option<f64> {
     })
 }
 
+/// `atan(m) / (m·2π)` for `m` in `[0, 1]`, in powers of `m²`: fitted at
+/// Chebyshev nodes, off by at most 5·10⁻¹⁰ of a turn, and by nothing at
+/// `m = 1`, so a diagonal is an eighth of a turn exactly.
+const TURN: [f64; 10] = [
+    0.15915494287999252,
+    -0.05305155691317066,
+    0.031827925333218536,
+    -0.022695520481788984,
+    0.01739936189629841,
+    -0.013289000025022741,
+    0.009086085030558381,
+    -0.004830649317659669,
+    0.001669161222846537,
+    -0.0002707496252723183,
+];
+
+/// How far the direction `(dx, dy)` lies clockwise (y down) past `start`,
+/// which is measured from straight up; both in turns, the result in `[0, 1]`.
+/// The centre itself counts as straight up. NaN where the direction cannot be
+/// told.
+///
+/// Plain arithmetic and no branches, so a run of these compiles to vectors
+/// and gives what one alone does.
+#[inline(always)]
+fn turn(dx: f64, dy: f64, start: f64) -> f64 {
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let steep = ax > ay;
+    let (low, high) = if steep { (ay, ax) } else { (ax, ay) };
+    // At the centre, 0 over 1.
+    let m = low / if high == 0.0 { 1.0 } else { high };
+    let square = m * m;
+    let [head @ .., last] = &TURN;
+    let mut sum = *last;
+    for &c in head.iter().rev() {
+        sum = sum * square + c;
+    }
+    let eighth = sum * m;
+    let quarter = if steep { 0.25 - eighth } else { eighth };
+    let half = if dy > 0.0 { 0.5 - quarter } else { quarter };
+    let whole = if dx < 0.0 { 1.0 - half } else { half };
+    let past = whole - start;
+    past - floor(past)
+}
+
 /// `t` for the point `p − focal` on a two-point conical gradient from the
 /// focal point (radius 0) to a circle about `focal + axis`, where
 /// `a = |axis|² − radius²` carries the radius.
@@ -759,6 +878,32 @@ mod tests {
         assert!(conical_t(10.0, 0.0, axis, a).is_some());
     }
 
+    #[test]
+    fn a_turn_is_the_angle_from_straight_up_clockwise() {
+        let exact = [
+            ((0.0, -3.0), 0.0),
+            ((2.0, -2.0), 0.125),
+            ((5.0, 0.0), 0.25),
+            ((7.0, 7.0), 0.375),
+            ((0.0, 1.0), 0.5),
+            ((-4.0, 4.0), 0.625),
+            ((-1.0, 0.0), 0.75),
+            ((-9.0, -9.0), 0.875),
+            ((0.0, 0.0), 0.0),
+        ];
+        for ((dx, dy), expected) in exact {
+            assert_eq!(turn(dx, dy, 0.0), expected, "({dx}, {dy})");
+        }
+        for i in 0..100_000 {
+            let angle = core::f64::consts::TAU * f64::from(i) / 100_000.0;
+            let found = turn(3.0 * angle.sin(), -3.0 * angle.cos(), 0.0);
+            let apart = (found - f64::from(i) / 100_000.0).abs();
+            assert!(apart < 5e-10 || apart > 1.0 - 5e-10, "{i}: {found}");
+        }
+        assert!(turn(f64::INFINITY, f64::INFINITY, 0.0).is_nan());
+        assert!(turn(f64::NAN, 1.0, 0.0).is_nan());
+    }
+
     /// Checks every run of every row of a `160 × 9` surface against
     /// [`GradientPaint::levels_at`], pixel by pixel, and returns how many
     /// pixels were painted.
@@ -838,6 +983,12 @@ mod tests {
             radius,
             focal,
         };
+        // Its centre is a pixel's, which has no direction.
+        let conic = |start_angle, turns| GradientGeometry::Conic {
+            center: p(80.5, 4.5),
+            start_angle,
+            turns,
+        };
         let geometries = [
             (
                 "across",
@@ -875,6 +1026,10 @@ mod tests {
             ),
             ("focal outside", radial(p(100.0, 4.0), 20.0, p(60.5, 4.5))),
             ("no radius", radial(p(80.0, 4.0), 0.0, p(80.0, 4.0))),
+            ("swept", conic(0.0, (0.0, 1.0))),
+            ("swept from an angle", conic(-7.5, (0.1, 0.35))),
+            ("swept backwards", conic(2.0, (0.8, -0.3))),
+            ("swept nowhere", conic(1.0, (0.4, 0.4))),
         ];
         let mut prepared = Vec::new();
         for stops in [&opaque[..], &hard, &dense, &inner, &opaque[..1]] {
@@ -912,6 +1067,11 @@ mod tests {
                 center: Point::new(1e200, 0.0),
                 radius: 1.0,
                 focal: Point::new(1e200, 0.0),
+            },
+            GradientGeometry::Conic {
+                center: Point::new(f64::INFINITY, f64::INFINITY),
+                start_angle: 0.0,
+                turns: (0.0, 1.0),
             },
         ] {
             for extend in [Extend::Pad, Extend::Repeat, Extend::Reflect] {

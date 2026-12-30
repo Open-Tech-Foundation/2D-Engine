@@ -56,8 +56,8 @@ assert_eq!(stats.draws_resolved, 2);
 ## What is in it
 
 - `CpuRenderer` (`Renderer<CpuBackend>`): fills, strokes with dashes,
-  linear and radial gradients, tiling patterns, rectangular, path and text
-  clips, layers with group opacity, images, and glyph runs from `otf-fonts`
+  linear, radial and conic gradients, tiling patterns, rectangular, path and
+  text clips, layers with group opacity, images, and glyph runs from `otf-fonts`
   in every PDF text render mode, `COLR` colour glyphs included
 - `Pixmap`, or any caller-owned buffer through `TargetMut`, in premultiplied
   RGBA or BGRA 8-bit or RGBA `f32`

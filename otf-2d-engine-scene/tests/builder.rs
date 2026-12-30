@@ -219,6 +219,26 @@ fn every_non_finite_argument_is_rejected() {
         "gradient geometry"
     );
 
+    for (start_angle, turns) in [(inf, (0.0, 1.0)), (0.0, (f64::NAN, 1.0)), (0.0, (0.0, inf))] {
+        let broken_paint = Paint::ConicGradient {
+            center: Point::new(0.0, 0.0),
+            start_angle,
+            turns,
+            stops: otf_2d_engine_scene::StopsRef::NONE,
+            extend: Extend::Pad,
+        };
+        assert_eq!(
+            sb.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &broken_paint,
+                &square()
+            ),
+            Err(EncodeError::NonFiniteCoordinate),
+            "conic geometry"
+        );
+    }
+
     assert_eq!(
         sb.stroke(
             &StrokeStyle::new(f32::NAN),

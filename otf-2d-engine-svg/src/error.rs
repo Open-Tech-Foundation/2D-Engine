@@ -32,6 +32,8 @@ pub enum Unsupported {
     /// A gradient with no stops, a stop offset outside `0..=1`, a radius of
     /// zero or less, or a linear gradient whose ends coincide.
     DegenerateGradient,
+    /// A conic gradient (D-118): SVG has linear and radial ones.
+    ConicGradient,
     /// A colour glyph (`COLR`): only outlines are written.
     ColorGlyph {
         /// The font.
@@ -63,6 +65,7 @@ impl fmt::Display for Unsupported {
                 f.write_str("a radial gradient with its focal point outside the circle")
             }
             Self::DegenerateGradient => f.write_str("a degenerate gradient"),
+            Self::ConicGradient => f.write_str("a conic gradient"),
             Self::ColorGlyph { font, glyph } => {
                 write!(f, "colour glyph {glyph} of font {}", font_index(*font))
             }

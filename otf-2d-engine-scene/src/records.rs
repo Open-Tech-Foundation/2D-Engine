@@ -167,6 +167,8 @@ pub enum PaintKind {
     Image = 3,
     /// A tiling pattern (D-105).
     Pattern = 4,
+    /// A conic gradient (D-118).
+    ConicGradient = 5,
 }
 
 impl PaintKind {
@@ -183,6 +185,7 @@ impl PaintKind {
             2 => Some(PaintKind::RadialGradient),
             3 => Some(PaintKind::Image),
             4 => Some(PaintKind::Pattern),
+            5 => Some(PaintKind::ConicGradient),
             _ => None,
         }
     }
@@ -208,6 +211,7 @@ pub struct PaintDesc {
     pub color: [f32; 4],
     /// Linear: `[start.x, start.y, end.x, end.y, _, _]`.
     /// Radial: `[center.x, center.y, radius, focal.x, focal.y, _]`.
+    /// Conic: `[center.x, center.y, start_angle, turns.0, turns.1, _]`.
     pub geometry: [f64; 6],
     /// Offset into `stops`, for gradients.
     pub stops_offset: u32,
@@ -585,9 +589,10 @@ mod tests {
             PaintKind::RadialGradient,
             PaintKind::Image,
             PaintKind::Pattern,
+            PaintKind::ConicGradient,
         ] {
             assert_eq!(PaintKind::from_u32(kind.to_u32()), Some(kind));
         }
-        assert_eq!(PaintKind::from_u32(5), None);
+        assert_eq!(PaintKind::from_u32(6), None);
     }
 }

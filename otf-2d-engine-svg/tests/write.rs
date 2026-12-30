@@ -414,6 +414,26 @@ fn unexpressible_gradients_are_refused() {
 }
 
 #[test]
+fn a_conic_gradient_is_refused() {
+    let svg = write(&scene(|sb| {
+        let stops = sb
+            .intern_stops(&[ColorStop::new(0.0, Color::from_srgb8(0, 0, 0, 255))])
+            .unwrap();
+        let paint = Paint::ConicGradient {
+            center: Point::new(20.0, 20.0),
+            start_angle: 0.0,
+            turns: (0.0, 1.0),
+            stops,
+            extend: Extend::Pad,
+        };
+        sb.fill(FillRule::NonZero, Affine::IDENTITY, &paint, &square())
+            .unwrap();
+    }));
+    assert_eq!(refused(svg), Unsupported::ConicGradient);
+    assert_eq!(Unsupported::ConicGradient.to_string(), "a conic gradient");
+}
+
+#[test]
 fn an_image_paint_is_refused() {
     let svg = write(&scene(|sb| {
         let transform = sb.intern_transform(Affine::IDENTITY).unwrap();

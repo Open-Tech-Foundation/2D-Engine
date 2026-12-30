@@ -134,6 +134,8 @@ enum PaintSpec {
         stops: Vec<(f32, [u8; 4])>,
         extend: u8,
     },
+    /// SVG has none: always refused (D-118).
+    Conic((f64, f64), f64),
 }
 
 fn number() -> impl Strategy<Value = f64> {
@@ -201,6 +203,7 @@ fn pattern() -> BoxedStrategy<PaintSpec> {
 fn paint() -> BoxedStrategy<PaintSpec> {
     prop_oneof![
         1 => pattern(),
+        1 => ((number(), number()), number()).prop_map(|(c, a)| PaintSpec::Conic(c, a)),
         3 => any::<[u8; 4]>().prop_map(PaintSpec::Solid),
         1 => ((number(), number()), (number(), number()), stops(), 0u8..3)
             .prop_map(|(a, b, stops, extend)| PaintSpec::Linear { a, b, stops, extend }),
@@ -402,6 +405,13 @@ fn make_paint(sb: &mut SceneBuilder<'_>, spec: &PaintSpec) -> Option<Paint> {
             focal: focal.map(|f| Point::new(f.0, f.1)),
             stops: intern(stops)?,
             extend: extend(*e),
+        },
+        PaintSpec::Conic(c, start_angle) => Paint::ConicGradient {
+            center: Point::new(c.0, c.1),
+            start_angle: *start_angle,
+            turns: (0.0, 1.0),
+            stops: intern(&[(0.0, [9, 8, 7, 255]), (1.0, [90, 80, 70, 255])])?,
+            extend: Extend::Pad,
         },
     })
 }

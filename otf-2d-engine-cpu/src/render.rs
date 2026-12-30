@@ -2571,6 +2571,15 @@ fn draw_paint<'a>(
                 desc,
             })
         }
+        PaintKind::ConicGradient => Some(DrawPaint::Gradient {
+            geometry: GradientGeometry::Conic {
+                center: Point::new(g0, g1),
+                start_angle: g2,
+                turns: (g3, g4),
+            },
+            extend: extend_from(desc.mode),
+            desc,
+        }),
         PaintKind::Image => Some(DrawPaint::Image {
             image: ImageRef::new(desc.image),
             sampling: if desc.mode == Sampling::Nearest as u32 {
