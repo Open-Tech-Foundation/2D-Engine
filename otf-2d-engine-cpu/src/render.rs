@@ -1104,7 +1104,7 @@ impl CpuBackend {
         // Stages 4 and 5.
         let bins = self.binner.bin(&self.clipped, params.tile, surface);
         stats.tiles_rasterized += bins.stats().tiles;
-        let strips = self.striper.generate(&bins, rule);
+        let strips = self.striper.generate_winding(&bins, rule);
 
         // Stage 6.
         let mask = masked.then_some(&*self.mask);

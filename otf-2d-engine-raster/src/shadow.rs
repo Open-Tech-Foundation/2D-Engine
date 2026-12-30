@@ -23,7 +23,7 @@
 use alloc::vec::Vec;
 
 use otf_2d_engine_geom::{Affine, CornerRadii, PathVerb, Point, Rect, Vec2};
-use otf_2d_engine_scene::BoxShadow;
+use otf_2d_engine_scene::{BoxShadow, FillRule};
 
 use crate::binning::{Binner, SurfaceSize, TileGeometry};
 use crate::fine::RUN;
@@ -703,7 +703,7 @@ fn sharp_mask(
         let bins = binner.bin(&segments, TileGeometry::default(), surface);
         let mut striper = Striper::new();
         striper
-            .generate(&bins, Winding::NonZero)
+            .generate(&bins, FillRule::NonZero)
             .write_coverage(0, 0, width, height, &mut alpha);
     }
     if shadow.inset {

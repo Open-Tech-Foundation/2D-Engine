@@ -28,8 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and antialiased ones elsewhere (D-120). It used to be blurred by a third
   of a pixel. `BoxShadow::render_sigma` is zero for it, and `is_sharp` tells.
   Blurred shadows are unchanged.
-- **Breaking:** `-raster`: `Striper::generate` takes a `Winding`, which a
-  `FillRule` converts into.
 - **Breaking:** `BoxShadow::radii` is a `CornerRadii`, and `box_shape` and
   `shadow_shape` return one (D-119). `BoxShadow::new` still takes a
   `RectRadii`, or a number, but is no longer `const`. A shadow with circular

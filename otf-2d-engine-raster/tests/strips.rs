@@ -74,7 +74,7 @@ fn rasterize(
     let mut binner = Binner::new();
     let bins = binner.bin(segments, geometry, surface);
     let mut striper = Striper::new();
-    let strips = striper.generate(&bins, rule);
+    let strips = striper.generate_winding(&bins, rule.into());
     let stats = strips.stats();
     let solid_strips = strips
         .strips()

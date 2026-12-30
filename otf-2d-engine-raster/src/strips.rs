@@ -435,8 +435,27 @@ impl Striper {
     }
 
     /// Generates strips for one draw's binned segments.
-    pub fn generate<'a>(&'a mut self, bins: &TileBins<'_>, rule: impl Into<Winding>) -> Strips<'a> {
-        let rule = rule.into();
+    pub fn generate<'a>(&'a mut self, bins: &TileBins<'_>, rule: FillRule) -> Strips<'a> {
+        self.bands::<false>(bins, rule)
+    }
+
+    /// [`Striper::generate`] under any [`Winding`].
+    pub fn generate_winding<'a>(&'a mut self, bins: &TileBins<'_>, rule: Winding) -> Strips<'a> {
+        match rule {
+            Winding::NonZero => self.generate(bins, FillRule::NonZero),
+            Winding::EvenOdd => self.generate(bins, FillRule::EvenOdd),
+            Winding::Positive => self.bands::<true>(bins, FillRule::NonZero),
+        }
+    }
+
+    /// Every band's strips. `POSITIVE` is [`Winding::Positive`], and `rule`
+    /// is then not looked at: compiled apart, since a third rule to choose
+    /// from in the loops every fill runs cost them a tenth of their time.
+    fn bands<'a, const POSITIVE: bool>(
+        &'a mut self,
+        bins: &TileBins<'_>,
+        rule: FillRule,
+    ) -> Strips<'a> {
         self.strips.clear();
         self.alphas.clear();
         self.stats = StripStats::default();
@@ -462,7 +481,7 @@ impl Striper {
             }
             let rows = (surface.height - band_top).min(tile_height) as u16;
             let before = self.strips.len();
-            self.band(bins, band_tiles, band, rows, rule, tile_width, surface);
+            self.band::<POSITIVE>(bins, band_tiles, band, rows, rule, tile_width, surface);
             if self.strips.len() > before {
                 self.stats.bands += 1;
             }
@@ -478,13 +497,13 @@ impl Striper {
 
     /// Emits one band's strips.
     #[allow(clippy::too_many_arguments)]
-    fn band(
+    fn band<const POSITIVE: bool>(
         &mut self,
         bins: &TileBins<'_>,
         band_tiles: &[crate::binning::TileEntry],
         band: u32,
         rows: u16,
-        rule: Winding,
+        rule: FillRule,
         tile_width: u32,
         surface: SurfaceSize,
     ) {
@@ -520,12 +539,12 @@ impl Striper {
                 continue;
             }
 
-            self.gap(band, rows, rule, cursor, x_lo);
-            self.run(bins, run, band_top, rows, rule, x_lo, x_hi, band);
+            self.gap::<POSITIVE>(band, rows, rule, cursor, x_lo);
+            self.run::<POSITIVE>(bins, run, band_top, rows, rule, x_lo, x_hi, band);
             cursor = x_hi;
         }
 
-        self.gap(band, rows, rule, cursor, surface.width);
+        self.gap::<POSITIVE>(band, rows, rule, cursor, surface.width);
     }
 
     /// Emits a constant span for `[x0, x1)`, whose coverage is whatever the
@@ -533,7 +552,14 @@ impl Striper {
     /// accumulate — this is where a solid interior costs nothing. The sum is
     /// a whole winding number, which `rule` still decides: winding 2 is
     /// inside under non-zero and outside under even-odd.
-    fn gap(&mut self, band: u32, rows: u16, rule: Winding, x0: u32, x1: u32) {
+    fn gap<const POSITIVE: bool>(
+        &mut self,
+        band: u32,
+        rows: u16,
+        rule: FillRule,
+        x0: u32,
+        x1: u32,
+    ) {
         if x1 <= x0 {
             return;
         }
@@ -541,21 +567,21 @@ impl Striper {
         // The rule is chosen once per span, not per row: this is the path
         // every solid interior takes.
         match rule {
-            Winding::NonZero => {
-                for row in 0..rows as usize {
-                    let alpha = quantize(coverage_non_zero(self.running[row]));
-                    self.column[row] = alpha;
-                    any |= alpha != 0;
-                }
-            }
-            Winding::Positive => {
+            _ if POSITIVE => {
                 for row in 0..rows as usize {
                     let alpha = quantize(self.running[row]);
                     self.column[row] = alpha;
                     any |= alpha != 0;
                 }
             }
-            Winding::EvenOdd => {
+            FillRule::NonZero => {
+                for row in 0..rows as usize {
+                    let alpha = quantize(coverage_non_zero(self.running[row]));
+                    self.column[row] = alpha;
+                    any |= alpha != 0;
+                }
+            }
+            FillRule::EvenOdd => {
                 for row in 0..rows as usize {
                     let alpha = quantize(coverage_even_odd(self.running[row]));
                     self.column[row] = alpha;
@@ -580,13 +606,13 @@ impl Striper {
 
     /// Accumulates a run of adjacent tiles and emits its spans.
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    fn run<const POSITIVE: bool>(
         &mut self,
         bins: &TileBins<'_>,
         run: &[crate::binning::TileEntry],
         band_top: f32,
         rows: u16,
-        rule: Winding,
+        rule: FillRule,
         x_lo: u32,
         x_hi: u32,
         band: u32,
@@ -632,7 +658,7 @@ impl Striper {
             let mut any = false;
             for row in 0..rows as usize {
                 self.running[row] += self.areas[row * stride + x];
-                let alpha = to_alpha_with(self.running[row], rule);
+                let alpha = to_alpha_with::<POSITIVE>(self.running[row], rule);
                 self.column[row] = alpha;
                 any |= alpha != 0;
             }
@@ -755,13 +781,13 @@ fn coverage_even_odd(area: f32) -> f32 {
 }
 
 #[inline]
-fn to_alpha_with(area: f32, rule: Winding) -> u8 {
+fn to_alpha_with<const POSITIVE: bool>(area: f32, rule: FillRule) -> u8 {
     let coverage = match rule {
-        Winding::NonZero => coverage_non_zero(area),
-        Winding::EvenOdd => coverage_even_odd(area),
         // `quantize` takes less than none for none, and more than all for
         // all.
-        Winding::Positive => area,
+        _ if POSITIVE => area,
+        FillRule::NonZero => coverage_non_zero(area),
+        FillRule::EvenOdd => coverage_even_odd(area),
     };
     quantize(coverage)
 }
