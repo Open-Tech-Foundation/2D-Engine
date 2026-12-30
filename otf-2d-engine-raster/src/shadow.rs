@@ -25,6 +25,8 @@ use alloc::vec::Vec;
 use otf_2d_engine_geom::{Affine, Point, Rect, RectRadii};
 use otf_2d_engine_scene::BoxShadow;
 
+use crate::fine::RUN;
+
 /// How far a slice's weight reaches either side of the point, in standard
 /// deviations. Beyond six the Gaussian's mass is below 10⁻⁹.
 const REACH: f64 = 6.0;
@@ -176,9 +178,22 @@ impl ShadowShape {
 
     #[inline]
     fn finish(&self, inside: f64) -> f64 {
-        let density = if self.inset { 1.0 - inside } else { inside };
-        density.clamp(0.0, 1.0)
+        density_from(inside, self.inset)
     }
+
+    /// Whether the shadow falls inside its box.
+    #[inline]
+    pub(crate) fn is_inset(&self) -> bool {
+        self.inset
+    }
+}
+
+/// The density where `inside` of the blurred shape is: that much for an outer
+/// shadow, and for an inset one, whose shape is a hole, the rest.
+#[inline(always)]
+pub(crate) fn density_from(inside: f64, inset: bool) -> f64 {
+    let density = if inset { 1.0 - inside } else { inside };
+    density.clamp(0.0, 1.0)
 }
 
 /// A shadow's two factors tabulated over a block of pixels, for a draw
@@ -189,6 +204,7 @@ impl ShadowShape {
 /// shadow needs a larger table than any before it (I-9).
 #[derive(Debug, Default)]
 pub struct ShadowTables {
+    /// Slice by slice, each slice's blur at every column.
     columns: Vec<f32>,
     rows: Vec<f32>,
     /// Per row, the slices whose weight there is not zero.
@@ -219,33 +235,62 @@ pub(crate) struct ShadowGrid<'a> {
 }
 
 impl ShadowGrid<'_> {
+    /// The slice-weighted sums at the pixels from `(x, y)` rightwards, one
+    /// for each of `sums`, or false when one of them is outside the block.
+    #[inline(always)]
+    pub(crate) fn inside(&self, x: u32, y: u32, sums: &mut [f32]) -> bool {
+        let (Some(column), Some(row)) = (x.checked_sub(self.x0), y.checked_sub(self.y0)) else {
+            return false;
+        };
+        let (column, row) = (column as usize, row as usize);
+        if column + sums.len() > self.width as usize || row >= self.height as usize {
+            return false;
+        }
+        let (start, end) = self.spans[row];
+        let (start, end) = (start as usize, end as usize);
+        let weights = &self.rows[row * self.slices..][start..end];
+        // The blur of the `at`th of the row's slices at each of the pixels.
+        let blurs = |at: usize| {
+            let line = (start + at) * self.width as usize + column;
+            &self.columns[line..line + sums.len()]
+        };
+        // Eight sums, then the slices left over, in this order whatever the
+        // run: every render of a pixel adds the same terms the same way.
+        let (wide, rest) = weights.as_chunks::<8>();
+        let mut at = 0;
+        let mut total = [0.0f32; RUN];
+        let total = &mut total[..sums.len()];
+        if !wide.is_empty() {
+            for lane in 0..8 {
+                let mut partial = [0.0f32; RUN];
+                let partial = &mut partial[..total.len()];
+                for (block, weights) in wide.iter().enumerate() {
+                    let weight = weights[lane];
+                    for (sum, blur) in partial.iter_mut().zip(blurs(block * 8 + lane)) {
+                        *sum += weight * blur;
+                    }
+                }
+                for (sum, partial) in total.iter_mut().zip(&*partial) {
+                    *sum += partial;
+                }
+            }
+            at = wide.len() * 8;
+        }
+        for (i, weight) in rest.iter().enumerate() {
+            for (sum, blur) in total.iter_mut().zip(blurs(at + i)) {
+                *sum += weight * blur;
+            }
+        }
+        sums.copy_from_slice(total);
+        true
+    }
+
     /// The slice-weighted sum at pixel `(x, y)`, or `None` outside the
     /// block.
     #[inline]
     pub(crate) fn inside_at(&self, x: u32, y: u32) -> Option<f64> {
-        let (column, row) = (x.checked_sub(self.x0)?, y.checked_sub(self.y0)?);
-        if column >= self.width || row >= self.height {
-            return None;
-        }
-        let (start, end) = self.spans[row as usize];
-        let (start, end) = (start as usize, end as usize);
-        let weights = &self.rows[row as usize * self.slices..][start..end];
-        let blurs = &self.columns[column as usize * self.slices..][start..end];
-        // Eight sums, in a fixed order, so the loop vectorizes and every
-        // render of this pixel adds the same terms the same way.
-        let mut lanes = [0.0f32; 8];
-        let (wide, rest) = weights.as_chunks::<8>();
-        for (w, b) in wide.iter().zip(blurs.as_chunks::<8>().0) {
-            for lane in 0..8 {
-                lanes[lane] += w[lane] * b[lane];
-            }
-        }
-        let tail = &blurs[wide.len() * 8..];
-        let mut sum = lanes.iter().sum::<f32>();
-        for (w, b) in rest.iter().zip(tail) {
-            sum += w * b;
-        }
-        Some(f64::from(sum))
+        let mut sum = [0.0f32];
+        self.inside(x, y, &mut sum).then(|| f64::from(sum[0]))
     }
 }
 
@@ -275,10 +320,9 @@ impl ShadowShape {
         tables.spans.clear();
         tables.spans.resize(height as usize, (0, 0));
 
-        for column in 0..width {
-            let x = ((x0 + column) as f64 + 0.5 - e) / a;
-            let out = &mut tables.columns[column as usize * slices..][..slices];
-            for (s, cell) in out.iter_mut().enumerate() {
+        for (s, line) in tables.columns.chunks_exact_mut(width as usize).enumerate() {
+            for (column, cell) in line.iter_mut().enumerate() {
+                let x = ((x0 + column as u32) as f64 + 0.5 - e) / a;
                 *cell = self.row(s, x) as f32;
             }
         }
@@ -439,15 +483,20 @@ pub fn shadow_mask(shadow: &BoxShadow, scale: f64, max_pixels: usize) -> Option<
     let grid = shape.grid(to_mask, (0, 0, width, height), &mut tables);
     let inverse = to_mask.inverse()?;
     let mut alpha = Vec::with_capacity(width as usize * height as usize);
+    let mut sums = [0.0f32; RUN];
     for row in 0..height {
-        for column in 0..width {
-            let density = match grid.and_then(|grid| grid.inside_at(column, row)) {
-                Some(inside) => shape.density_from(inside),
-                None => shape.density(
-                    inverse.transform_point(Point::new(column as f64 + 0.5, row as f64 + 0.5)),
-                ),
-            };
-            alpha.push((density * 255.0 + 0.5) as u8);
+        for column in (0..width).step_by(RUN) {
+            let sums = &mut sums[..RUN.min((width - column) as usize)];
+            let tabled = grid.is_some_and(|grid| grid.inside(column, row, sums));
+            alpha.extend(sums.iter().zip(column..).map(|(&sum, column)| {
+                let density = if tabled {
+                    shape.density_from(f64::from(sum))
+                } else {
+                    let centre = Point::new(column as f64 + 0.5, row as f64 + 0.5);
+                    shape.density(inverse.transform_point(centre))
+                };
+                (density * 255.0 + 0.5) as u8
+            }));
         }
     }
     Some(ShadowMask {
@@ -649,6 +698,19 @@ mod tests {
                     }
                 }
                 assert!(grid.inside_at(160, 0).is_none());
+                // A run of pixels sums exactly what each of them does, and
+                // one that leaves the block sums nothing.
+                let mut run = [0.0; RUN];
+                for len in 1..=RUN {
+                    let (x, y) = (len as u32, len as u32 % 110);
+                    assert!(grid.inside(x, y, &mut run[..len]));
+                    for (i, &sum) in run[..len].iter().enumerate() {
+                        let one = grid.inside_at(x + i as u32, y);
+                        assert_eq!(Some(f64::from(sum)), one, "({x}, {y}) + {i}");
+                    }
+                }
+                assert!(!grid.inside(100, 0, &mut run));
+                assert!(!grid.inside(0, 110, &mut run[..1]));
             }
             let rotated = Affine::rotate(0.3);
             let shape = ShadowShape::new(&shadow, 3.5);

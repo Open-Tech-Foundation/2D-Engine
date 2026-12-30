@@ -313,7 +313,7 @@ impl CpuBackend {
                                 simd,
                             );
                         }
-                        stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                        stats.alpha_pixels += layers.close_layer(target, &self.tables, simd);
                         stats.layers_composited += 1;
                         self.mask_clip = None;
                     }
@@ -373,7 +373,7 @@ impl CpuBackend {
                             );
                             let only = core::slice::from_ref(draw);
                             self.draw_shape(resolved, only, &mut layers, params, simd);
-                            stats.alpha_pixels += layers.close_layer(target, &self.tables);
+                            stats.alpha_pixels += layers.close_layer(target, &self.tables, simd);
                         }
                         Some(open) => {
                             let mut buffer = open.target(&mut layers.buffers);
@@ -448,7 +448,7 @@ impl CpuBackend {
                 ResolvedKind::EndLayer { layer } => {
                     if open.layer == layer && open.shown.is_some() {
                         self.cast_layer_shadows(resolved, layers, params, &mut stats);
-                        layers.close_plain(&self.tables);
+                        layers.close_plain(&self.tables, simd);
                     }
                 }
                 _ => {
@@ -1818,7 +1818,7 @@ impl LayerStack {
 
     /// Closes the innermost layer onto the one around it, source-over at
     /// full opacity.
-    fn close_plain(&mut self, tables: &FineTables) {
+    fn close_plain(&mut self, tables: &FineTables, simd: Simd) {
         let Some(child) = self.open.pop() else {
             return;
         };
@@ -1836,7 +1836,7 @@ impl LayerStack {
         if child.format.is_float() {
             composite_layer_f32(&mut onto, x, y, pixels, width, height, 1.0);
         } else {
-            composite_layer(&mut onto, x, y, pixels, width, height, 1.0, tables);
+            composite_layer(&mut onto, x, y, pixels, width, height, 1.0, tables, simd);
         }
     }
 
@@ -1913,7 +1913,12 @@ impl LayerStack {
 
     /// Closes the innermost layer, compositing it onto its parent's buffer
     /// or onto `target`. Returns the pixels blended.
-    fn close_layer(&mut self, target: &mut TargetMut<'_>, tables: &FineTables) -> usize {
+    fn close_layer(
+        &mut self,
+        target: &mut TargetMut<'_>,
+        tables: &FineTables,
+        simd: Simd,
+    ) -> usize {
         let Some(child) = self.open.pop() else {
             return 0;
         };
@@ -1924,7 +1929,7 @@ impl LayerStack {
             if onto.format().is_float() {
                 composite_layer_f32(onto, x, y, pixels, width, height, child.alpha)
             } else {
-                composite_layer(onto, x, y, pixels, width, height, child.alpha, tables)
+                composite_layer(onto, x, y, pixels, width, height, child.alpha, tables, simd)
             }
         };
         let knocks_out = self.open.last().is_some_and(|parent| parent.knockout);

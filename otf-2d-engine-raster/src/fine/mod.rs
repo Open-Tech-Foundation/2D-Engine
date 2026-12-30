@@ -57,7 +57,8 @@ use crate::mask::CoverageMask;
 use crate::pixels::{PixelFormat, TargetMut, quantize};
 use crate::strips::{StripKind, Strips};
 use crate::threads::{SerialPool, ThreadPool};
-use run::{Levels, Painted, RUN, blend_run};
+pub(crate) use run::RUN;
+use run::{Levels, Painted, blend_run, layer_run, shadow_run};
 
 /// Rounding constant for the fixed-point shift.
 pub(crate) const LINEAR_HALF: u32 = LINEAR_SCALE / 2;
@@ -195,6 +196,40 @@ impl PixelSource for ShadowPaint<'_> {
         let levels = self.levels.map(|level| scale(level, factor));
         (levels[3] != 0).then_some(levels)
     }
+
+    #[inline]
+    fn run(
+        &self,
+        (x, y): (u32, u32),
+        pixels: &mut [[u8; 4]],
+        _full: bool,
+        levels: &mut Levels,
+        tables: &FineTables,
+        simd: Simd,
+    ) -> Painted {
+        let tabled = self.grid.and_then(|grid| {
+            let inset = self.shape.is_inset();
+            shadow_run(
+                &grid,
+                inset,
+                self.levels,
+                (x, y),
+                pixels.len(),
+                levels,
+                simd,
+            )
+        });
+        match tabled {
+            Some(true) => Painted::Levels,
+            Some(false) => Painted::Nothing,
+            None => {
+                for at in 0..pixels.len() {
+                    levels.set(at, self.levels_at(x + at as u32, y, tables));
+                }
+                Painted::Levels
+            }
+        }
+    }
 }
 
 /// Composites a box shadow through `strips` into `target`, under `mask`
@@ -327,8 +362,7 @@ pub fn render_pattern(
 /// shows (its own pixels, unless it has an origin); whatever falls outside
 /// `target` is dropped. Each pixel is decoded to premultiplied linear
 /// levels, scaled by `alpha` and blended source-over — the same blend every
-/// draw ends in. One implementation for every kernel choice, so I-5 holds by
-/// construction. Returns the pixels blended.
+/// draw ends in, in the same runs (D-116). Returns the pixels blended.
 #[allow(clippy::too_many_arguments)]
 pub fn composite_layer(
     target: &mut TargetMut<'_>,
@@ -339,7 +373,10 @@ pub fn composite_layer(
     height: u32,
     alpha: f32,
     tables: &FineTables,
+    simd: Simd,
 ) -> usize {
+    let simd = simd.resolve();
+    let mut levels = Levels::new();
     let alpha = quantize(alpha);
     if alpha == 0 {
         return 0;
@@ -364,28 +401,25 @@ pub fn composite_layer(
         ) else {
             continue;
         };
-        let pairs = source
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(destination.as_chunks_mut::<4>().0);
-        for (source, pixel) in pairs {
-            if source[3] == 0 && source[..3] == [0, 0, 0] {
+        let runs = source.as_chunks::<4>().0.chunks(RUN);
+        for (source, pixels) in runs.zip(destination.as_chunks_mut::<4>().0.chunks_mut(RUN)) {
+            let count = |of: fn([u8; 4]) -> bool| {
+                source
+                    .iter()
+                    .fold(0, |sum, &pixel| sum + usize::from(of(pixel)))
+            };
+            // Transparent pixels are left as they are, which is what
+            // blending them would do.
+            let shown = count(|pixel| pixel != [0; 4]);
+            if shown == 0 {
                 continue;
             }
-            let mut levels = [
-                tables.decode(source[0]),
-                tables.decode(source[1]),
-                tables.decode(source[2]),
-                tables.decode_alpha(source[3]),
-            ];
-            if alpha < LINEAR_SCALE {
-                for level in &mut levels {
-                    *level = scale(*level, alpha);
-                }
+            blended += shown;
+            if alpha == LINEAR_SCALE && count(|pixel| pixel[3] == 255) == source.len() {
+                pixels.copy_from_slice(source);
+                continue;
             }
-            blend_levels(pixel, &levels, tables, LINEAR_SCALE);
-            blended += 1;
+            layer_run(pixels, source, alpha, &mut levels, tables, simd);
         }
     }
     blended
@@ -440,6 +474,27 @@ impl PixelSource for SolidPaint {
     #[inline]
     fn levels_at(&self, _: u32, _: u32, _: &FineTables) -> Option<[u32; 4]> {
         (self.levels[3] != 0).then_some(self.levels)
+    }
+
+    #[inline]
+    fn run(
+        &self,
+        _: (u32, u32),
+        pixels: &mut [[u8; 4]],
+        full: bool,
+        levels: &mut Levels,
+        _: &FineTables,
+        _: Simd,
+    ) -> Painted {
+        if self.levels[3] == 0 {
+            return Painted::Nothing;
+        }
+        if full && self.opaque {
+            pixels.fill(self.bytes);
+            return Painted::Stored;
+        }
+        levels.fill(pixels.len(), self.levels);
+        Painted::Levels
     }
 }
 

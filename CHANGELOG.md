@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged (D-116). They are worked out and blended in runs of pixels, with
   AVX2 where the CPU has it. Images, patterns and masked fills blend the same
   way.
+- Inset and outer box shadows, layers with opacity and fills under a rounded
+  clip draw several times faster in the 8-bit pipeline, with every pixel
+  unchanged (D-117).
+- **Breaking:** `-raster`: `composite_layer` takes the `Simd` to use.
 
 ## [0.7.0] - 2026-12-29
 

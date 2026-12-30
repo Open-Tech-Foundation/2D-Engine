@@ -187,16 +187,21 @@ impl<'a> Strips<'a> {
                     continue;
                 }
                 let line = (py - y) as usize * width as usize;
-                for px in first..last {
-                    let alpha = match strip.kind {
-                        StripKind::Uniform { .. } => alphas.get(row as usize),
-                        StripKind::Alpha { .. } => alphas
-                            .get(row as usize * strip.width as usize + (px - strip.x) as usize),
-                    };
-                    if let (Some(&alpha), Some(slot)) =
-                        (alpha, out.get_mut(line + (px - x) as usize))
-                    {
-                        *slot = alpha;
+                let span = line + (first - x) as usize..line + (last - x) as usize;
+                let Some(out) = out.get_mut(span) else {
+                    continue;
+                };
+                match strip.kind {
+                    StripKind::Uniform { .. } => {
+                        if let Some(&alpha) = alphas.get(row as usize) {
+                            out.fill(alpha);
+                        }
+                    }
+                    StripKind::Alpha { .. } => {
+                        let from = row as usize * strip.width as usize + (first - strip.x) as usize;
+                        if let Some(alphas) = alphas.get(from..from + out.len()) {
+                            out.copy_from_slice(alphas);
+                        }
                     }
                 }
             }

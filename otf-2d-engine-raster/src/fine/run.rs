@@ -27,6 +27,7 @@ use otf_2d_engine_color::BlendSpace;
 
 use super::tables::byte_level;
 use super::{FineTables, LINEAR_HALF, LINEAR_SCALE, LINEAR_SHIFT, Simd, scale};
+use crate::shadow::{ShadowGrid, density_from};
 
 /// The most pixels in a run.
 pub(crate) const RUN: usize = 64;
@@ -68,6 +69,144 @@ pub(crate) enum Painted {
     Stored,
     /// The levels are filled in, to be blended.
     Levels,
+}
+
+/// Source-over of a run of stored pixels, each scaled by `alpha`: one row of a
+/// finished layer on its way down. `levels` is room to work in.
+#[inline]
+pub(crate) fn layer_run(
+    pixels: &mut [[u8; 4]],
+    layer: &[[u8; 4]],
+    alpha: u32,
+    levels: &mut Levels,
+    tables: &FineTables,
+    simd: Simd,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if simd == Simd::Avx2 {
+        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
+        unsafe { composite_avx2(pixels, layer, alpha, levels, tables) };
+        return;
+    }
+    let _ = simd;
+    composite(pixels, layer, alpha, levels, tables);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn composite_avx2(
+    pixels: &mut [[u8; 4]],
+    layer: &[[u8; 4]],
+    alpha: u32,
+    levels: &mut Levels,
+    tables: &FineTables,
+) {
+    composite(pixels, layer, alpha, levels, tables);
+}
+
+#[inline(always)]
+fn composite(
+    pixels: &mut [[u8; 4]],
+    layer: &[[u8; 4]],
+    alpha: u32,
+    levels: &mut Levels,
+    tables: &FineTables,
+) {
+    let len = pixels.len().min(RUN);
+    let layer = &layer[..len];
+    if tables.space() == BlendSpace::Srgb {
+        over_srgb(&mut pixels[..len], |i| {
+            let over = u32::from_le_bytes(layer[i]);
+            [0, 8, 16, 24].map(|shift| scale(byte_level((over >> shift) & 0xff), alpha))
+        });
+        return;
+    }
+    for (slot, out) in levels.0.iter_mut().enumerate() {
+        for (level, pixel) in out[..len].iter_mut().zip(layer) {
+            *level = if slot < 3 {
+                tables.decode(pixel[slot])
+            } else {
+                tables.decode_alpha(pixel[3])
+            };
+        }
+        for level in &mut out[..len] {
+            *level = scale(*level, alpha);
+        }
+    }
+    blend_linear(pixels, levels, &[255; RUN][..len], tables);
+}
+
+/// Fills `levels` with a shadow's `color` (D-99) over the `len` pixels from
+/// `(x, y)`: false when there is no shadow in the run, `None` when the run is
+/// not all inside `grid`.
+#[inline]
+pub(crate) fn shadow_run(
+    grid: &ShadowGrid<'_>,
+    inset: bool,
+    color: [u32; 4],
+    (x, y): (u32, u32),
+    len: usize,
+    levels: &mut Levels,
+    simd: Simd,
+) -> Option<bool> {
+    #[cfg(target_arch = "x86_64")]
+    if simd == Simd::Avx2 {
+        // SAFETY: `resolve` only yields `Avx2` when the CPU reports it.
+        return unsafe { shadow_avx2(grid, inset, color, (x, y), len, levels) };
+    }
+    let _ = simd;
+    shadow(grid, inset, color, (x, y), len, levels)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn shadow_avx2(
+    grid: &ShadowGrid<'_>,
+    inset: bool,
+    color: [u32; 4],
+    at: (u32, u32),
+    len: usize,
+    levels: &mut Levels,
+) -> Option<bool> {
+    shadow(grid, inset, color, at, len, levels)
+}
+
+#[inline(always)]
+fn shadow(
+    grid: &ShadowGrid<'_>,
+    inset: bool,
+    color: [u32; 4],
+    (x, y): (u32, u32),
+    len: usize,
+    levels: &mut Levels,
+) -> Option<bool> {
+    let mut sums = [0.0f32; RUN];
+    let sums = &mut sums[..len];
+    if !grid.inside(x, y, sums) {
+        return None;
+    }
+    let mut factors = [0u32; RUN];
+    let factors = &mut factors[..len];
+    for (factor, &sum) in factors.iter_mut().zip(&*sums) {
+        let density = density_from(f64::from(sum), inset) as f32;
+        *factor = whole(density * LINEAR_SCALE as f32 + 0.5);
+    }
+    if factors.iter().fold(0, |any, &factor| any | factor) == 0 {
+        return Some(false);
+    }
+    let [colors @ .., alphas] = &mut levels.0;
+    let alphas = &mut alphas[..len];
+    for (alpha, &factor) in alphas.iter_mut().zip(&*factors) {
+        *alpha = scale(color[3], factor);
+    }
+    for (out, color) in colors.iter_mut().zip(color) {
+        for i in 0..len {
+            // Nothing is painted where the alpha rounds to nothing, even in a
+            // colour beyond sRGB, whose levels may be above its alpha.
+            out[i] = scale(color, factors[i]) * u32::from(alphas[i] != 0);
+        }
+    }
+    Some(true)
 }
 
 /// `value`, from 0 up to 2²³, without its fraction: what `as u32` gives.
@@ -116,28 +255,33 @@ fn blend(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8], tables: &Fine
     }
 }
 
-/// In an sRGB scene a level is proportional to its byte, so both conversions
-/// are arithmetic and no table is read.
 #[inline(always)]
 fn blend_srgb(pixels: &mut [[u8; 4]], levels: &Levels, coverage: &[u8]) {
     let len = pixels.len().min(RUN);
     let [l0, l1, l2, l3] = &levels.0;
     let (l0, l1, l2, l3) = (&l0[..len], &l1[..len], &l2[..len], &l3[..len]);
-    let (pixels, coverage) = (&mut pixels[..len], &coverage[..len]);
-    for i in 0..len {
+    let coverage = &coverage[..len];
+    over_srgb(&mut pixels[..len], |i| {
         let coverage = byte_level(u32::from(coverage[i]));
-        let under = u32::from_le_bytes(pixels[i]);
-        let alpha = scale(l3[i], coverage);
+        [l0[i], l1[i], l2[i], l3[i]].map(|level| scale(level, coverage))
+    });
+}
+
+/// Source-over of the levels `source` gives each pixel. In an sRGB scene a
+/// level is proportional to its byte, so both conversions are arithmetic and
+/// no table is read.
+#[inline(always)]
+fn over_srgb(pixels: &mut [[u8; 4]], source: impl Fn(usize) -> [u32; 4]) {
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        let under = u32::from_le_bytes(*pixel);
+        let [c0, c1, c2, alpha] = source(i);
         let rest = LINEAR_SCALE - alpha;
         let channel = |level: u32, shift: u32| {
             let beneath = scale(byte_level((under >> shift) & 0xff), rest);
             byte_of((level + beneath).min(LINEAR_SCALE)) << shift
         };
-        let over = channel(scale(l0[i], coverage), 0)
-            | channel(scale(l1[i], coverage), 8)
-            | channel(scale(l2[i], coverage), 16)
-            | channel(alpha, 24);
-        pixels[i] = over.to_le_bytes();
+        let over = channel(c0, 0) | channel(c1, 8) | channel(c2, 16) | channel(alpha, 24);
+        *pixel = over.to_le_bytes();
     }
 }
 
@@ -260,6 +404,44 @@ mod tests {
                         blend_levels(&mut expected[i], &levels, &tables, coverage);
                     }
                     blend_run(&mut pixels[..len], &levels, &coverage, &tables, simd);
+                    assert_eq!(pixels, expected, "{space:?} {simd:?}, {len} pixels");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_layers_run_composites_as_its_pixels_do_one_by_one() {
+        for space in [BlendSpace::LinearLight, BlendSpace::Srgb] {
+            let tables = FineTables::for_space(space);
+            for simd in kernels() {
+                for round in 0..2048u32 {
+                    let len = round as usize % RUN + 1;
+                    let mix = |i: usize, salt: u32| {
+                        (i as u32 + round * 64 + salt).wrapping_mul(2_654_435_761) >> 7
+                    };
+                    let alpha = mix(0, 1) % (LINEAR_SCALE + 1);
+                    // Any bytes at all: a layer's colour may be above its
+                    // alpha where a blend mode left it.
+                    let layer: [[u8; 4]; RUN] =
+                        core::array::from_fn(|i| (mix(i, 2) << 7 ^ mix(i, 3)).to_le_bytes());
+                    let mut pixels: [[u8; 4]; RUN] =
+                        core::array::from_fn(|i| (mix(i, 4) << 7 ^ mix(i, 5)).to_le_bytes());
+                    let mut expected = pixels;
+                    for i in 0..len {
+                        let [r, g, b, a] = layer[i];
+                        let levels = [
+                            tables.decode(r),
+                            tables.decode(g),
+                            tables.decode(b),
+                            tables.decode_alpha(a),
+                        ]
+                        .map(|level| scale(level, alpha));
+                        blend_levels(&mut expected[i], &levels, &tables, LINEAR_SCALE);
+                    }
+                    let mut levels = Levels::new();
+                    let run = &mut pixels[..len];
+                    layer_run(run, &layer[..len], alpha, &mut levels, &tables, simd);
                     assert_eq!(pixels, expected, "{space:?} {simd:?}, {len} pixels");
                 }
             }
