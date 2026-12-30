@@ -319,6 +319,29 @@ fn invisible_text_changes_nothing_and_needs_no_font() {
     );
 }
 
+/// What a run says of its letter spacing (D-121) is for a vector writer: the
+/// positions decide the pixels, and the SVG writer writes those.
+#[test]
+fn letter_spacing_is_recorded_and_draws_nothing() {
+    let spaced = |spacing| {
+        scene(|sb| {
+            draw(sb, TextRenderMode::FillStroke, |run| {
+                run.letter_spacing = spacing;
+            });
+        })
+    };
+    let lent = svg_round_trip::Lent {
+        fonts: Some(font()),
+        ..Default::default()
+    };
+    let svg = |scene: &Scene| svg_round_trip::write(scene, WIDTH, HEIGHT, &lent).expect("svg");
+    let (plain, plain_svg) = (render(&spaced(None)), svg(&spaced(None)));
+    for spacing in [Some(0.0), Some(3.0), Some(-1.5)] {
+        assert_eq!(render(&spaced(spacing)), plain, "{spacing:?}");
+        assert_eq!(svg(&spaced(spacing)), plain_svg, "{spacing:?}");
+    }
+}
+
 /// A clip to nothing (a space, or glyphs off the page) hides everything.
 #[test]
 fn a_clip_to_text_without_ink_hides_what_follows() {

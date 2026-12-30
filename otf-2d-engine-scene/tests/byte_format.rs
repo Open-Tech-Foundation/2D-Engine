@@ -139,6 +139,7 @@ fn every_buffer() -> Scene {
         // Text that strokes and clips, and what it clips (D-106).
         sb.draw_text_run(&TextRun {
             transform: Affine::scale(1.5),
+            letter_spacing: Some(0.9),
             mode: TextRenderMode::StrokeClip,
             stroke: Some((&StrokeStyle::new(0.75), &Paint::hex(0x10203040))),
             ..TextRun::new(
@@ -275,7 +276,8 @@ fn bytes_match_the_recorded_fixture() {
 }
 
 /// Stored bytes are a cache, never migrated: a scene kept by 0.7.0, whose
-/// box shadows had one radius a corner, is refused by its version, before
+/// box shadows had one radius a corner and whose text had no letter spacing,
+/// is refused by its version, before
 /// any record is read, and its producer encodes it again.
 #[test]
 fn a_scene_stored_by_an_older_release_is_refused() {

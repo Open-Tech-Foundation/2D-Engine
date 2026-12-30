@@ -628,6 +628,12 @@ pub struct TextRun<'a> {
     pub options: GlyphOptions,
     /// What the run was shaped from (D-63).
     pub text: Option<SourceText<'a>>,
+    /// The letter spacing the glyphs' positions already hold (D-121), in the
+    /// run's space: what was added after each cluster beyond its advance and
+    /// kerning, as CSS `letter-spacing`, less than zero to tighten. It moves
+    /// nothing; a vector writer reads it to tell spacing from kerning.
+    /// `Some(0.0)` says there is none, and `None` that it is not known.
+    pub letter_spacing: Option<f32>,
     pub draw: DrawOptions,
     pub mode: TextRenderMode,
     /// How the outlines are stroked, in the run's space, and with what:
@@ -647,6 +653,7 @@ impl<'a> TextRun<'a> {
             glyphs,
             options: GlyphOptions::default(),
             text: None,
+            letter_spacing: None,
             draw: DrawOptions::default(),
             mode: TextRenderMode::Fill,
             stroke: None,

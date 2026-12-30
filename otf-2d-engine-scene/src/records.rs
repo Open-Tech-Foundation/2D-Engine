@@ -320,7 +320,7 @@ pub const JOIN_MITER: u32 = 0;
 pub const JOIN_ROUND: u32 = 1;
 pub const JOIN_BEVEL: u32 = 2;
 
-/// One glyph run. 64 bytes.
+/// One glyph run. 72 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct GlyphRunDesc {
@@ -353,6 +353,12 @@ pub struct GlyphRunDesc {
     pub stroke: u32,
     /// `PaintRef` the stroke is painted with, else `NO_REF`.
     pub stroke_paint: u32,
+    /// The letter spacing already in the glyphs' positions (D-121), in the
+    /// run's units. Never read by the raster path.
+    pub letter_spacing: f32,
+    /// `1` when the producer gave the letter spacing; `0` when it did not,
+    /// and `letter_spacing` is then zero.
+    pub letter_spacing_known: u32,
 }
 
 /// One glyph run a text clip is made of (D-106). 8 bytes.
@@ -537,7 +543,7 @@ mod tests {
         assert_eq!(size_of::<PrintColorDesc>(), 36);
         assert_eq!(size_of::<RunRec>(), 8);
         assert_eq!(size_of::<StrokeDesc>(), 32);
-        assert_eq!(size_of::<GlyphRunDesc>(), 64);
+        assert_eq!(size_of::<GlyphRunDesc>(), 72);
         assert_eq!(size_of::<ClipRunDesc>(), 8);
         assert_eq!(size_of::<GlyphRec>(), 12);
         assert_eq!(size_of::<LayerDesc>(), 44);

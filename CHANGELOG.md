@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wide box casts an elliptical shadow: outer, inset, blurred and spread, in
   the renderer, the SVG writer and `shadow_mask`. `CornerRadii` in `-geom` is
   a width and a height for each corner.
+- A glyph run records its letter spacing (D-121), so a vector writer can tell
+  it from kerning without shaping the text again: `TextRun::letter_spacing`,
+  read with `GlyphRunView::letter_spacing`. `None` means the producer did not
+  say. Glyph positions already hold it, and nothing draws differently.
 
 ### Changed
 
@@ -30,12 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `shadow_shape` return one (D-119). `BoxShadow::new` still takes a
   `RectRadii`, or a number, but is no longer `const`. A shadow with circular
   corners draws as before.
-- **Breaking:** the stored scene format is version 9, since a box shadow's
-  record holds eight radii. `Scene::from_bytes` refuses older bytes with
-  `UnsupportedVersion`; encode the scene again.
+- **Breaking:** the stored scene format is version 10, since a box shadow's
+  record holds eight radii (D-119) and a glyph run's its letter spacing
+  (D-121). `Scene::from_bytes` refuses older bytes with `UnsupportedVersion`;
+  encode the scene again.
+- **Breaking:** `TextRun` and `GlyphRunDesc` have fields for letter spacing. A
+  `TextRun` made with `..TextRun::new(…)` needs no change.
 - **Breaking:** `Paint`, `PaintKind` and `Fill` have a conic variant, so a
   `match` on one of them needs another arm.
-
 - Gradients draw several times faster in the 8-bit pipeline, with every pixel
   unchanged (D-116). They are worked out and blended in runs of pixels, with
   AVX2 where the CPU has it. Images, patterns and masked fills blend the same

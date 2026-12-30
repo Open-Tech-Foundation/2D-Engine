@@ -106,6 +106,7 @@ fn rebuild_item(resolved: &ResolvedScene<'_>, sb: &mut SceneBuilder<'_>, item: D
                 transform,
                 options: glyph_options,
                 text: run.text(),
+                letter_spacing: run.letter_spacing(),
                 draw: options(overprint),
                 mode: run.mode(),
                 stroke: stroke.as_ref().map(|(style, paint)| (style, paint)),

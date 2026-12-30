@@ -73,6 +73,8 @@ enum Op {
         /// Source text and cluster offsets, often deliberately wrong: offsets
         /// past the end, inside a multi-byte character, the wrong count.
         text: Option<(String, Vec<u32>)>,
+        /// Sometimes not finite.
+        letter_spacing: Option<f32>,
         /// A text render mode (D-106), and a stroke that may not go with it.
         mode: u32,
         stroke: Option<(StrokeSpec, PaintSpec)>,
@@ -303,6 +305,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
             glyphs,
             variations,
             text,
+            letter_spacing,
             mode,
             stroke: outline,
         } => {
@@ -320,6 +323,7 @@ fn run(sb: &mut SceneBuilder<'_>, op: &Op) {
                 text: text
                     .as_ref()
                     .map(|(text, clusters)| SourceText::with_clusters(text, clusters)),
+                letter_spacing: *letter_spacing,
                 mode,
                 stroke: outline.as_ref().map(|(style, paint)| (style, paint)),
                 ..TextRun::new(FontRef::new(0), *size, &Paint::hex(0xffffffff), &glyphs)
@@ -545,15 +549,21 @@ fn arb_op() -> impl Strategy<Value = Op> {
                 "[a-zதமிழ்हिंदीعربي]{0,8}",
                 prop::collection::vec(0u32..24, 0..6)
             )),
+            prop_oneof![
+                Just(None),
+                (-4.0f32..4.0).prop_map(Some),
+                arb_f32().prop_map(Some)
+            ],
             0u32..8,
             prop::option::of((arb_stroke(), arb_paint()))
         )
             .prop_map(
-                |(size, glyphs, variations, text, mode, stroke)| Op::Glyphs {
+                |(size, glyphs, variations, text, letter_spacing, mode, stroke)| Op::Glyphs {
                     size,
                     glyphs,
                     variations,
                     text,
+                    letter_spacing,
                     mode,
                     stroke
                 }
@@ -564,6 +574,7 @@ fn arb_op() -> impl Strategy<Value = Op> {
             glyphs: vec![(1, 0.0, 0.0)],
             variations: 0,
             text: None,
+            letter_spacing: Some(width),
             mode,
             stroke: TextRenderMode::from_u32(mode)
                 .is_some_and(TextRenderMode::strokes)

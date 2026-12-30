@@ -758,6 +758,15 @@ pub struct SourceText<'t> {
 
 This does not loosen §6's boundary. The engine never shapes, measures or reads the text; it stores it and hands it back through the vector interface. A run with and without source text rasterizes byte-identically.
 
+### Letter spacing
+
+A run also records the letter spacing in its positions (D-121): `TextRun::letter_spacing`, read back with `GlyphRunView::letter_spacing`.
+
+- It is what was added after each cluster beyond its advance and kerning, in the run's space, as CSS `letter-spacing`. Less than zero tightens.
+- The positions already hold it. It moves nothing, and a run rasterizes the same whatever it says.
+- `Some(0.0)` says there is none. `None`, the default, says the producer did not tell, and a reader that needs to know has to work it out.
+- Space added by justification or word spacing is not letter spacing, and is not in it.
+
 ### Why this boundary
 
 Three reasons, in order of importance:

@@ -1297,8 +1297,18 @@ impl Scene {
             mode: TextRenderMode::Fill as u32,
             stroke: NO_REF,
             stroke_paint: NO_REF,
+            letter_spacing: 0.0,
+            letter_spacing_known: 0,
         });
         GlyphRunRef::new((self.glyph_runs.len() - 1) as u32)
+    }
+
+    /// Records the letter spacing in `run`'s positions (D-121).
+    pub(crate) fn set_run_letter_spacing(&mut self, run: GlyphRunRef, spacing: Option<f32>) {
+        if let Some(desc) = self.glyph_runs.get_mut(run.index() as usize) {
+            desc.letter_spacing = spacing.unwrap_or(0.0);
+            desc.letter_spacing_known = u32::from(spacing.is_some());
+        }
     }
 
     /// Sets what `run` does with its glyphs (D-106), and the stroke of a mode

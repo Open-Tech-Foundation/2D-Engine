@@ -734,6 +734,8 @@ fn draw_runs(
             transform: how.transform,
             options: glyph_options,
             text: how.sourced.then_some(source),
+            // A text box has no letter spacing to ask for (D-121).
+            letter_spacing: Some(0.0),
             draw: how.options,
             mode,
             stroke: paint.stroke.as_ref().map(|(style, paint)| (style, paint)),

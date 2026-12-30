@@ -524,6 +524,8 @@ fn glyph_runs_carry_their_source_text() {
         let source = run.text().expect("source text");
         assert_eq!(source.text, text);
         assert_eq!(source.clusters.len(), run.len());
+        // Kerned, perhaps, but never letter-spaced (D-121).
+        assert_eq!(run.letter_spacing(), Some(0.0));
         assert!(source.clusters.iter().all(|&c| (c as usize) < text.len()));
         backwards |= source.clusters.windows(2).any(|w| w[0] > w[1]);
     }

@@ -195,7 +195,7 @@ records! {
     GlyphRunDesc {
         font, size, glyph_offset, glyph_len, variations_offset, variations_len, synthetic_bold,
         synthetic_skew, hinting, text_offset, text_len, cluster_offset, cluster_len, mode,
-        stroke, stroke_paint,
+        stroke, stroke_paint, letter_spacing, letter_spacing_known,
     }
     ClipRunDesc { run, transform }
     GlyphRec { id, x, y }
@@ -318,6 +318,8 @@ mod tests {
             mode: 10,
             stroke: 11,
             stroke_paint: 12,
+            letter_spacing: -0.25,
+            letter_spacing_known: 1,
         });
         round_trip(ClipRunDesc {
             run: 1,
